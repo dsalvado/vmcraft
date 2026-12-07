@@ -454,6 +454,7 @@ Constraints the interface must state:
 - These features are Linux and x86-host focused. On Windows (WHPX) and macOS (HVF) hosts the product offers only basic CPU and memory sizing, and says so.
 - A VM using pinning, NUMA binding, huge pages or SR-IOV can only move to a host that can satisfy the same settings. The move command checks the target first and offers to drop the advanced settings if it can't.
 - SR-IOV devices usually block live migration; Cloud Hypervisor added migratable VFIO devices in [v54](https://phoronix.com/news/Cloud-Hypervisor-54). Shut-down moves just need a matching VF on the target.
+- **Suspend with passed-through devices.** Suspending a VM saves its memory and device state to disk, and QEMU can do that for a VFIO device only when the device's host driver supports VFIO migration. Many don't: for example, an ArtCraft community member reported that Intel Alder Lake iGPU virtual functions have no such driver. vmcraft checks this before it offers Suspend and says up front when a VM can't be suspended: the Suspend action is turned off with the reason shown ("Can't be suspended: [device] can't save its state"), instead of failing at suspend time. The same applies to snapshots that include memory; disk-only snapshots, shut down and restart still work. (Decision, 7 Dec 2026.)
 - Because the recommended path uses QEMU directly, the host agent implements pinning, resctrl and cgroups itself, which libvirt would otherwise do. Plan this as its own milestone after basic create, run, stop and move.
 
 ### Regular or isolated VM at creation
