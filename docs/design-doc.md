@@ -19,6 +19,9 @@ Two limits remain. CPU architecture must match (an x86-64 VM can't run at native
 | v1.0 features | Feature ranks 1 to 9 plus everything in Design requirements | 6 Dec 2026 |
 | Licence | MIT OR Apache-2.0, matching the Craft suite | 7 Dec 2026 |
 | Distribution (Linux) | AppImage, as for ShuttleSCP | 7 Dec 2026 |
+| Console | Own Rust viewer on QEMU's D-Bus display; VNC decoded in Rust as the fallback (desktop and web); WebRTC as the web build's standard console. SPICE dropped | 7 Dec 2026 |
+| Updates | craft-launcher does all updates; vmcraft has no updater of its own | 7 Dec 2026 |
+| Release signing | SHA-256 checksums, plus Ed25519 signatures if the ArtCraft maintainers agree | 7 Dec 2026 |
 | GUI style | Layout and workflows similar to VMware Workstation (library tree, a tab per VM, summary page, Settings dialog), with vmcraft's own icons, colours and artwork and its extras on top; polished, light and responsive. Rust and egui: a native desktop app is the primary local experience; the same UI compiles to WebAssembly and is served by the host agent for browser access as a supported secondary mode; every action goes through the API | 7 Dec 2026 |
 
 Code conventions follow the ArtCraft Craft suite (see Joining the ArtCraft Craft suite), adopted 7 Dec 2026 so that vmcraft can be proposed to the ArtCraft team.
@@ -49,6 +52,8 @@ Goal: vmcraft is eventually offered to the ArtCraft team as a Craft app, which t
 | QEMU bundled with the app | Suite apps are self-contained Rust | QEMU is GPLv2; shipping it alongside is aggregation, but MIT/Apache releases would carry a GPL component and its source offer | Install QEMU through craft-launcher as separate dependency packages, so it is never bundled inside vmcraft. Ask the maintainers whether the launcher supports dependency packages |
 | v1.0 on Linux only | Every app ships on all platforms plus web | vmcraft would launch on fewer platforms than siblings; FreeBSD (bhyve or QEMU) and web hosts aren't in the plan | Explain in the proposal: the web build works as a remote client on every platform from day one; host support grows per release |
 | AppImage plus privileged helper | AppImage, Flatpak, deb, rpm | AppImage fits; Flatpak's sandbox makes the system agent harder | AppImage, deb and rpm in v1.0; Flatpak as client-only later |
+| SPICE fallback viewer (spice-gtk) | egui only; `unsafe` forbidden; never copy LGPL code | spice-gtk is GTK, C and LGPL | Dropped. VNC decoded in Rust is the fallback viewer; clipboard through QEMU's `qemu-vdagent` and the guest agent channel |
+| Built-in AppImage updater (libappimageupdate) | `unsafe` forbidden; craft-launcher installs and updates apps | libappimageupdate is C++, so calling it needs `unsafe` code | Dropped. craft-launcher does all updates; vmcraft has no updater of its own |
 | REST API as primary interface | Commands plus CLI, JSON control channel and MCP | Compatible: REST becomes one more front end over the command set | Model every action as an engine command first; expose REST, CLI, control channel and MCP from it |
 
 **Decision (7 Dec 2026):** vmcraft aligns with the suite from the first commit: MIT OR Apache-2.0, Rust and egui with a WASM web build, the command model, layered workspace, never-crash rules and `cargo xtask ci`. Still open with the maintainers: access to `craftrules`, where the Windows drivers live, whether craft-launcher supports dependency packages and a privileged first-run step, and launching with Linux hosts first. Send them a short proposal before much code is written.
@@ -243,10 +248,10 @@ vmcraft ships on Linux as a single AppImage, as ShuttleSCP does. An AppImage run
 - **First run** shows "Install system components", the one step the launcher can't do silently because it needs root once. It uses `pkexec` (polkit) to install the host agent binary to `/opt/vmcraft`, a systemd service for it, a polkit policy, udev rules for USB passthrough, the network bridge helper, and kvm group membership for the user. The screen explains each item before asking for the password.
 - **The host agent** does the privileged work: bridges and taps, nftables NAT, dnsmasq, cgroups, resctrl, huge pages, VFIO and USB device access. The GUI talks to it over a local socket and the REST API; the agent checks each request against polkit actions, so ordinary VM use needs no password and network or isolation changes can require admin.
 - **Without system components**, vmcraft still runs VMs as the user with NAT networking (passt or slirp) and no isolation, and explains what installing the components adds.
-- **Updates:** the AppImage embeds update information and a `.zsync` file per release, so updates download only changed blocks ([AppImage update docs](https://docs.appimage.org/packaging-guide/optional/updates.html)), through a built-in "Update" action using libappimageupdate. It follows AppImage's rules: ask before checking, never at first launch. After an update, if the bundled agent is newer than the installed one, vmcraft asks once to update system components (`pkexec` again). The agent API is versioned so a newer GUI works with an older agent until then.
+- **Updates:** craft-launcher does all updates; vmcraft has no updater of its own (decision, 7 Dec 2026). A built-in updater using libappimageupdate was considered and dropped, because calling that C++ library from Rust needs `unsafe`. After an update, if the bundled agent is newer than the installed one, vmcraft asks once to update system components (`pkexec` again). The agent API is versioned so a newer GUI works with an older agent until then.
 - **Uninstall:** "Remove system components" in settings, and `vmcraft --uninstall-system`.
 - **Desktop integration:** the app offers to add its menu entry and icon on first run.
-- **Later:** deb and rpm packages ship with v1.0, as the other Craft apps do, and releases publish SHA-256 checksums so craft-launcher can install and update vmcraft. Flatpak's sandbox makes the privileged agent harder, so a Flatpak would be client-only (desktop app talking to an agent installed another way).
+- **Later:** deb and rpm packages ship with v1.0, as the other Craft apps do, and releases publish SHA-256 checksums so craft-launcher can install and update vmcraft, plus Ed25519 signatures if the ArtCraft maintainers agree. Flatpak's sandbox makes the privileged agent harder, so a Flatpak would be client-only (desktop app talking to an agent installed another way).
 
 ### Polish
 
@@ -257,8 +262,8 @@ Polish is a release requirement, not a later pass. VMware's lead over QEMU-based
 | Option | Strengths | Weaknesses | Role |
 | --- | --- | --- | --- |
 | D-Bus display + own Rust viewer | Native look, zero-copy GL on Linux, clipboard and audio built in, Rust | Newer, fewer users than SPICE; macOS support to be proven | Primary viewer |
-| SPICE (spice-gtk) | Mature: clipboard, file transfer, USB redirection, auto-resize via spice-vdagent | GTK look inside the app, C dependency, Windows host builds have had problems | Fallback, and for remote viewing |
-| VNC | Works everywhere, simple | No GL acceleration, weak audio, clipboard only via `qemu-vdagent` | Headless and remote access only |
+| SPICE (spice-gtk) | Mature: clipboard, file transfer, USB redirection, auto-resize via spice-vdagent | GTK look inside the app, C dependency, LGPL, Windows host builds have had problems | Dropped (7 Dec 2026): breaks the Craft rules (egui only, no `unsafe`, no LGPL code) |
+| VNC, decoded in Rust | Works everywhere, simple | No GL acceleration, weak audio, clipboard only via `qemu-vdagent` | Fallback viewer, headless and remote access |
 
 **Guest tools package.** One installer per guest OS, offered automatically after install and bundled into unattended installs:
 
@@ -531,7 +536,7 @@ Yes = built in; Partial = limited or needs manual setup; No = not offered. Curre
 | --- | --- | --- | --- | --- | --- |
 | 1 | Snapshots with a tree | High: every competitor has them | Medium | External qcow2 snapshots through QMP (`blockdev-snapshot`), RAM state saved with migrate-to-file | Moves, cloud export and live migration must first merge (commit) snapshot chains or copy the whole chain; isolated VMs unaffected |
 | 2 | Unattended install and OS catalog | High: biggest first-run time saver | Medium | Download images (like Quickemu), generate cloud-init for Linux and `autounattend.xml` with virtio-win drivers for Windows | None; fits the guest-preparation profiles already planned |
-| 3 | Clipboard, display auto-resize, drag-and-drop | High for desktop users | Medium | SPICE with spice-vdagent in guests | SPICE availability in QEMU builds for Windows and macOS hosts needs checking; a guest-agent channel can carry clipboard as a fallback |
+| 3 | Clipboard, display auto-resize, drag-and-drop | High for desktop users | Medium | D-Bus display viewer, with QEMU's `qemu-vdagent` and spice-vdagent in guests; drag-and-drop through the guest agent's drop folder | D-Bus display and `qemu-vdagent` availability in QEMU builds for Windows and macOS hosts needs checking; a guest-agent channel can carry clipboard as a fallback |
 | 4 | Linked clones and templates | High, low cost | Low | qcow2 backing files | A linked clone can't move alone: a move flattens it or copies the base too |
 | 5 | Local REST API | High for automation; the GUI and CLI need it anyway | Low | Expose the host agent's own API | None |
 | 6 | Autostart and start order | Medium | Low | Host agent service starts VMs at boot | None |
@@ -560,13 +565,13 @@ Estimates are for one experienced developer, in months, and assume the GUI is bu
 | M0 | Foundations | Versioned VM spec, host agent, QEMU launcher, QMP client, local REST API, CLI, VM bundle format (qcow2, UEFI vars, swtpm state) | None | 3 |
 | M1 | Disks | Templates, linked clones (qcow2 backing files), snapshot tree (external qcow2 snapshots plus saved RAM state), revert, delete and merge | M0 | 2 |
 | M2 | Networking phase 1 | Named networks, NAT, bridged, host-only and private on Linux; own DHCP; IP display; Connect now with SSH keys via cloud-init | M0; guest agent channel | 2 |
-| M3 | Viewer and desktop integration | Own Rust viewer on QEMU's D-Bus display: GL scanout, input, clipboard, audio, auto-resize, fullscreen and multi-monitor; drag-and-drop via drop folder; SPICE fallback | M0 | 4 |
+| M3 | Viewer and desktop integration | Own Rust viewer on QEMU's D-Bus display: GL scanout, input, clipboard, audio, auto-resize, fullscreen and multi-monitor; drag-and-drop via drop folder; VNC fallback decoded in Rust | M0 | 4 |
 | M4 | Guest tools package | Windows installer (virtio-win, guest agent, spice-vdagent), Linux package, tools badge and updates | M3 | 1.5 |
 | M5 | Unattended installs | OS catalog and downloads, cloud-init for Linux, `autounattend.xml` for Windows with guest tools preinstalled | M1 (templates), M4 | 2 |
 | M6 | Host integration | Autostart and start order, shared folders (virtiofs), USB passthrough (`usb-host`) | M0 | 2 |
 | M7 | Moves and interchange | Shut-down moves between hosts, OVA/OVF import and export, snapshot and linked-clone handling during moves | M1, M2 | 2 |
 | M8 | Isolation presets | Regular vs Isolated VM, pinning, NUMA, huge pages, resctrl, cgroups, SR-IOV | M0, M6 | 1.5 |
-| M9 | Polish and hardening | Polish bar test harness against VMware, boot-time tuning, first-run wizard, error-message mapping, upgrade paths, AppImage packaging with system-components installer and delta updates, docs, beta | All above | 3.5 |
+| M9 | Polish and hardening | Polish bar test harness against VMware, boot-time tuning, first-run wizard, error-message mapping, upgrade paths, AppImage, deb and rpm packaging with system-components installer, release checksums for craft-launcher, docs, beta | All above | 3.5 |
 |  | **v1.0 on Linux** |  |  | **about 23.5 developer-months** |
 | M10 | v1.1 Windows host | WHPX, TAP-Windows networking, swtpm, UsbDk for USB, SMB shared folders, D3D11 shared-texture viewer path, signed installer | v1.0 | 5 |
 | M11 | v1.2 macOS host | HVF, vmnet via privileged helper, viewer on macOS, notarised app, 9p or SMB shared folders, USB with elevated rights | v1.0 | 3.5 |
@@ -577,7 +582,7 @@ First-class remote use adds an estimated 3 developer-months to v1.0 (WebRTC cons
 
 ### Key dependencies
 
-- **Display stack before M3.** Clipboard, auto-resize and drag-and-drop depend on the viewer. The plan is a custom Rust viewer on QEMU's D-Bus display, with SPICE as fallback (see Polish). SPICE builds for Windows hosts have had problems ([2021 build report](https://lists.freedesktop.org/archives/spice-devel/2021-March/052308.html)); QEMU's built-in `qemu-vdagent` speaks the SPICE agent protocol without a SPICE server ([Gerd Hoffmann](https://www.kraxel.org/blog/2021/05/qemu-cut-paste/)) and is a portable clipboard fallback. Drag-and-drop can be built on the guest agent's file commands into a drop folder, which works with any viewer.
+- **Display stack before M3.** Clipboard, auto-resize and drag-and-drop depend on the viewer. The plan is a custom Rust viewer on QEMU's D-Bus display, with VNC decoded in Rust as fallback; SPICE is dropped (see Polish). A 2021 report of QEMU on a Windows host ([2021 build report](https://lists.freedesktop.org/archives/spice-devel/2021-March/052308.html)) is still useful for the next point; QEMU's built-in `qemu-vdagent` speaks the SPICE agent protocol without a SPICE server ([Gerd Hoffmann](https://www.kraxel.org/blog/2021/05/qemu-cut-paste/)), so clipboard works with spice-vdagent in guests and no SPICE in vmcraft. Drag-and-drop can be built on the guest agent's file commands into a drop folder, which works with any viewer.
 - **Guest agent channel.** IP display, Connect now, drag-and-drop and Windows clipboard rely on virtio-serial. The 2021 report above saw QEMU on Windows loop when virtio-serial was added; re-test this early on current QEMU, because it gates several features on Windows hosts.
 - **Snapshots and moves.** A move or OVA export first either merges the snapshot chain into one disk (user confirms losing snapshots) or copies the whole chain with its metadata to a target that supports it. Linked clones are flattened or their template is copied too. Live migration later requires the same choice.
 - **USB on Windows hosts.** QEMU's `usb-host` needs a driver that lets user space claim devices. UsbDk (Red Hat, already signed, required by SPICE for USB redirection on Windows, [spice-space.org](https://www.spice-space.org/usbredir.html)) avoids writing our own, but its maintenance status must be checked; a custom driver would join the networking phase 2 signing work.

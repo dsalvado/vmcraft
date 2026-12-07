@@ -6,10 +6,8 @@ vmcraft is a planned virtual machine manager written in Rust, built on QEMU (KVM
 
 ## Reference files
 
-- `design-doc.md`: the full design doc ("Building VM software: approaches compared"), exported 7 Dec 2026. It is the source of truth for decisions, milestones and estimates. Live version: https://claude.ai/artifact/RjRNf8c8XH2eMb1pZxq7Lq
-- `mockup-workstation.html`: source of the clickable Workstation-style UI mockup. It needs the artifact runtime to render, so open the live version to click through it: https://claude.ai/artifact/2Piu9cbTw541ahiXY7sjKP#play-Workstation
-- The design doc predates some decisions below: it still lists SPICE (spice-gtk) as a fallback viewer and a built-in AppImage updater using libappimageupdate. Both are dropped; the Decisions table here wins.
-- Both files currently sit at the top of the repo; the plan is to move them to `docs/` (only when asked).
+- `docs/design-doc.md`: the full design doc ("Building VM software: approaches compared"), exported 7 Dec 2026. It is the source of truth for decisions, milestones and estimates. Live version: https://claude.ai/artifact/RjRNf8c8XH2eMb1pZxq7Lq
+- `docs/mockup-workstation.html`: source of the clickable Workstation-style UI mockup. It needs the artifact runtime to render, so open the live version to click through it: https://claude.ai/artifact/2Piu9cbTw541ahiXY7sjKP#play-Workstation
 - `BUILDING.md`, `SECURITY.md`, `.gitattributes`, `.gitignore`, `.gitleaks.toml` came from ShuttleSCP. `BUILDING.md` and `SECURITY.md` have been adapted for vmcraft. Where they disagree with this file, this file wins.
 - `.agents/` holds generic Rust skills for AI assistants; it is local only (git-ignored), not project rules.
 
@@ -38,7 +36,7 @@ The Craft suite rules come first. The rules kept from ShuttleSCP apply where the
 
 Summarised from gridcraft/wordcraft public `AGENTS.md` and READMEs; the shared `craftrules` repo isn't public yet. When it becomes available, it overrides this summary.
 
-- **Licence:** dual-licensed under MIT and Apache-2.0, at the user's choice (SPDX `MIT OR Apache-2.0`; ship both `LICENSE-MIT` and `LICENSE-APACHE`). Never copy GPL, AGPL or LGPL code; QEMU is driven as a separate process, never linked or bundled. `cargo-deny` in `cargo xtask ci` blocks copyleft crates. The ArtCraft name and logos are trademarks, outside the code licence.
+- **Licence:** dual-licensed under MIT and Apache-2.0, at the user's choice (SPDX `MIT OR Apache-2.0`; `LICENSE-MIT` and `LICENSE-APACHE` at the top of the repo). Never copy GPL, AGPL or LGPL code; QEMU is driven as a separate process, never linked or bundled. `cargo-deny` in `cargo xtask ci` blocks copyleft crates. The ArtCraft name and logos are trademarks, outside the code licence.
 - **Rust only (1.90+). GUI is egui:** Rust + egui native desktop app (primary), and the same UI compiled to WASM and served by the host agent for browser use (secondary). No web view, no handwritten JS/TS. API-first: every action goes through the backend. No GTK or any other toolkit.
 - **Layered Cargo workspace** checked by `cargo xtask layers`: low-level crates, then engine, then `ui-egui` and `mcp`, then `apps/*` (desktop, CLI, web). Nothing below the UI layer depends on egui.
 - **Everything is a command:** each user-visible action is an engine command with id, label, shortcut, parameter docs, enabled check and tests. The same commands drive the UI, CLI, JSON control channel and MCP server. Programmatic calls never open dialogs. REST is one more front end over the command set.
@@ -82,4 +80,4 @@ Summarised from gridcraft/wordcraft public `AGENTS.md` and READMEs; the shared `
 
 ## First steps when coding starts
 
-See "Recommended path and first steps" and "v1.0 release plan" in `design-doc.md`. M0 is: versioned VM spec, host agent, QEMU launcher, QMP client, command layer with CLI, VM bundle format (qcow2 disk, UEFI vars, swtpm state, spec).
+See "Recommended path and first steps" and "v1.0 release plan" in `docs/design-doc.md`. M0 is: versioned VM spec, host agent, QEMU launcher, QMP client, command layer with CLI, VM bundle format (qcow2 disk, UEFI vars, swtpm state, spec).
