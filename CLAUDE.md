@@ -1,0 +1,85 @@
+# vmcraft
+
+vmcraft is a planned virtual machine manager written in Rust, built on QEMU (KVM on Linux). The goal is to propose it to the ArtCraft team as `storytold/vmcraft`, a "Craft" suite app alongside [wordcraft](https://github.com/storytold/wordcraft) and [gridcraft](https://github.com/storytold/gridcraft), installed through [craft-launcher](https://github.com/storytold/craft-launcher).
+
+**Status (7 Dec 2026): design only. No code has been written yet.** Don't scaffold code unless asked.
+
+## Reference files
+
+- `design-doc.md`: the full design doc ("Building VM software: approaches compared"), exported 7 Dec 2026. It is the source of truth for decisions, milestones and estimates. Live version: https://claude.ai/artifact/RjRNf8c8XH2eMb1pZxq7Lq
+- `mockup-workstation.html`: source of the clickable Workstation-style UI mockup. It needs the artifact runtime to render, so open the live version to click through it: https://claude.ai/artifact/2Piu9cbTw541ahiXY7sjKP#play-Workstation
+- The design doc predates some decisions below: it still lists SPICE (spice-gtk) as a fallback viewer and a built-in AppImage updater using libappimageupdate. Both are dropped; the Decisions table here wins.
+- Both files currently sit at the top of the repo; the plan is to move them to `docs/` (only when asked).
+- `BUILDING.md`, `SECURITY.md`, `.gitattributes`, `.gitignore`, `.gitleaks.toml` were copied from ShuttleSCP. `BUILDING.md` and `SECURITY.md` still describe ShuttleSCP (GTK, MSYS2, Inno Setup, its updater); rewrite them for vmcraft only when asked. Where they disagree with this file, this file wins.
+- `.agents/` holds generic Rust skills for AI assistants; it is local only (git-ignored), not project rules.
+
+## Decisions so far
+
+| Topic | Decision |
+| --- | --- |
+| Engine | QEMU on every host, driven from a Rust control plane over QMP (`qapi` crate). KVM on Linux; WHPX (Windows) and HVF (macOS) later. Cloud Hypervisor set aside because Windows guests matter. |
+| Guests | As many OSes as possible, Windows 11 included (virtio-win, swtpm). |
+| Hosts | v1.0 Linux; v1.1 Windows; v1.2 macOS. Spec, bundle format and APIs stay host-neutral from M0. |
+| Licence | MIT OR Apache-2.0, matching the Craft suite (switched from GPLv3). So: no copying GPL/AGPL/LGPL code, VirtualBox is reference only, Windows network drivers are written clean-room. |
+| GUI | Rust + egui native desktop app (primary), and the same UI compiled to WASM and served by the host agent for browser use (secondary). No web view, no handwritten JS/TS. API-first: every action goes through the backend. |
+| Layout | Similar to VMware Workstation: library tree on the left, Home tab plus one tab per VM, summary page (power controls, device list, console preview, details), File/Edit/View/VM/Help menus, Settings dialog with Hardware and Options tabs, Typical/Custom New VM wizard, snapshot manager, network editor. vmcraft's own icons, colours, artwork and names; no Broadcom/VMware branding, icons or trademarks (e.g. no "VMnet"). |
+| vmcraft extras | IP address display with copy buttons and a **Connect now** button (SSH/RDP, with "Waiting for address" state); **Regular / Isolated** presets at VM creation; **Report as SSD** per disk (Automatic/On/Off) plus TRIM; network modes per adapter (NAT, bridged, host-only, private); **moving shut-down VMs** between hosts; live dashboard on Home; tray menu. |
+| Distribution | AppImage on Linux (deb and rpm too). craft-launcher installs QEMU, UEFI firmware (OVMF), swtpm and virtio-win drivers as **separate packages**, so GPL QEMU is never bundled inside vmcraft. First run asks for root once to set up KVM group access, network bridges and the background service, explaining each item first. |
+| Console | Desktop: own Rust viewer on QEMU's D-Bus display (`qemu-display` crate), drawn as an egui texture. Fallback, and the web build's fallback: QEMU's VNC proxied through the host agent and **decoded in Rust** (no noVNC or other JS). Web standard: WebRTC console. **SPICE is dropped** (spice-gtk is GTK, C and LGPL); clipboard falls back to the guest agent channel. spice-vdagent may still run inside guests, since it is guest software, never linked. |
+| Updates | **craft-launcher does all updates.** vmcraft has no updater of its own: no built-in "Update" action, no libappimageupdate (C++, would need `unsafe`), no AppImageUpdate. |
+| Release signing | Releases publish SHA-256 checksums (suite rule) and, **if the maintainers agree**, are also signed with an Ed25519 key, as ShuttleSCP did. |
+| Estimate | v1.0 on Linux about 28.5 developer-months for one experienced developer (milestones M0 to M9 in the design doc). |
+
+## Rules
+
+The Craft suite rules come first. The rules kept from ShuttleSCP apply where they don't conflict; if one ever seems to, the Craft rule wins.
+
+### Craft suite rules
+
+Summarised from gridcraft/wordcraft public `AGENTS.md` and READMEs; the shared `craftrules` repo isn't public yet. When it becomes available, it overrides this summary.
+
+- **Licence:** dual-licensed under MIT and Apache-2.0, at the user's choice (SPDX `MIT OR Apache-2.0`; ship both `LICENSE-MIT` and `LICENSE-APACHE`). Never copy GPL, AGPL or LGPL code; QEMU is driven as a separate process, never linked or bundled. `cargo-deny` in `cargo xtask ci` blocks copyleft crates. The ArtCraft name and logos are trademarks, outside the code licence.
+- **Rust only (1.90+). GUI is egui:** Rust + egui native desktop app (primary), and the same UI compiled to WASM and served by the host agent for browser use (secondary). No web view, no handwritten JS/TS. API-first: every action goes through the backend. No GTK or any other toolkit.
+- **Layered Cargo workspace** checked by `cargo xtask layers`: low-level crates, then engine, then `ui-egui` and `mcp`, then `apps/*` (desktop, CLI, web). Nothing below the UI layer depends on egui.
+- **Everything is a command:** each user-visible action is an engine command with id, label, shortcut, parameter docs, enabled check and tests. The same commands drive the UI, CLI, JSON control channel and MCP server. Programmatic calls never open dialogs. REST is one more front end over the command set.
+- **Never crash:** no `unwrap`, `expect`, `panic!` or `todo!` outside tests; `unsafe` forbidden; treat all external input as hostile; every crash fix gets a regression test.
+- **Clean-room:** observe competing products as black boxes only.
+- **Assets** must be original, CC0 or openly licensed, listed in `ATTRIBUTION.md`; fonts come from `craft-fonts`.
+- **Quality gate before every commit:** `cargo xtask ci` (fmt, clippy with warnings as errors, tests, asset check, layering check, wasm build). One task id per commit; a `plan/` folder (status, execution plan, architecture); `ROADMAP.md` updated per milestone; credits in `contributors/people.toml`.
+- **Distribution:** releases go to GitHub with SHA-256 checksums that craft-launcher reads to install and update. Suite targets are AppImage (with AppImageUpdate), Flatpak, deb, rpm and tarballs on Linux; signed, notarised DMG on macOS; signed MSI and portable zip on Windows; FreeBSD; web. vmcraft's agreed subset and order are in the Decisions table above, and vmcraft leaves all updating to craft-launcher (no AppImageUpdate).
+
+### Kept from ShuttleSCP
+
+**Versions and build information**
+
+- One version number for every crate and platform: `[workspace.package] version` in the top-level `Cargo.toml`. Keep it purely numeric (e.g. `0.2.0`), because Windows installers and macOS app bundles require numeric versions.
+- A build script in the desktop app crate (under `apps/`) records the git commit (with `-dirty` when tracked files have uncommitted changes), build time, Cargo profile, target platform and compiler version. They show in the status bar and on the System page of Help > About.
+- Without git on the `PATH`, or when building from a source archive with no `.git` folder, the commit shows as `unknown` and the build still succeeds.
+
+**Releases**
+
+- Build releases from a clean checkout so the commit has no `-dirty` marker, with `SOURCE_DATE_EPOCH` set to the commit's time so builds are reproducible: `SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) cargo build --release`.
+- `.gitattributes` keeps text files at LF on every OS (CRLF only for `.bat`/`.cmd`), so a Windows checkout isn't marked `-dirty`. Keep it that way.
+- Build the AppImage on the oldest supported base system (ShuttleSCP used Ubuntu 24.04 in the release workflow), because an AppImage runs only on the same or a newer C library. Packaging scripts live under `packaging/<os>/`, built packages go to `dist/` (git-ignored), and the release process is written up in `docs/RELEASING.md`.
+- On Windows (v1.1), a release build is a GUI-subsystem program (no console window); debug builds keep the console. The icon and version details are built into the `.exe`, with the icon made from the project's own SVG.
+
+**Security**
+
+- Only the latest release gets security fixes. Vulnerabilities are reported privately (GitHub's **Report a vulnerability**), never as public issues, and published as a GitHub security advisory after the fix, crediting the reporter unless they decline. Under `storytold/vmcraft`, use the ArtCraft maintainers' process for reporting and reply times.
+- Secrets (SSH/RDP credentials for **Connect now**, host agent tokens, remote access keys) are kept in the OS keyring. They never appear in logs, VM bundles, exports or crash reports.
+- Always verify SSH host keys and TLS certificates (including the web build's connection to a remote host agent); never fall back to an unencrypted or unverified connection.
+- vmcraft never downloads or installs updates itself; craft-launcher does. Releases must give it what it needs to verify them: SHA-256 checksums, plus Ed25519 signatures if the maintainers agree. Keep the private signing key out of the repo.
+- Anything from outside is hostile: QMP replies, guest agent data, guest network traffic, VM bundles moved from another host, and API requests. Bundle import must never write outside the folder the user chose (no path traversal). The host agent checks every request against its polkit actions.
+- Never commit secrets. `.gitleaks.toml` configures gitleaks with its default rules; add allowlist entries only for verified false positives. `.gitignore` keeps local and private files out of git (`.claude/settings.local.json`, `/.agents/`, `/doc/`, `/docs/Technical.Specification/`, `/test_files/`).
+
+## Open questions for the ArtCraft maintainers
+
+1. Access to the shared `craftrules` repo.
+2. Where the Windows kernel drivers should live, since the suite forbids `unsafe` (likely a separate repo).
+3. Whether craft-launcher supports dependency packages (QEMU etc.) and a privileged first-run step.
+4. Whether launching with Linux hosts first is acceptable (the web build works as a remote client everywhere from day one).
+5. Whether vmcraft releases may add Ed25519 signatures on top of the suite's SHA-256 checksums, and whether craft-launcher could check them.
+
+## First steps when coding starts
+
+See "Recommended path and first steps" and "v1.0 release plan" in `design-doc.md`. M0 is: versioned VM spec, host agent, QEMU launcher, QMP client, command layer with CLI, VM bundle format (qcow2 disk, UEFI vars, swtpm state, spec).

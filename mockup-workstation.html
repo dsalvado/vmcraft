@@ -1,0 +1,819 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>vmcraft, Workstation-style layout</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@400;500;700&amp;family=Ubuntu+Mono&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#EDEDED;font-family:Ubuntu,system-ui,sans-serif;color:#1C1C1C;font-size:13px}
+a{color:#1F5FBF}a:hover{color:#123E80}
+.mb{height:26px;padding:0 10px;border:0;border-radius:3px;background:transparent;font:13px Ubuntu,sans-serif;color:#1C1C1C;cursor:pointer}.mb:hover{background:#DCDCDC}
+.tb{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 8px;border:1px solid transparent;border-radius:4px;background:transparent;font:13px Ubuntu,sans-serif;color:#1C1C1C;cursor:pointer;white-space:nowrap}
+.tb:hover{background:#E2E2E2;border-color:#C8C8C8}.tb[disabled]{color:#8A8A8A;cursor:default;background:transparent;border-color:transparent}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:1px solid #BDBDBD;border-radius:4px;background:#F2F2F2;font:13px Ubuntu,sans-serif;color:#1C1C1C;cursor:pointer;white-space:nowrap}
+.btn:hover{background:#E4E4E4}.btn-p{background:#2B59C3;border-color:#2B59C3;color:#fff}.btn-p:hover{background:#234BA6}.btn[disabled]{color:#7A7A7A;cursor:default;background:#F2F2F2}
+.ib{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:0;border-radius:3px;background:transparent;color:#444;cursor:pointer;flex:none}.ib:hover{background:#DDDDDD}
+.row{display:flex;align-items:center;gap:8px;width:100%;min-height:26px;padding:0 8px;border:0;border-radius:3px;background:transparent;font:13px Ubuntu,sans-serif;color:#1C1C1C;cursor:pointer;text-align:left;box-sizing:border-box}.row:hover{background:#E4E4E4}
+.lnk{display:flex;align-items:center;gap:8px;border:0;background:transparent;padding:4px 0;font:14px Ubuntu,sans-serif;color:#1F5FBF;cursor:pointer;text-align:left}.lnk:hover{text-decoration:underline}.lnk[disabled]{color:#7A7A7A;cursor:default;text-decoration:none}
+.grp{font:700 12px Ubuntu,sans-serif;color:#3A3A3A;padding:6px 0 4px;border-bottom:1px solid #D4D4D4;margin-bottom:4px}
+.mono{font-family:'Ubuntu Mono',ui-monospace,monospace}
+.pill{display:inline-flex;align-items:center;gap:5px;height:19px;padding:0 7px;border-radius:3px;font:500 11.5px Ubuntu,sans-serif;white-space:nowrap}
+.seg{display:inline-flex;flex-wrap:wrap;border:1px solid #BDBDBD;border-radius:4px;overflow:hidden}.seg button{height:26px;padding:0 10px;border:0;border-right:1px solid #D0D0D0;background:#F7F7F7;font:13px Ubuntu,sans-serif;color:#1C1C1C;cursor:pointer}.seg button[disabled]{color:#8A8A8A;cursor:default}
+.spin{width:11px;height:11px;border:2px solid #C8C8C8;border-top-color:#2B59C3;border-radius:50%;animation:sp .8s linear infinite;flex:none}@keyframes sp{to{transform:rotate(360deg)}}
+.dlg{background:#F7F7F7;border:1px solid #A9A9A9;border-radius:6px;box-shadow:0 14px 40px rgba(0,0,0,.28);width:100%;display:flex;flex-direction:column;max-height:calc(100vh - 48px)}
+.dlgbar{display:flex;align-items:center;height:32px;padding:0 6px 0 12px;border-bottom:1px solid #D0D0D0;font-weight:700;background:#ECECEC;border-radius:6px 6px 0 0}
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.28);z-index:40;display:flex;align-items:flex-start;justify-content:center;padding:24px 12px;box-sizing:border-box;overflow-y:auto}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</helmet>
+<div style="height: 100vh; min-height: 640px; display: flex; flex-direction: column; background: #EDEDED">
+
+<!-- Menu bar -->
+<div style="display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 6px; background: #F4F4F4; border-bottom: 1px solid #D0D0D0; position: relative; z-index: 35; flex-wrap: wrap">
+  <svg width="18" height="18" viewBox="0 0 28 28" aria-hidden="true" style="margin: 0 6px 0 2px"><rect width="28" height="28" rx="6" fill="#2B59C3"></rect><rect x="7" y="7" width="14" height="5" rx="1.5" fill="#fff"></rect><rect x="7" y="15" width="14" height="5" rx="1.5" fill="#fff" opacity=".6"></rect></svg>
+  <sc-for list="{{menus}}" as="m" hint-placeholder-count="5">
+    <button class="mb" style="{{m.style}}" onClick="{{m.toggle}}" aria-expanded="{{m.open}}">{{m.label}}</button>
+  </sc-for>
+  <span style="margin-left: auto; font-size: 12px; color: #555; padding-right: 6px">{{shellNote}}</span>
+  <sc-if value="{{menuOpen}}" hint-placeholder-val="{{ false }}">
+    <div style="position: absolute; top: 29px; min-width: 250px; background: #FAFAFA; border: 1px solid #A9A9A9; border-radius: 4px; box-shadow: 0 8px 24px rgba(0,0,0,.2); padding: 4px; {{menuPos}}" role="menu">
+      <sc-for list="{{menuItems}}" as="it" hint-placeholder-count="6">
+        <sc-if value="{{it.sep}}" hint-placeholder-val="{{ false }}"><div style="height: 1px; background: #D8D8D8; margin: 4px 6px"></div></sc-if>
+        <sc-if value="{{it.item}}" hint-placeholder-val="{{ true }}">
+          <button class="row" role="menuitem" onClick="{{it.run}}" disabled="{{it.disabled}}" style="{{it.style}}"><span style="flex: 1">{{it.label}}</span><span style="font-size: 12px; color: #666">{{it.key}}</span></button>
+        </sc-if>
+      </sc-for>
+    </div>
+  </sc-if>
+</div>
+<sc-if value="{{menuOpen}}" hint-placeholder-val="{{ false }}"><button aria-label="Close menu" onClick="{{closeMenu}}" style="position: fixed; inset: 0; z-index: 34; background: transparent; border: 0; cursor: default"></button></sc-if>
+
+<!-- Toolbar -->
+<div style="display: flex; align-items: center; gap: 2px; min-height: 38px; padding: 3px 8px; background: #F4F4F4; border-bottom: 1px solid #CFCFCF; flex-wrap: wrap">
+  <button class="tb" onClick="{{cur.start}}" disabled="{{tbNoStart}}" aria-label="Power on"><svg width="16" height="16" viewBox="0 0 24 24" fill="#1E8E3E" aria-hidden="true"><path d="M7 4l13 8-13 8z"></path></svg>Power on</button>
+  <button class="tb" onClick="{{cur.suspend}}" disabled="{{tbNoStop}}" aria-label="Suspend"><svg width="16" height="16" viewBox="0 0 24 24" fill="#B26A00" aria-hidden="true"><rect x="6" y="5" width="4" height="14"></rect><rect x="14" y="5" width="4" height="14"></rect></svg></button>
+  <button class="tb" onClick="{{cur.stop}}" disabled="{{tbNoStop}}" aria-label="Shut down"><svg width="16" height="16" viewBox="0 0 24 24" fill="#B3261E" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"></rect></svg></button>
+  <button class="tb" onClick="{{cur.restart}}" disabled="{{tbNoStop}}" aria-label="Restart"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2.2" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"></path></svg></button>
+  <span style="width: 1px; height: 22px; background: #CFCFCF; margin: 0 6px"></span>
+  <button class="tb" onClick="{{cur.snapNow}}" disabled="{{tbNoVm}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"></path><circle cx="12" cy="13" r="3.5"></circle></svg>Snapshot</button>
+  <button class="tb" onClick="{{openSnaps}}" disabled="{{tbNoVm}}" aria-label="Snapshot manager"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2" aria-hidden="true"><circle cx="6" cy="6" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="12" r="2.5"></circle><path d="M6 8.5v7M8 7l8 4"></path></svg></button>
+  <span style="width: 1px; height: 22px; background: #CFCFCF; margin: 0 6px"></span>
+  <sc-if value="{{cur.cReady}}" hint-placeholder-val="{{ true }}"><button class="tb" onClick="{{cur.connect}}" style="color: #123E80; font-weight: 500"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"></path></svg>Connect now: {{cur.cLabel}}</button></sc-if>
+  <sc-if value="{{cur.cWaitAny}}" hint-placeholder-val="{{ false }}"><button class="tb" disabled="{{ true }}"><span class="spin"></span>{{cur.cWaitLabel}}</button></sc-if>
+  <button class="tb" onClick="{{cur.console}}" disabled="{{tbNoVm}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2" aria-hidden="true"><path d="M3 4h18v12H3zM8 20h8M12 16v4"></path></svg>Console</button>
+  <button class="tb" onClick="{{openSettings}}" disabled="{{tbNoVm}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"></path><circle cx="16" cy="6" r="2"></circle><circle cx="10" cy="12" r="2"></circle><circle cx="18" cy="18" r="2"></circle></svg>Settings</button>
+  <span style="flex: 1"></span>
+  <span style="font-size: 12px; color: #444">atlas · {{coresUsed}} of 16 cores · {{runCount}} running</span>
+</div>
+
+<div style="flex: 1; min-height: 0; display: flex; flex-wrap: wrap">
+  <!-- Library -->
+  <sc-if value="{{showLib}}" hint-placeholder-val="{{ true }}">
+  <aside style="flex: 1 1 230px; max-width: 100%; min-height: 0; overflow-y: auto; background: #F7F7F7; border-right: 1px solid #CFCFCF; display: flex; flex-direction: column" aria-label="Library">
+    <div style="display: flex; align-items: center; height: 30px; padding: 0 8px; border-bottom: 1px solid #DADADA; font-weight: 700"><span style="flex: 1">Library</span><button class="ib" onClick="{{hideLib}}" aria-label="Hide library"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button></div>
+    <div style="padding: 6px 8px"><label for="libq" class="sr">Search library</label><input id="libq" placeholder="Type here to search" style="width: 100%; box-sizing: border-box; height: 26px; border: 1px solid #C4C4C4; border-radius: 3px; padding: 0 8px; font: 13px Ubuntu, sans-serif; background: #fff"></div>
+    <div style="padding: 0 4px 8px; display: flex; flex-direction: column; gap: 1px">
+      <sc-for list="{{tree}}" as="h" hint-placeholder-count="3">
+        <div class="row" style="cursor: default; font-weight: 700"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1"></rect><path d="M7 20h10"></path></svg>{{h.label}}<span style="font-weight: 400; font-size: 11.5px; color: #555">{{h.sub}}</span></div>
+        <sc-for list="{{h.vms}}" as="v" hint-placeholder-count="3">
+          <button class="row" style="padding-left: 26px; {{v.treeStyle}}" onClick="{{v.openTab}}">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true" style="{{v.iconStyle}}"><path d="M3 5h18v11H3zM8 20h8M12 16v4"></path></svg>
+            <span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis">{{v.name}}</span>
+            <sc-if value="{{v.running}}" hint-placeholder-val="{{ true }}"><span style="width: 6px; height: 6px; border-radius: 50%; background: #1E8E3E"></span></sc-if>
+          </button>
+        </sc-for>
+        <sc-if value="{{h.empty}}" hint-placeholder-val="{{ false }}"><div style="padding: 2px 8px 2px 34px; font-size: 12px; color: #666">No VMs</div></sc-if>
+      </sc-for>
+    </div>
+  </aside>
+  </sc-if>
+
+  <!-- Workspace -->
+  <section style="flex: 999 1 560px; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #FFFFFF">
+    <!-- tabs -->
+    <div role="tablist" style="display: flex; align-items: flex-end; gap: 2px; padding: 4px 6px 0; background: #E6E6E6; border-bottom: 1px solid #C8C8C8; overflow-x: auto; flex: none">
+      <sc-if value="{{libHidden}}" hint-placeholder-val="{{ false }}"><button class="ib" onClick="{{showLibFn}}" aria-label="Show library" style="margin-bottom: 4px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"></path></svg></button></sc-if>
+      <sc-for list="{{tabs}}" as="t" hint-placeholder-count="3">
+        <div style="display: flex; align-items: center; height: 30px; border: 1px solid #C8C8C8; border-bottom: 0; border-radius: 5px 5px 0 0; padding: 0 2px 0 0; {{t.style}}">
+          <button role="tab" aria-selected="{{t.sel}}" onClick="{{t.pick}}" style="height: 28px; border: 0; background: transparent; padding: 0 8px 0 10px; font: 13px Ubuntu, sans-serif; cursor: pointer; display: flex; align-items: center; gap: 6px; white-space: nowrap; color: #1C1C1C">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true" style="{{t.iconStyle}}"><path d="{{t.icon}}"></path></svg>{{t.label}}
+          </button>
+          <sc-if value="{{t.closable}}" hint-placeholder-val="{{ true }}"><button class="ib" style="width: 20px; height: 20px" onClick="{{t.close}}" aria-label="Close tab"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button></sc-if>
+        </div>
+      </sc-for>
+    </div>
+
+    <div style="flex: 1; min-height: 0; overflow-y: auto">
+    <!-- HOME TAB -->
+    <sc-if value="{{onHome}}" hint-placeholder-val="{{ false }}">
+      <div style="max-width: 980px; margin: 0 auto; padding: 32px 24px; display: flex; flex-direction: column; gap: 28px">
+        <div style="display: flex; align-items: center; gap: 14px"><svg width="44" height="44" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="6" fill="#2B59C3"></rect><rect x="7" y="7" width="14" height="5" rx="1.5" fill="#fff"></rect><rect x="7" y="15" width="14" height="5" rx="1.5" fill="#fff" opacity=".6"></rect></svg><div><div style="font: 700 26px Ubuntu, sans-serif">vmcraft</div><div style="color: #555">Virtual machines on QEMU · GPL-3.0-or-later · part of the Craft suite</div></div></div>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 14px">
+          <button onClick="{{wizOpen}}" style="display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 14px; border: 1px solid #D0D0D0; border-radius: 6px; background: #FAFAFA; cursor: pointer; font: 14px Ubuntu, sans-serif; color: #1C1C1C"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#2B59C3" stroke-width="1.6" aria-hidden="true"><path d="M3 5h18v11H3zM8 20h8M12 16v4M12 8v5M9.5 10.5h5"></path></svg>New virtual machine</button>
+          <button onClick="{{importIt}}" style="display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 14px; border: 1px solid #D0D0D0; border-radius: 6px; background: #FAFAFA; cursor: pointer; font: 14px Ubuntu, sans-serif; color: #1C1C1C"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#2B59C3" stroke-width="1.6" aria-hidden="true"><path d="M4 4h10l6 6v10H4zM14 4v6h6M12 12v6M9 15l3 3 3-3"></path></svg>Import OVA or VM bundle</button>
+          <button onClick="{{addHost}}" style="display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 14px; border: 1px solid #D0D0D0; border-radius: 6px; background: #FAFAFA; cursor: pointer; font: 14px Ubuntu, sans-serif; color: #1C1C1C"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#2B59C3" stroke-width="1.6" aria-hidden="true"><path d="M3 4h18v7H3zM3 13h18v7H3zM7 7.5h.01M7 16.5h.01"></path></svg>Add a host</button>
+        </div>
+        <div>
+          <div class="grp">Running now</div>
+          <sc-for list="{{runningVms}}" as="v" hint-placeholder-count="3">
+            <div style="display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-bottom: 1px solid #EFEFEF; flex-wrap: wrap">
+              <button class="lnk" style="font-size: 13px; min-width: 130px" onClick="{{v.openTab}}">{{v.name}}</button>
+              <span class="mono" style="font-size: 13px; min-width: 130px">{{v.primIp}}</span>
+              <span style="flex: 1; color: #555; font-size: 12px">{{v.os}} · on {{v.host}}</span>
+              <sc-if value="{{v.cReady}}" hint-placeholder-val="{{ true }}"><button class="btn" onClick="{{v.connect}}">{{v.cLabel}}</button></sc-if>
+              <sc-if value="{{v.cWaitAny}}" hint-placeholder-val="{{ false }}"><span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #444"><span class="spin"></span>{{v.cWaitLabel}}</span></sc-if>
+              <sc-if value="{{v.cPrivate}}" hint-placeholder-val="{{ false }}"><span style="font-size: 12px; color: #555">Private network only</span></sc-if>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </sc-if>
+
+    <!-- VM SUMMARY TAB -->
+    <sc-if value="{{onVm}}" hint-placeholder-val="{{ true }}">
+      <div style="padding: 18px 22px 28px; display: flex; flex-direction: column; gap: 14px">
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+          <h1 style="margin: 0; font: 700 22px Ubuntu, sans-serif">{{cur.name}}</h1>
+          <span class="pill" style="{{cur.stateStyle}}">{{cur.stateLabel}}</span>
+          <span class="pill" style="{{cur.toolsStyle}}">{{cur.toolsLabel}}</span>
+          <sc-if value="{{cur.isolated}}" hint-placeholder-val="{{ false }}"><span class="pill" style="background: #ECE6F7; color: #4B2F80">Isolated</span></sc-if>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 22px; align-items: flex-start">
+          <!-- left column -->
+          <div style="flex: 1 1 320px; max-width: 460px; display: flex; flex-direction: column; gap: 12px">
+            <div style="display: flex; flex-direction: column">
+              <sc-if value="{{cur.stopped}}" hint-placeholder-val="{{ false }}"><button class="lnk" onClick="{{cur.start}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="#1E8E3E" aria-hidden="true"><path d="M7 4l13 8-13 8z"></path></svg>Power on this virtual machine</button>
+              <button class="lnk" onClick="{{cur.startConnect}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1E8E3E" stroke-width="2.2" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"></path></svg>Power on and connect</button></sc-if>
+              <sc-if value="{{cur.running}}" hint-placeholder-val="{{ true }}"><button class="lnk" onClick="{{cur.stop}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="#B3261E" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"></rect></svg>Shut down guest</button></sc-if>
+              <sc-if value="{{cur.cReady}}" hint-placeholder-val="{{ true }}"><button class="lnk" onClick="{{cur.connect}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2.2" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"></path></svg>Connect now ({{cur.cLabel}})</button></sc-if>
+              <sc-if value="{{cur.cWaitAny}}" hint-placeholder-val="{{ false }}"><button class="lnk" disabled="{{ true }}"><span class="spin"></span>{{cur.cWaitLabel}}</button></sc-if>
+              <button class="lnk" onClick="{{openSettings}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"></path><circle cx="16" cy="6" r="2"></circle><circle cx="10" cy="12" r="2"></circle></svg>Edit virtual machine settings</button>
+              <button class="lnk" onClick="{{openMoveCur}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>Move to another host</button>
+              <button class="lnk" onClick="{{openClone}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg>Clone this virtual machine</button>
+              <sc-if value="{{cur.hasToolsBtn}}" hint-placeholder-val="{{ false }}"><button class="lnk" onClick="{{cur.fixTools}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#B26A00" stroke-width="2" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"></path></svg>{{cur.toolsBtn}} guest tools</button></sc-if>
+            </div>
+            <div>
+              <div class="grp">Devices</div>
+              <sc-for list="{{cur.devices}}" as="d" hint-placeholder-count="8">
+                <button class="row" onClick="{{d.open}}" style="min-height: 24px">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#444" stroke-width="1.8" aria-hidden="true"><path d="{{d.icon}}"></path></svg>
+                  <span style="width: 150px; flex: none">{{d.label}}</span><span style="color: #444; flex: 1; min-width: 0">{{d.value}}</span>
+                </button>
+              </sc-for>
+            </div>
+            <div>
+              <div class="grp">Description</div>
+              <label for="desc" class="sr">Description</label>
+              <textarea id="desc" rows="3" placeholder="Type here to enter a description of this virtual machine." style="width: 100%; box-sizing: border-box; border: 1px solid #D0D0D0; border-radius: 3px; padding: 6px; font: 13px Ubuntu, sans-serif; resize: vertical"></textarea>
+            </div>
+          </div>
+          <!-- right column -->
+          <div style="flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 14px">
+            <button onClick="{{cur.console}}" aria-label="Open console" style="padding: 0; border: 1px solid #9A9A9A; border-radius: 3px; cursor: pointer; width: 100%; max-width: 560px; aspect-ratio: 16 / 10; position: relative; overflow: hidden; {{cur.screenStyle}}">
+              <sc-if value="{{cur.scrLinux}}" hint-placeholder-val="{{ true }}"><div class="mono" style="position: absolute; inset: 0; padding: 14px; text-align: left; color: #D6D6D6; font-size: 13px; line-height: 1.5; white-space: pre-line">{{cur.scrText}}</div></sc-if>
+              <sc-if value="{{cur.scrWin}}" hint-placeholder-val="{{ false }}"><div style="position: absolute; left: 0; right: 0; bottom: 0; height: 9%; background: rgba(255,255,255,.82)"></div><div style="position: absolute; left: 8%; top: 12%; width: 46%; height: 52%; background: #F3F3F3; border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.3)"></div></sc-if>
+              <sc-if value="{{cur.scrOff}}" hint-placeholder-val="{{ false }}"><div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #BDBDBD; font: 15px Ubuntu, sans-serif">Powered off</div></sc-if>
+              <span style="position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.55); color: #fff; font: 11.5px Ubuntu, sans-serif; padding: 3px 7px; border-radius: 3px">{{cur.scrHint}}</span>
+            </button>
+            <div>
+              <div class="grp">Virtual machine details</div>
+              <div style="display: grid; grid-template-columns: 140px 1fr; gap: 5px 12px; font-size: 13px">
+                <span style="color: #444">State</span><span>{{cur.stateLabel}} · up {{cur.uptime}}</span>
+                <span style="color: #444">Guest OS</span><span>{{cur.os}}</span>
+                <span style="color: #444">VM type</span><span>{{cur.type}} · {{cur.cpuMode}}</span>
+                <span style="color: #444">Snapshot</span><span>{{cur.snapNow1}}</span>
+                <span style="color: #444">Host</span><span>{{cur.host}}</span>
+                <span style="color: #444">Bundle</span><span class="mono">{{cur.bundle}}</span>
+                <span style="color: #444">Origin</span><span>{{cur.clone}}</span>
+                <span style="color: #444">Guest tools</span><span>{{cur.toolsText}}</span>
+              </div>
+            </div>
+            <div>
+              <div class="grp">IP addresses</div>
+              <sc-for list="{{cur.adapters}}" as="ad" hint-placeholder-count="2">
+                <div style="padding: 5px 0; border-bottom: 1px solid #F0F0F0; display: flex; flex-direction: column; gap: 3px">
+                  <div style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #333"><b style="font-weight: 500">{{ad.nic}}</b><span class="pill" style="{{ad.modeStyle}}">{{ad.mode}}</span>{{ad.net}}<span class="mono" style="color: #555">{{ad.mac}}</span></div>
+                  <sc-if value="{{ad.show}}" hint-placeholder-val="{{ true }}">
+                    <sc-for list="{{ad.addrs}}" as="x" hint-placeholder-count="1">
+                      <div style="display: flex; align-items: center; gap: 8px; padding-left: 4px">
+                        <span style="width: 32px; font-size: 11.5px; color: #555">{{x.fam}}</span><span class="mono" style="font-size: 14px">{{x.ip}}</span><span style="font-size: 11.5px; color: #555">{{x.src}}</span>
+                        <button class="ib" onClick="{{x.copy}}" aria-label="Copy address"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg></button>
+                        <sc-if value="{{x.copied}}" hint-placeholder-val="{{ false }}"><span style="font-size: 12px; color: #1B6B33">Copied</span></sc-if>
+                      </div>
+                    </sc-for>
+                    <sc-if value="{{ad.hasFwd}}" hint-placeholder-val="{{ false }}"><div style="padding-left: 44px; font-size: 12px; color: #555">Port forward <span class="mono">{{ad.fwd}}</span></div></sc-if>
+                  </sc-if>
+                  <sc-if value="{{ad.wait}}" hint-placeholder-val="{{ false }}"><div style="display: flex; align-items: center; gap: 8px; padding-left: 4px"><span class="spin"></span>Waiting for address</div><div style="padding-left: 4px; font-size: 12px; color: #555">{{ad.hint}}</div></sc-if>
+                  <sc-if value="{{ad.off}}" hint-placeholder-val="{{ false }}"><div style="padding-left: 4px; font-size: 12px; color: #555">Not running</div></sc-if>
+                </div>
+              </sc-for>
+              <sc-if value="{{cur.cPrivate}}" hint-placeholder-val="{{ false }}"><div style="margin-top: 6px; padding: 8px 10px; background: #FBEFE4; color: #6E3207; border-radius: 3px; font-size: 12.5px">Connect now isn't available: this VM is only on a private network, which this computer can't reach. Add a NAT or host-only adapter.</div></sc-if>
+            </div>
+          </div>
+        </div>
+      </div>
+    </sc-if>
+    </div>
+  </section>
+</div>
+
+<!-- Status bar -->
+<div style="display: flex; align-items: center; gap: 12px; height: 24px; padding: 0 10px; background: #E4E4E4; border-top: 1px solid #C8C8C8; font-size: 12px; color: #333; flex-wrap: wrap; overflow: hidden">
+  <span style="flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; {{statusStyle}}">{{status}}</span>
+  <span>Host agent connected</span>
+  <sc-if value="{{desktop}}" hint-placeholder-val="{{ true }}"><button class="mb" style="height: 20px; font-size: 12px" onClick="{{toggleTray}}">Tray menu</button></sc-if>
+</div>
+
+<!-- ===== TRAY ===== -->
+<sc-if value="{{trayOpen}}" hint-placeholder-val="{{ false }}">
+  <div style="position: fixed; bottom: 30px; right: 10px; width: 320px; max-width: calc(100vw - 20px); background: #FAFAFA; border: 1px solid #A9A9A9; border-radius: 6px; box-shadow: 0 12px 32px rgba(0,0,0,.25); z-index: 30; padding: 4px">
+    <div style="display: flex; align-items: center; padding: 4px 8px 6px; border-bottom: 1px solid #DDD"><b style="flex: 1">vmcraft</b><span style="font-size: 12px; color: #555">{{runCount}} running</span></div>
+    <sc-for list="{{vms}}" as="v" hint-placeholder-count="5">
+      <div style="display: flex; align-items: center; gap: 6px; padding: 4px 8px">
+        <span style="width: 6px; height: 6px; border-radius: 50%; flex: none; {{v.dotStyle}}"></span>
+        <div style="flex: 1; min-width: 0"><div>{{v.name}}</div><div class="mono" style="font-size: 12px; color: #555">{{v.primIp}}</div></div>
+        <sc-if value="{{v.hasPrim}}" hint-placeholder-val="{{ true }}"><button class="ib" onClick="{{v.copyPrim}}" aria-label="Copy address"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg></button></sc-if>
+        <sc-if value="{{v.cReady}}" hint-placeholder-val="{{ true }}"><button class="btn" style="height: 24px; font-size: 12px; padding: 0 8px" onClick="{{v.connect}}">{{v.cLabel}}</button></sc-if>
+        <sc-if value="{{v.cWaitAny}}" hint-placeholder-val="{{ false }}"><span class="spin"></span></sc-if>
+        <sc-if value="{{v.stopped}}" hint-placeholder-val="{{ false }}"><button class="btn" style="height: 24px; font-size: 12px; padding: 0 8px" onClick="{{v.start}}">Power on</button></sc-if>
+      </div>
+    </sc-for>
+    <div style="border-top: 1px solid #DDD; margin-top: 4px; padding-top: 4px">
+      <button class="row" onClick="{{toggleTray}}">Open vmcraft</button>
+      <button class="row" onClick="{{wizOpen}}">New virtual machine…</button>
+      <button class="row" onClick="{{quit}}">Quit (VMs keep running)</button>
+    </div>
+  </div>
+</sc-if>
+
+<!-- ===== SETTINGS DIALOG ===== -->
+<sc-if value="{{dSettings}}" hint-placeholder-val="{{ false }}">
+<div class="ov">
+  <div class="dlg" role="dialog" aria-label="Virtual machine settings" style="max-width: 860px">
+    <div class="dlgbar"><span style="flex: 1">Virtual Machine Settings: {{cur.name}}</span><button class="ib" onClick="{{closeDlg}}" aria-label="Close"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button></div>
+    <div style="display: flex; gap: 2px; padding: 8px 12px 0; border-bottom: 1px solid #CFCFCF">
+      <button onClick="{{setHw}}" style="height: 28px; padding: 0 14px; border: 1px solid #C8C8C8; border-bottom: 0; border-radius: 4px 4px 0 0; font: 13px Ubuntu, sans-serif; cursor: pointer; {{hwTabStyle}}">Hardware</button>
+      <button onClick="{{setOpt}}" style="height: 28px; padding: 0 14px; border: 1px solid #C8C8C8; border-bottom: 0; border-radius: 4px 4px 0 0; font: 13px Ubuntu, sans-serif; cursor: pointer; {{optTabStyle}}">Options</button>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; gap: 12px; padding: 12px; overflow-y: auto; min-height: 380px">
+      <div style="flex: 1 1 240px; max-width: 100%; border: 1px solid #C8C8C8; background: #fff; align-self: flex-start">
+        <div style="display: flex; height: 24px; align-items: center; padding: 0 8px; background: #EFEFEF; border-bottom: 1px solid #D8D8D8; font-size: 12px; font-weight: 700"><span style="flex: 1">{{listHead}}</span><span>Summary</span></div>
+        <sc-for list="{{setList}}" as="d" hint-placeholder-count="8">
+          <button class="row" onClick="{{d.pick}}" style="border-radius: 0; min-height: 24px; {{d.style}}">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#444" stroke-width="1.8" aria-hidden="true"><path d="{{d.icon}}"></path></svg>
+            <span style="flex: 1">{{d.label}}</span><span style="color: #444; font-size: 12px">{{d.value}}</span>
+          </button>
+        </sc-for>
+        <div style="display: flex; gap: 6px; padding: 8px; border-top: 1px solid #E2E2E2"><button class="btn" onClick="{{addHw}}">Add…</button><button class="btn" onClick="{{rmHw}}">Remove</button></div>
+      </div>
+      <div style="flex: 999 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+        <sc-if value="{{pMem}}" hint-placeholder-val="{{ true }}">
+          <div class="grp">Memory</div>
+          <div>Memory for this virtual machine</div>
+          <div class="seg" role="group" aria-label="Memory"><sc-for list="{{memOpts}}" as="o" hint-placeholder-count="5"><button aria-pressed="{{o.pressed}}" style="{{o.style}}" onClick="{{o.pick}}">{{o.label}}</button></sc-for></div>
+          <div style="color: #444">This host has 64 GB. Recommended for {{cur.os}}: {{memRec}}. Isolated VMs reserve their memory as huge pages.</div>
+        </sc-if>
+        <sc-if value="{{pCpu}}" hint-placeholder-val="{{ false }}">
+          <div class="grp">Processors</div>
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">Number of processor cores<div class="seg" role="group" aria-label="Processor cores"><sc-for list="{{cpuOpts}}" as="o" hint-placeholder-count="4"><button aria-pressed="{{o.pressed}}" style="{{o.style}}" onClick="{{o.pick}}">{{o.label}}</button></sc-for></div></div>
+          <div class="grp" style="margin-top: 6px">Isolation preset</div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px">
+            <button onClick="{{pickRegular}}" disabled="{{isoLocked}}" aria-pressed="{{isRegS}}" style="text-align: left; padding: 10px; border: 1px solid #C4C4C4; border-radius: 4px; background: #fff; cursor: pointer; font: 13px Ubuntu, sans-serif; display: flex; flex-direction: column; gap: 4px; {{regStyle}}"><b>Regular</b><span style="color: #444">Shares CPUs, memory and cache with other VMs. Moves to any host.</span></button>
+            <button onClick="{{pickIsolated}}" disabled="{{isoLocked}}" aria-pressed="{{isIsoS}}" style="text-align: left; padding: 10px; border: 1px solid #C4C4C4; border-radius: 4px; background: #fff; cursor: pointer; font: 13px Ubuntu, sans-serif; display: flex; flex-direction: column; gap: 4px; {{isoStyle}}"><b>Isolated</b><span style="color: #444">Dedicated cores, own cache slice, huge pages and guaranteed disk I/O.</span></button>
+          </div>
+          <sc-if value="{{isoLocked}}" hint-placeholder-val="{{ false }}"><div style="color: #6E3207">Shut down the VM to switch presets. Changes apply at the next boot.</div></sc-if>
+          <div style="padding: 10px; background: #FFF8E8; border: 1px solid #EBD9A6; border-radius: 4px; display: flex; flex-direction: column; gap: 4px; color: #3D2A05">
+            <b>Trade-offs of Isolated</b>
+            <span>Reserved cores, memory and cache stay taken while the VM is idle: {{coresLeft}} of 16 cores remain for other VMs.</span>
+            <span>It can only move to hosts with the same isolation: 1 of 2 known hosts qualifies (forge).</span>
+            <span>Steadier performance, not mainframe-level separation: the memory controller and PCIe bus stay shared.</span>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 3px; color: #333">
+            <b>atlas supports</b>
+            <span style="color: #1B6B33">✓ Dedicated CPUs · ✓ Huge pages, 12 GB free · ✓ Cache and bandwidth limits (Intel RDT)</span>
+            <span style="color: #555">– NUMA binding: one memory node, not needed · – SR-IOV: enable IOMMU in firmware and add <span class="mono">intel_iommu=on</span></span>
+          </div>
+        </sc-if>
+        <sc-if value="{{pDisk}}" hint-placeholder-val="{{ false }}">
+          <div class="grp">Hard disk: {{disk.name}}</div>
+          <div style="display: grid; grid-template-columns: 130px 1fr; gap: 5px 12px"><span style="color: #444">Bus</span><span>{{disk.bus}}</span><span style="color: #444">Size</span><span>{{disk.used}} used of {{disk.size}}</span><span style="color: #444">Host disk</span><span>{{disk.hostLabel}}</span></div>
+          <div class="grp" style="margin-top: 6px">Report as SSD to the guest</div>
+          <sc-if value="{{disk.notBlk}}" hint-placeholder-val="{{ true }}"><div class="seg" role="group" aria-label="Report as SSD"><sc-for list="{{disk.opts}}" as="o" hint-placeholder-count="3"><button aria-pressed="{{o.pressed}}" style="{{o.style}}" onClick="{{o.pick}}">{{o.label}}</button></sc-for></div></sc-if>
+          <div>{{disk.result}}</div>
+          <div style="color: #555; font-size: 12px">Tells the guest OS this disk is solid-state so it skips defragmentation and uses TRIM. Turn off only if the disk really sits on a spinning hard drive.</div>
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer"><input type="checkbox" checked="{{disk.trimOn}}" onChange="{{disk.toggleTrim}}">Free unused space (TRIM)</label>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap"><button class="btn" onClick="{{diskUtil}}">Compact</button><button class="btn" onClick="{{diskUtil}}">Expand…</button></div>
+        </sc-if>
+        <sc-if value="{{pNet}}" hint-placeholder-val="{{ false }}">
+          <div class="grp">{{adapter.nic}}</div>
+          <div style="display: grid; grid-template-columns: 130px 1fr; gap: 5px 12px"><span style="color: #444">MAC address</span><span class="mono">{{adapter.mac}}</span><span style="color: #444">Model</span><span>virtio-net</span></div>
+          <div class="grp" style="margin-top: 6px">Network connection</div>
+          <sc-for list="{{modeOpts}}" as="o" hint-placeholder-count="4">
+            <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; padding: 3px 0"><input type="radio" name="netmode" checked="{{o.checked}}" onChange="{{o.pick}}" style="margin-top: 2px"><span><b style="font-weight: 500">{{o.mode}}</b> · <span class="mono">{{o.net}}</span><br><span style="color: #555; font-size: 12px">{{o.desc}}</span></span></label>
+          </sc-for>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap"><button class="btn" onClick="{{goNetworks}}">Networks…</button><button class="btn" onClick="{{portFwd}}">Port forwarding…</button></div>
+        </sc-if>
+        <sc-if value="{{pOther}}" hint-placeholder-val="{{ false }}">
+          <div class="grp">{{other.label}}</div>
+          <div>{{other.value}}</div>
+          <div style="color: #555">{{other.note}}</div>
+        </sc-if>
+        <sc-if value="{{pConnect}}" hint-placeholder-val="{{ false }}">
+          <div class="grp">Connect now</div>
+          <div class="seg" role="group" aria-label="Protocol"><sc-for list="{{connOpts}}" as="o" hint-placeholder-count="3"><button aria-pressed="{{o.pressed}}" style="{{o.style}}" onClick="{{o.pick}}">{{o.label}}</button></sc-for></div>
+          <div style="color: #444">Automatic picks RDP for Windows guests and SSH for everything else, then checks the port is open before launching your terminal or Remmina.</div>
+          <div style="display: grid; grid-template-columns: 130px 1fr; gap: 5px 12px"><span style="color: #444">Command</span><span class="mono">{{cur.cmdOrNone}}</span><span style="color: #444">Credentials</span><span>{{connCreds}}</span></div>
+        </sc-if>
+      </div>
+    </div>
+    <div style="display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #D0D0D0"><button class="btn btn-p" onClick="{{closeDlg}}">OK</button><button class="btn" onClick="{{closeDlg}}">Cancel</button><button class="btn" onClick="{{helpIt}}">Help</button></div>
+  </div>
+</div>
+</sc-if>
+
+<!-- ===== SNAPSHOT MANAGER ===== -->
+<sc-if value="{{dSnaps}}" hint-placeholder-val="{{ false }}">
+<div class="ov">
+  <div class="dlg" role="dialog" aria-label="Snapshot manager" style="max-width: 760px">
+    <div class="dlgbar"><span style="flex: 1">{{cur.name}}: Snapshot Manager</span><button class="ib" onClick="{{closeDlg}}" aria-label="Close"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button></div>
+    <div style="display: flex; flex-wrap: wrap; gap: 12px; padding: 12px">
+      <div style="flex: 999 1 380px; min-width: 0; border: 1px solid #C8C8C8; background: #fff; padding: 10px; min-height: 260px">
+        <sc-for list="{{cur.snaps}}" as="n" hint-placeholder-count="4">
+          <button onClick="{{n.pick}}" style="display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; cursor: pointer; padding: 5px 4px; font: 13px Ubuntu, sans-serif; text-align: left; {{n.rowStyle}}">
+            <span style="{{n.indent}}"></span>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true" style="{{n.iconStyle}}"><path d="{{n.icon}}"></path></svg>
+            <span><b style="font-weight: 500">{{n.name}}</b><br><span style="font-size: 11.5px; color: #555">{{n.meta}}</span></span>
+          </button>
+        </sc-for>
+      </div>
+      <div style="flex: 1 1 200px; display: flex; flex-direction: column; gap: 8px">
+        <div class="grp">Selected</div>
+        <b>{{snapSel.name}}</b>
+        <span style="color: #444">{{snapSel.meta}}</span>
+        <button class="btn" onClick="{{cur.snapNow}}">Take snapshot…</button>
+        <button class="btn" onClick="{{snapSel.revert}}" disabled="{{snapSel.isCur}}">Go to</button>
+        <button class="btn" onClick="{{snapSel.clone}}" disabled="{{snapSel.isCur}}">Clone…</button>
+        <button class="btn" onClick="{{snapSel.del}}" disabled="{{snapSel.isCur}}">Delete</button>
+        <span style="color: #555; font-size: 12px">External qcow2 snapshots, with memory when taken while running. A move merges the chain or copies it whole.</span>
+      </div>
+    </div>
+    <div style="display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #D0D0D0"><button class="btn" onClick="{{closeDlg}}">Close</button></div>
+  </div>
+</div>
+</sc-if>
+
+<!-- ===== CLONE WIZARD ===== -->
+<sc-if value="{{dClone}}" hint-placeholder-val="{{ false }}">
+<div class="ov">
+  <div class="dlg" role="dialog" aria-label="Clone virtual machine" style="max-width: 560px">
+    <div class="dlgbar"><span style="flex: 1">Clone Virtual Machine: {{cur.name}}</span><button class="ib" onClick="{{closeDlg}}" aria-label="Close"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button></div>
+    <div style="padding: 16px; display: flex; flex-direction: column; gap: 10px">
+      <b>Clone type</b>
+      <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer"><input type="radio" name="ct" checked="{{cloneLinked}}" onChange="{{pickLinked}}" style="margin-top: 2px"><span><b style="font-weight: 500">Linked clone</b><br><span style="color: #555">Ready in seconds and small. It shares this VM's disk as a read-only base, so a move copies the base too or flattens it.</span></span></label>
+      <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer"><input type="radio" name="ct" checked="{{cloneFull}}" onChange="{{pickFull}}" style="margin-top: 2px"><span><b style="font-weight: 500">Full clone</b><br><span style="color: #555">An independent copy that moves on its own. Takes longer and uses the full disk size.</span></span></label>
+      <label style="display: flex; gap: 8px; align-items: center; cursor: pointer"><input type="checkbox" onChange="{{noop}}">Save as a template instead (shown in the library under Templates)</label>
+    </div>
+    <div style="display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #D0D0D0"><button class="btn" onClick="{{closeDlg}}">Cancel</button><button class="btn btn-p" onClick="{{doClone}}">Finish</button></div>
+  </div>
+</div>
+</sc-if>
+
+<!-- ===== NEW VM WIZARD ===== -->
+<sc-if value="{{wizOn}}" hint-placeholder-val="{{ false }}">
+<div class="ov">
+  <div class="dlg" role="dialog" aria-label="New virtual machine wizard" style="max-width: 760px">
+    <div class="dlgbar"><span style="flex: 1">New Virtual Machine Wizard</span><button class="ib" onClick="{{wizClose}}" aria-label="Close"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button></div>
+    <div style="padding: 14px 18px; border-bottom: 1px solid #DDD; background: #fff"><b style="font-size: 15px">{{wizTitle}}</b><div style="color: #555">{{wizStepLabel}}</div></div>
+    <div style="padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto">
+      <sc-if value="{{w1}}" hint-placeholder-val="{{ true }}">
+        <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer"><input type="radio" name="wt" checked="{{wReg}}" onChange="{{wPickReg}}" style="margin-top: 2px"><span><b style="font-weight: 500">Regular (recommended)</b><br><span style="color: #555">Shares the host's CPUs, memory and cache. Fits the most VMs and moves to any host.</span></span></label>
+        <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer"><input type="radio" name="wt" checked="{{wIso}}" onChange="{{wPickIso}}" style="margin-top: 2px"><span><b style="font-weight: 500">Isolated</b><br><span style="color: #555">Dedicated cores, own cache slice, huge pages and guaranteed disk I/O, for steadier performance when other VMs are busy.</span></span></label>
+        <div style="overflow-x: auto; border: 1px solid #D0D0D0; background: #fff">
+          <table style="width: 100%; border-collapse: collapse; min-width: 520px; font-size: 12.5px">
+            <tr style="background: #EFEFEF"><th style="text-align: left; padding: 5px 8px">Setting</th><th style="text-align: left; padding: 5px 8px">Regular</th><th style="text-align: left; padding: 5px 8px">Isolated</th></tr>
+            <tr><td style="padding: 5px 8px; border-top: 1px solid #EEE">CPUs</td><td style="padding: 5px 8px; border-top: 1px solid #EEE">Shared</td><td style="padding: 5px 8px; border-top: 1px solid #EEE">Dedicated cores, whole SMT pairs</td></tr>
+            <tr><td style="padding: 5px 8px; border-top: 1px solid #EEE">Memory</td><td style="padding: 5px 8px; border-top: 1px solid #EEE">Any node, no huge pages</td><td style="padding: 5px 8px; border-top: 1px solid #EEE">Bound to its cores' node, huge pages</td></tr>
+            <tr><td style="padding: 5px 8px; border-top: 1px solid #EEE">Cache and bandwidth</td><td style="padding: 5px 8px; border-top: 1px solid #EEE">Shared</td><td style="padding: 5px 8px; border-top: 1px solid #EEE">Own L3 slice and cap (Intel RDT)</td></tr>
+            <tr><td style="padding: 5px 8px; border-top: 1px solid #EEE">Disk I/O</td><td style="padding: 5px 8px; border-top: 1px solid #EEE">Default weight</td><td style="padding: 5px 8px; border-top: 1px solid #EEE">Guaranteed IOPS and bandwidth</td></tr>
+          </table>
+        </div>
+        <sc-if value="{{wIso}}" hint-placeholder-val="{{ false }}"><div style="padding: 10px; background: #FFF8E8; border: 1px solid #EBD9A6; border-radius: 4px; color: #3D2A05">Reserved resources stay taken while idle: 12 of 16 cores remain. Only forge, of your 2 other hosts, can take this VM in a move. SR-IOV isn't available on atlas (enable IOMMU), so the VM is created as partially isolated.</div></sc-if>
+      </sc-if>
+      <sc-if value="{{w2}}" hint-placeholder-val="{{ false }}">
+        <sc-for list="{{oses}}" as="o" hint-placeholder-count="6">
+          <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer"><input type="radio" name="wos" checked="{{o.checked}}" onChange="{{o.pick}}" style="margin-top: 2px"><span><b style="font-weight: 500">{{o.name}}</b><br><span style="color: #555">{{o.note}}</span></span></label>
+        </sc-for>
+      </sc-if>
+      <sc-if value="{{w3}}" hint-placeholder-val="{{ false }}">
+        <label for="wname">Virtual machine name</label>
+        <input id="wname" value="{{wizName}}" onChange="{{onName}}" style="height: 28px; border: 1px solid #BDBDBD; border-radius: 3px; padding: 0 8px; font: 13px Ubuntu, sans-serif; max-width: 320px">
+        <div>Location <span class="mono">~/vmcraft/{{wizName}}.vmc</span></div>
+        <b style="margin-top: 6px">Network connection</b>
+        <sc-for list="{{wizNets}}" as="n" hint-placeholder-count="4">
+          <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer"><input type="radio" name="wnet" checked="{{n.checked}}" onChange="{{n.pick}}" style="margin-top: 2px"><span><b style="font-weight: 500">{{n.mode}}</b> · <span class="mono">{{n.name}}</span><br><span style="color: #555; font-size: 12px">{{n.desc}}</span></span></label>
+        </sc-for>
+      </sc-if>
+      <sc-if value="{{w4}}" hint-placeholder-val="{{ false }}">
+        <div style="display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; background: #fff; border: 1px solid #D0D0D0; padding: 12px">
+          <span style="color: #444">Name</span><span>{{wizName}}</span>
+          <span style="color: #444">Type</span><span>{{wizTypeLabel}}</span>
+          <span style="color: #444">Guest OS</span><span>{{wizOsName}}</span>
+          <span style="color: #444">Hardware</span><span>{{wizSize}}</span>
+          <span style="color: #444">Hard disk</span><span>virtio-scsi on nvme0n1 · Report as SSD: Automatic · TRIM on</span>
+          <span style="color: #444">Network</span><span>{{wizNetLabel}}</span>
+          <span style="color: #444">Connect now</span><span>{{wizConnect}}</span>
+        </div>
+        <label style="display: flex; gap: 8px; align-items: center"><input type="checkbox" checked="{{ true }}" onChange="{{noop}}">Power on after creation</label>
+      </sc-if>
+    </div>
+    <div style="display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #D0D0D0">
+      <button class="btn" onClick="{{wizClose}}">Cancel</button>
+      <button class="btn" onClick="{{wizBack}}" disabled="{{wizFirst}}">&lt; Back</button>
+      <sc-if value="{{wizNotLast}}" hint-placeholder-val="{{ true }}"><button class="btn btn-p" onClick="{{wizNext}}">Next &gt;</button></sc-if>
+      <sc-if value="{{w4}}" hint-placeholder-val="{{ false }}"><button class="btn btn-p" onClick="{{create}}">Finish</button></sc-if>
+    </div>
+  </div>
+</div>
+</sc-if>
+
+<!-- ===== MOVE WIZARD ===== -->
+<sc-if value="{{mvOn}}" hint-placeholder-val="{{ false }}">
+<div class="ov">
+  <div class="dlg" role="dialog" aria-label="Move virtual machine" style="max-width: 680px">
+    <div class="dlgbar"><span style="flex: 1">Move Virtual Machine: {{mv.name}}</span><button class="ib" onClick="{{mvClose}}" aria-label="Close"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button></div>
+    <div style="padding: 14px 18px; border-bottom: 1px solid #DDD; background: #fff"><b style="font-size: 15px">{{mv.title}}</b><div style="color: #555">{{mv.sub}}</div></div>
+    <div style="padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto">
+      <sc-if value="{{mv.s1}}" hint-placeholder-val="{{ true }}">
+        <sc-for list="{{mv.hosts}}" as="h" hint-placeholder-count="3">
+          <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer; {{h.style}}"><input type="radio" name="mh" checked="{{h.checked}}" disabled="{{h.disabled}}" onChange="{{h.pick}}" style="margin-top: 2px"><span><b style="font-weight: 500">{{h.name}}</b> · {{h.os}}<br><span style="color: #555; font-size: 12px">{{h.detail}}</span></span></label>
+        </sc-for>
+        <sc-if value="{{mv.running}}" hint-placeholder-val="{{ false }}"><div style="padding: 8px 10px; background: #FFF8E8; border: 1px solid #EBD9A6; border-radius: 4px">The VM is running. vmcraft shuts it down cleanly before copying.</div></sc-if>
+      </sc-if>
+      <sc-if value="{{mv.s2}}" hint-placeholder-val="{{ false }}">
+        <div style="color: #1B6B33">✓ Same CPU architecture (x86-64) · q35 and UEFI available on {{mv.to}}</div>
+        <sc-for list="{{mv.nets}}" as="n" hint-placeholder-count="2">
+          <div style="border: 1px solid #D0D0D0; background: #fff; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px">
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">{{n.nic}}<span class="pill" style="{{n.modeStyle}}">{{n.mode}}</span><span class="mono">{{n.net}}</span><span style="margin-left: auto; {{n.statusStyle}}">{{n.status}}</span></div>
+            <sc-if value="{{n.missing}}" hint-placeholder-val="{{ false }}"><div class="seg" role="group" aria-label="Missing network"><sc-for list="{{n.opts}}" as="o" hint-placeholder-count="3"><button aria-pressed="{{o.pressed}}" style="{{o.style}}" onClick="{{o.pick}}">{{o.label}}</button></sc-for></div></sc-if>
+            <sc-if value="{{n.bridged}}" hint-placeholder-val="{{ false }}"><div style="color: #555; font-size: 12px">The MAC address travels with the VM. On a different physical network it gets a new address.</div></sc-if>
+          </div>
+        </sc-for>
+        <sc-if value="{{mv.hasSnaps}}" hint-placeholder-val="{{ false }}"><b>Snapshots ({{mv.snapCount}})</b><div class="seg" role="group" aria-label="Snapshots"><sc-for list="{{mv.snapOpts}}" as="o" hint-placeholder-count="2"><button aria-pressed="{{o.pressed}}" style="{{o.style}}" onClick="{{o.pick}}">{{o.label}}</button></sc-for></div></sc-if>
+        <sc-if value="{{mv.linked}}" hint-placeholder-val="{{ false }}"><b>Linked clone of {{mv.base}}</b><div class="seg" role="group" aria-label="Linked clone"><sc-for list="{{mv.baseOpts}}" as="o" hint-placeholder-count="2"><button aria-pressed="{{o.pressed}}" style="{{o.style}}" onClick="{{o.pick}}">{{o.label}}</button></sc-for></div></sc-if>
+        <sc-if value="{{mv.isolated}}" hint-placeholder-val="{{ false }}"><div style="padding: 8px 10px; border-radius: 4px; {{mv.isoStyle}}">{{mv.isoText}}</div></sc-if>
+        <div><b>Storage</b> · {{mv.ssdText}}</div>
+      </sc-if>
+      <sc-if value="{{mv.s3}}" hint-placeholder-val="{{ false }}">
+        <sc-for list="{{mv.stages}}" as="g" hint-placeholder-count="5">
+          <div style="display: flex; align-items: center; gap: 8px; min-height: 22px">
+            <sc-if value="{{g.done}}" hint-placeholder-val="{{ true }}"><span style="color: #1B6B33; width: 14px">✓</span></sc-if>
+            <sc-if value="{{g.active}}" hint-placeholder-val="{{ false }}"><span class="spin"></span></sc-if>
+            <sc-if value="{{g.todo}}" hint-placeholder-val="{{ false }}"><span style="width: 14px; color: #888">·</span></sc-if>
+            <span style="{{g.style}}">{{g.label}}</span>
+          </div>
+        </sc-for>
+        <div style="height: 14px; border: 1px solid #BDBDBD; background: #fff; border-radius: 2px"><div style="height: 14px; background: #2B59C3; {{mv.bar}}"></div></div>
+        <div style="color: #555">{{mv.pct}}% · copying with checksums</div>
+      </sc-if>
+      <sc-if value="{{mv.s4}}" hint-placeholder-val="{{ false }}">
+        <div style="font: 500 15px Ubuntu, sans-serif; color: #1B6B33">✓ {{mv.name}} now lives on {{mv.to}}</div>
+        <div>The bundle was verified on {{mv.to}}. The copy on atlas is kept until you remove it.</div>
+      </sc-if>
+    </div>
+    <div style="display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #D0D0D0">
+      <sc-if value="{{mv.s1}}" hint-placeholder-val="{{ true }}"><button class="btn" onClick="{{mvClose}}">Cancel</button><button class="btn btn-p" onClick="{{mvNext}}">Next &gt;</button></sc-if>
+      <sc-if value="{{mv.s2}}" hint-placeholder-val="{{ false }}"><button class="btn" onClick="{{mvBack}}">&lt; Back</button><button class="btn btn-p" onClick="{{mvGo}}">{{mv.goLabel}}</button></sc-if>
+      <sc-if value="{{mv.s4}}" hint-placeholder-val="{{ false }}"><button class="btn" onClick="{{mvClose}}">Close</button><button class="btn btn-p" onClick="{{mvStart}}">Power on now</button></sc-if>
+    </div>
+  </div>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"shell":{"editor":"enum","options":["Desktop (egui)","Browser (WASM)"],"default":"Desktop (egui)"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { tabs: ['home', 'ubuntu-dev', 'win11-office'], active: 'ubuntu-dev', menu: '', dlg: '', setTab: 'hw', setSel: 'mem', snapSel: -1, cloneKind: 'linked',
+      showLib: true, copied: '', status: '', tray: false, ssd: {}, trim: {}, vms: this.seed(), wiz: 0, wizType: 'regular', wizOs: 'ubuntu', wizName: 'new-vm', wizNet: 'default-nat', mv: null };
+  }
+  seed() {
+    const S = (a) => a;
+    return [
+      { id: 'ubuntu-dev', name: 'ubuntu-dev', os: 'Ubuntu 24.04 LTS', kind: 'linux', power: 'running', connect: 'ssh', ready: 'ssh', pref: 'auto', type: 'Regular', vcpu: 4, mem: '8 GB', cpu: 23, uptime: '3 h 12 min', tools: 'installed', host: 'atlas', clone: 'Linked clone of ubuntu-24.04-base', linked: 'ubuntu-24.04-base',
+        cmd: 'ssh -p 52022 dev@localhost', scr: 'Ubuntu 24.04.3 LTS ubuntu-dev tty1\n\nubuntu-dev login: dev\nLast login: Sun Dec  6 22:41 from 10.0.2.2\ndev@ubuntu-dev:~$ _',
+        adapters: [
+          { nic: 'Network adapter', net: 'default-nat', mode: 'NAT', mac: '52:54:00:3a:91:0c', fwd: 'localhost:52022 → 22', addrs: [{ ip: '10.0.2.15', src: 'DHCP lease' }] },
+          { nic: 'Network adapter 2', net: 'lab-host', mode: 'Host-only', mac: '52:54:00:3a:91:0d', addrs: [{ ip: '192.168.56.10', src: 'Guest agent' }, { ip: 'fd56::10', src: 'Guest agent', v6: true }] }],
+        disks: [{ id: 'ud1', name: 'system.qcow2', bus: 'SCSI (virtio-scsi)', size: '64 GB', used: '21.4 GB', dev: 'nvme0n1', ssd: true }],
+        snaps: [{ name: 'Fresh install', when: '2 Dec, 10:14', depth: 0 }, { name: 'Toolchain set up', when: '3 Dec, 16:40', depth: 1 }, { name: 'Before kernel 6.14', when: '5 Dec, 09:02', depth: 2, ram: true }, { name: 'Try Postgres 18', when: '5 Dec, 13:30', depth: 2 }, { name: 'You are here', depth: 3, current: true }] },
+      { id: 'win11-office', name: 'win11-office', os: 'Windows 11 Pro 24H2', kind: 'windows', power: 'running', connect: 'rdp', ready: 'rdp', pref: 'auto', type: 'Regular', vcpu: 4, mem: '16 GB', cpu: 41, uptime: '1 d 4 h', tools: 'outdated', host: 'atlas', clone: 'Full clone of win11-base',
+        cmd: 'xfreerdp /v:192.168.1.47 /u:office',
+        adapters: [{ nic: 'Network adapter', net: 'office-bridge', mode: 'Bridged', mac: '52:54:00:7e:20:b1', addrs: [{ ip: '192.168.1.47', src: 'Guest agent' }, { ip: '2a01:4b0:9c1::47', src: 'Guest agent', v6: true }] }],
+        disks: [{ id: 'wd1', name: 'system.qcow2', bus: 'SCSI (virtio-scsi)', size: '128 GB', used: '61.0 GB', dev: 'nvme0n1', ssd: true }, { id: 'wd2', name: 'archive.qcow2', bus: 'virtio-blk', size: '500 GB', used: '212 GB', dev: 'sda', ssd: false }],
+        snaps: [{ name: 'Activated, updates done', when: '28 Nov, 18:05', depth: 0 }, { name: 'Office installed', when: '29 Nov, 11:20', depth: 1, ram: true }, { name: 'You are here', depth: 2, current: true }] },
+      { id: 'fedora-build', name: 'fedora-build', os: 'Fedora 43 Server', kind: 'linux', power: 'running', connect: 'addr', ready: 'ssh', pref: 'auto', type: 'Isolated', vcpu: 8, mem: '16 GB', cpu: 6, uptime: '40 s', tools: 'installed', host: 'atlas', clone: 'Installed from ISO',
+        cmd: 'ssh build@fedora-build', scr: 'Fedora Linux 43 (Server Edition)\nKernel 6.17.4 on x86_64\n\n[  OK  ] Started qemu-guest-agent.service\n[  OK  ] Reached target network.target\n         Starting NetworkManager-wait-online…',
+        adapters: [{ nic: 'Network adapter', net: 'office-bridge', mode: 'Bridged', mac: '52:54:00:19:c2:44', addrs: [], hint: 'Booting. The guest agent will report the address, or vmcraft will see the router’s DHCP reply.' }],
+        disks: [{ id: 'fd1', name: 'system.qcow2', bus: 'SCSI (virtio-scsi)', size: '200 GB', used: '38.2 GB', dev: 'nvme0n1', ssd: true }],
+        snaps: [{ name: 'You are here', depth: 0, current: true }] },
+      { id: 'win-server', name: 'win-server', os: 'Windows Server 2025', kind: 'windows', power: 'running', connect: 'port', ready: 'rdp', pref: 'auto', type: 'Regular', vcpu: 4, mem: '8 GB', cpu: 64, uptime: '1 min', tools: 'installed', host: 'atlas', clone: 'Installed from ISO',
+        cmd: 'xfreerdp /v:192.168.56.21 /u:Administrator',
+        adapters: [{ nic: 'Network adapter', net: 'lab-host', mode: 'Host-only', mac: '52:54:00:5d:71:e0', addrs: [{ ip: '192.168.56.21', src: 'DHCP lease' }] }],
+        disks: [{ id: 'sd1', name: 'system.qcow2', bus: 'SCSI (virtio-scsi)', size: '96 GB', used: '24.9 GB', dev: 'nvme0n1', ssd: true }],
+        snaps: [{ name: 'Clean install', when: '6 Dec, 21:10', depth: 0 }, { name: 'You are here', depth: 1, current: true }] },
+      { id: 'debian-db', name: 'debian-db', os: 'Debian 13', kind: 'linux', power: 'running', connect: 'private', ready: 'private', pref: 'auto', type: 'Regular', vcpu: 2, mem: '4 GB', cpu: 3, uptime: '6 d 2 h', tools: 'installed', host: 'atlas', clone: 'Linked clone of debian-13-base', linked: 'debian-13-base',
+        cmd: '', scr: 'Debian GNU/Linux 13 debian-db tty1\n\ndebian-db login: _',
+        adapters: [{ nic: 'Network adapter', net: 'db-private', mode: 'Private', mac: '52:54:00:aa:03:5f', addrs: [{ ip: '172.30.0.5', src: 'DHCP lease' }] }],
+        disks: [{ id: 'dd1', name: 'system.qcow2', bus: 'SCSI (virtio-scsi)', size: '32 GB', used: '9.7 GB', dev: 'nvme0n1', ssd: true }],
+        snaps: [{ name: 'Schema v12', when: '1 Dec, 08:00', depth: 0 }, { name: 'You are here', depth: 1, current: true }] },
+      { id: 'alpine-router', name: 'alpine-router', os: 'Alpine Linux 3.22', kind: 'linux', power: 'stopped', connect: 'stopped', ready: 'ssh', pref: 'auto', type: 'Regular', vcpu: 1, mem: '512 MB', cpu: 0, uptime: '—', tools: 'missing', host: 'atlas', clone: 'Installed from ISO',
+        cmd: 'ssh -p 52023 root@localhost', scr: 'Welcome to Alpine Linux 3.22\nKernel 6.12.40-0-lts on x86_64 (/dev/tty1)\n\nalpine-router login: _',
+        adapters: [
+          { nic: 'Network adapter', net: 'default-nat', mode: 'NAT', mac: '52:54:00:0b:64:12', fwd: 'localhost:52023 → 22', addrs: [{ ip: '10.0.2.16', src: 'DHCP lease' }] },
+          { nic: 'Network adapter 2', net: 'db-private', mode: 'Private', mac: '52:54:00:0b:64:13', addrs: [], hint: 'Static address and no guest agent. Install guest tools to see it.' }],
+        disks: [{ id: 'ad1', name: 'system.qcow2', bus: 'virtio-blk', size: '4 GB', used: '0.3 GB', dev: 'sda', ssd: false }],
+        snaps: [{ name: 'You are here', depth: 0, current: true }] },
+      { id: 'gitlab-runner', name: 'gitlab-runner', os: 'Ubuntu 24.04 LTS', kind: 'linux', power: 'running', connect: 'ssh', ready: 'ssh', pref: 'auto', type: 'Isolated', vcpu: 8, mem: '16 GB', cpu: 72, uptime: '12 d', tools: 'installed', host: 'forge', clone: 'Linked clone of ubuntu-24.04-base', linked: 'ubuntu-24.04-base',
+        cmd: 'ssh ci@192.168.1.80', scr: 'Ubuntu 24.04.3 LTS gitlab-runner tty1\n\ngitlab-runner login: _',
+        adapters: [{ nic: 'Network adapter', net: 'office-bridge', mode: 'Bridged', mac: '52:54:00:41:9a:02', addrs: [{ ip: '192.168.1.80', src: 'DHCP snooping' }] }],
+        disks: [{ id: 'gd1', name: 'system.qcow2', bus: 'SCSI (virtio-scsi)', size: '120 GB', used: '44.0 GB', dev: 'nvme0n1 on forge', ssd: true }],
+        snaps: [{ name: 'You are here', depth: 0, current: true }] }
+    ];
+  }
+  componentWillUnmount() { clearInterval(this._mi); }
+  browser() { return (this.props.shell ?? 'Desktop (egui)') === 'Browser (WASM)'; }
+  copy(k, text) { try { if (navigator.clipboard) navigator.clipboard.writeText(text); } catch (e) {} this.setState({ copied: k }); this.say('Copied ' + text); clearTimeout(this._ct); this._ct = setTimeout(() => this.setState({ copied: '' }), 1600); }
+  say(t) { this.setState({ status: t }); clearTimeout(this._tt); this._tt = setTimeout(() => this.setState({ status: '' }), 4500); }
+  patch(id, f) { this.setState(st => ({ vms: st.vms.map(v => v.id === id ? Object.assign({}, v, typeof f === 'function' ? f(v) : f) : v) })); }
+  find(id) { return this.state.vms.find(v => v.id === id); }
+  openTab(id) { this.setState(st => ({ tabs: st.tabs.indexOf(id) >= 0 ? st.tabs : st.tabs.concat([id]), active: id, menu: '', tray: false, snapSel: -1 })); }
+  start(id, andConnect) {
+    this.patch(id, { power: 'running', connect: 'addr', cpu: 9, uptime: 'just now' });
+    this.say(andConnect ? 'Powering on. Connect now opens as soon as the VM is reachable.' : 'Powering on ' + id);
+    setTimeout(() => this.patch(id, v => ({ connect: v.ready === 'private' ? 'private' : 'port', cpu: 31 })), 2400);
+    setTimeout(() => { this.patch(id, v => ({ connect: v.ready, cpu: 12 })); const v = this.find(id); if (andConnect && v && v.ready !== 'private') this.launch(v); }, 5200);
+  }
+  stop(id) { this.patch(id, { power: 'stopped', connect: 'stopped', cpu: 0, uptime: '—' }); this.say('Shutting down ' + id + ' (ACPI power button)'); }
+  launch(v) {
+    if (this.browser()) { this.copy(v.id + 'cmd', v.cmd); return; }
+    this.say(v.ready === 'rdp' ? 'Opening Remmina: ' + v.cmd : 'Opening terminal: ' + v.cmd);
+  }
+  fixTools(id) {
+    const v = this.find(id);
+    if (v.power !== 'running') { this.say('Power on ' + v.name + ' to install guest tools'); return; }
+    this.patch(id, { tools: 'installing' }); this.say('Guest tools disk mounted in ' + v.name + '. The installer runs inside the guest.');
+    setTimeout(() => this.patch(id, { tools: 'installed' }), 4000);
+  }
+  setMv(p) { this.setState(st => ({ mv: st.mv ? Object.assign({}, st.mv, p) : st.mv })); }
+  runMove() {
+    const id = this.state.mv.vmId;
+    this.setMv({ step: 3, pct: 0 }); this.patch(id, { moving: true, power: 'stopped', connect: 'stopped', cpu: 0 });
+    clearInterval(this._mi);
+    this._mi = setInterval(() => { const mv = this.state.mv; if (!mv) { clearInterval(this._mi); return; }
+      const p = Math.min(100, mv.pct + 4);
+      if (p >= 100) { clearInterval(this._mi); this.patch(id, { moving: false, host: mv.target }); this.setMv({ pct: 100, step: 4 }); } else this.setMv({ pct: p }); }, 170);
+  }
+  osList() { return [
+    { id: 'ubuntu', name: 'Ubuntu 24.04 LTS', note: 'Download and install unattended · cloud-init · your SSH key' },
+    { id: 'fedora', name: 'Fedora 43 Workstation', note: 'Download and install unattended · cloud-init' },
+    { id: 'debian', name: 'Debian 13', note: 'Download and install unattended · cloud-init' },
+    { id: 'win11', name: 'Windows 11 Pro', note: 'From your ISO, unattended · guest tools and RDP preinstalled' },
+    { id: 'winsrv', name: 'Windows Server 2025', note: 'From your ISO, unattended · guest tools and RDP preinstalled' },
+    { id: 'iso', name: 'I will install the operating system later', note: 'Blank disk, boot from any ISO' }]; }
+  netList() { return [
+    { name: 'default-nat', mode: 'NAT', desc: 'VM can reach the internet and your network, but nothing can reach the VM unless you forward a port.' },
+    { name: 'office-bridge', mode: 'Bridged', desc: 'VM appears on your network like another computer, with its own address from your router.' },
+    { name: 'lab-host', mode: 'Host-only', desc: 'VM can talk to this computer and other host-only VMs, but not the internet.' },
+    { name: 'db-private', mode: 'Private', desc: 'VMs on the same private network can talk only to each other; this computer and the internet can’t see them.' }]; }
+  create() {
+    const s = this.state, os = this.osList().find(o => o.id === s.wizOs), net = this.netList().find(n => n.name === s.wizNet), win = os.id.indexOf('win') === 0;
+    let id = (s.wizName || 'new-vm').trim().replace(/\s+/g, '-') || 'new-vm';
+    while (s.vms.some(v => v.id === id)) id += '-2';
+    const nat = net.mode === 'NAT', ip = { NAT: '10.0.2.17', Bridged: '192.168.1.63', 'Host-only': '192.168.56.30', Private: '172.30.0.9' }[net.mode], iso = s.wizType === 'iso';
+    const vm = { id, name: id, os: os.name, kind: win ? 'windows' : 'linux', power: 'running', connect: 'addr', ready: net.mode === 'Private' ? 'private' : (win ? 'rdp' : 'ssh'), pref: 'auto',
+      type: iso ? 'Isolated' : 'Regular', vcpu: iso ? 4 : 2, mem: win ? '8 GB' : '4 GB', cpu: 38, uptime: 'just now', tools: os.id === 'iso' ? 'missing' : 'installed', host: 'atlas', clone: 'New', scr: 'Installing ' + os.name + '…\n\n[#####.................] 23%',
+      cmd: nat ? (win ? 'xfreerdp /v:localhost:53390' : 'ssh -p 52024 dev@localhost') : (win ? 'xfreerdp /v:' + ip : 'ssh dev@' + ip),
+      adapters: [{ nic: 'Network adapter', net: net.name, mode: net.mode, mac: '52:54:00:c4:0e:7a', fwd: nat ? (win ? 'localhost:53390 → 3389' : 'localhost:52024 → 22') : '', addrs: [{ ip, src: 'DHCP lease' }] }],
+      disks: [{ id: 'nd' + Date.now(), name: 'system.qcow2', bus: 'SCSI (virtio-scsi)', size: win ? '128 GB' : '64 GB', used: '2.1 GB', dev: 'nvme0n1', ssd: true }],
+      snaps: [{ name: 'You are here', depth: 0, current: true }] };
+    this.setState(st => ({ vms: st.vms.concat([vm]), wiz: 0, tabs: st.tabs.concat([id]), active: id }));
+    this.say('Creating ' + id + ': unattended install started');
+    setTimeout(() => this.patch(id, v => ({ connect: v.ready === 'private' ? 'private' : 'port' })), 3500);
+    setTimeout(() => this.patch(id, v => ({ connect: v.ready })), 7500);
+  }
+  diskView(d) {
+    const s = this.state, mode = s.ssd[d.id] || 'auto', blk = d.bus === 'virtio-blk', trim = s.trim[d.id] !== false;
+    const res = blk ? 'Not supported on virtio-blk. Switch the bus to virtio-scsi to report an SSD.'
+      : mode === 'auto' ? (d.ssd ? 'Automatic: reported as SSD, because ' + d.dev + ' is solid-state' : 'Automatic: reported as a spinning disk, because ' + d.dev + ' is rotational')
+      : mode === 'on' ? 'On: always reported as SSD' : 'Off: never reported as SSD';
+    return Object.assign({}, d, { blk, notBlk: !blk, hostLabel: d.dev + (d.ssd ? ' · SSD' : ' · spinning disk'), result: res, trimOn: trim,
+      opts: [['auto', 'Automatic'], ['on', 'On'], ['off', 'Off']].map(([k, l]) => ({ label: l, pressed: k === mode ? 'true' : 'false', style: k === mode ? 'background:#2B59C3;color:#fff' : '', pick: () => this.setState(st => ({ ssd: Object.assign({}, st.ssd, { [d.id]: k }) })) })),
+      toggleTrim: () => this.setState(st => ({ trim: Object.assign({}, st.trim, { [d.id]: !trim }) })) });
+  }
+  devices(vm) {
+    const I = { mem: 'M3 8h18v8H3zM7 8v8M11 8v8M15 8v8M5 16v3M19 16v3', cpu: 'M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4', disk: 'M4 6h16v12H4zM8 14h.01M12 14h6', cd: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 10a2 2 0 1 0 0 4a2 2 0 1 0 0-4', net: 'M4 14h16v6H4zM8 14v-4h8v4M12 10V4', usb: 'M12 3v14M8 7l4-4 4 4M7 11v3l5 3M17 11v3l-5 3', sound: 'M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6', display: 'M3 4h18v12H3zM8 20h8M12 16v4', tpm: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', share: 'M3 7h7l2 2h9v10H3z' };
+    const win = vm.kind === 'windows';
+    const list = [{ k: 'mem', label: 'Memory', value: vm.mem, icon: I.mem }, { k: 'cpu', label: 'Processors', value: vm.vcpu + (vm.type === 'Isolated' ? ' (dedicated)' : ''), icon: I.cpu }];
+    vm.disks.forEach((d, i) => list.push({ k: 'disk' + i, label: 'Hard disk' + (i ? ' ' + (i + 1) : '') + (d.bus === 'virtio-blk' ? ' (virtio-blk)' : ' (SCSI)'), value: d.size, icon: I.disk }));
+    list.push({ k: 'cd', label: 'CD/DVD (SATA)', value: vm.tools === 'installing' ? 'Guest tools disk' : 'Auto detect', icon: I.cd, note: 'Mount an ISO or the guest tools disk.' });
+    vm.adapters.forEach((a, i) => list.push({ k: 'net' + i, label: a.nic, value: a.mode, icon: I.net }));
+    list.push({ k: 'usb', label: 'USB controller', value: 'USB 3.2', icon: I.usb, note: 'Pass a host USB device through from the VM menu while it runs.' });
+    list.push({ k: 'sound', label: 'Sound card', value: 'Auto detect', icon: I.sound, note: 'intel-hda, played through PipeWire on the host.' });
+    list.push({ k: 'display', label: 'Display', value: win ? 'virtio-gpu, 2D' : 'virtio-gpu, 3D (virgl)', icon: I.display, note: win ? 'Windows guests get 2D acceleration and smooth resizing; 3D for Windows is experimental.' : 'Auto-resize, clipboard and drag-and-drop through guest tools.' });
+    if (win) list.push({ k: 'tpm', label: 'Trusted Platform Module', value: 'TPM 2.0', icon: I.tpm, note: 'Emulated by swtpm; its state travels with the VM bundle.' });
+    list.push({ k: 'share', label: 'Shared folders', value: vm.id === 'ubuntu-dev' ? '~/src (virtiofs)' : 'None', icon: I.share, note: 'virtiofs on Linux hosts.' });
+    return list;
+  }
+  vmView(vm, MODE) {
+    const s = this.state, run = vm.power === 'running', c = vm.connect, win = vm.kind === 'windows', browser = this.browser();
+    const adapters = vm.adapters.map(a => { const wait = run && (c === 'addr' || a.addrs.length === 0);
+      return { nic: a.nic, net: a.net, mode: a.mode, mac: a.mac, fwd: a.fwd || '', hasFwd: !!a.fwd, modeStyle: MODE[a.mode], hint: a.hint || 'Install the guest agent, or let the VM generate some traffic.', wait, show: run && !wait, off: !run,
+        addrs: a.addrs.map(x => { const k = vm.id + x.ip; return { ip: x.ip, src: x.src, fam: x.v6 ? 'IPv6' : 'IPv4', copied: s.copied === k, copy: () => this.copy(k, x.ip) }; }) }; });
+    const all = [].concat.apply([], vm.adapters.map(a => a.addrs)), prim = run && c !== 'addr' ? all[0] : null, pk = vm.id + 'prim';
+    const T = { installed: ['Guest tools installed', 'background:#E3F2E6;color:#1B5E2E', '', 'Installed, version 1.0.2'], outdated: ['Guest tools outdated', 'background:#FBF0D3;color:#6B4400', 'Update', 'Version 0.9.4; 1.0.2 is available'],
+      missing: ['Guest tools missing', 'background:#F9E1E0;color:#8B1A1A', 'Install', 'Not installed: no clipboard or auto-resize'], installing: ['Installing guest tools…', 'background:#E4ECFA;color:#1E428F', '', 'Installer running in the guest'] }[vm.tools];
+    const curSnap = vm.snaps.filter(n => !n.current).slice(-1)[0];
+    const eff = vm.pref === 'ssh' ? 'ssh' : vm.pref === 'rdp' ? 'rdp' : c;
+    const VMI = 'M3 5h18v11H3zM8 20h8M12 16v4';
+    return Object.assign({}, vm, {
+      running: run, stopped: !run, isolated: vm.type === 'Isolated',
+      stateLabel: vm.moving ? 'Moving' : run ? 'Powered on' : 'Powered off',
+      stateStyle: vm.moving ? 'background:#E4ECFA;color:#1E428F' : run ? 'background:#E3F2E6;color:#1B5E2E' : 'background:#E6E6E6;color:#333',
+      dotStyle: run ? 'background:#1E8E3E' : 'background:#9A9A9A',
+      iconStyle: run ? 'stroke:#1E8E3E' : 'stroke:#666', treeStyle: s.active === vm.id ? 'background:#CFE0F7' : '',
+      cpuMode: vm.type === 'Isolated' ? 'dedicated cores, huge pages, own cache slice' : 'shared CPUs',
+      toolsLabel: T[0], toolsStyle: T[1], toolsBtn: T[2], hasToolsBtn: !!T[2], toolsText: T[3], fixTools: () => this.fixTools(vm.id),
+      adapters, primIp: prim ? prim.ip : run ? 'Waiting for address' : 'Powered off', hasPrim: !!prim, copyPrim: () => prim && this.copy(pk, prim.ip),
+      cReady: run && (c === 'ssh' || c === 'rdp'), cLabel: browser ? 'Copy ' + (eff === 'rdp' ? 'RDP' : 'SSH') + ' command' : eff === 'rdp' ? 'Remote desktop' : 'SSH',
+      cWaitAny: run && (c === 'addr' || c === 'port'), cWaitLabel: c === 'addr' ? 'Waiting for address' : win ? 'Waiting for RDP' : 'Waiting for SSH', cPrivate: run && c === 'private',
+      cmdOrNone: vm.cmd || 'None: private network only',
+      connect: () => this.launch(vm), startConnect: () => this.start(vm.id, true), start: () => this.start(vm.id, false), stop: () => this.stop(vm.id),
+      suspend: () => { this.patch(vm.id, { power: 'stopped', connect: 'stopped', cpu: 0 }); this.say(vm.name + ' suspended to disk'); },
+      restart: () => { this.stop(vm.id); setTimeout(() => this.start(vm.id, false), 900); },
+      openTab: () => this.openTab(vm.id),
+      console: () => this.say(run ? 'Console for ' + vm.name + ' opened in the viewer window' : 'Power on ' + vm.name + ' to open its console'),
+      snapNow: () => { this.patch(vm.id, v => { const last = v.snaps[v.snaps.length - 1];
+        return { snaps: v.snaps.slice(0, -1).concat([{ name: 'Snapshot ' + v.snaps.length, when: 'just now', depth: last.depth, ram: run }, Object.assign({}, last, { depth: last.depth + 1 })]) }; });
+        this.say('Snapshot taken of ' + vm.name + (run ? ' with memory state' : '')); },
+      snapNow1: curSnap ? curSnap.name + ' (' + curSnap.when + ')' : 'None',
+      bundle: '~/vmcraft/' + vm.name + '.vmc',
+      screenStyle: !run ? 'background:#2B2B2B' : win ? 'background:#1F4E79' : 'background:#16181D',
+      scrLinux: run && !win, scrWin: run && win, scrOff: !run, scrText: vm.scr || '', scrHint: run ? 'Click to open console' : 'Powered off',
+      devices: this.devices(vm).map(d => Object.assign({}, d, { open: () => this.setState({ dlg: 'settings', setTab: 'hw', setSel: d.k }) })),
+      disks: vm.disks.map(d => this.diskView(d)),
+      snaps: vm.snaps.map((n, i) => { const sel = s.snapSel === i || (s.snapSel < 0 && n.current);
+        return { name: n.name, indent: 'display:inline-block;width:' + (n.depth * 26) + 'px', rowStyle: sel ? 'background:#CFE0F7' : '',
+          icon: n.current ? 'M12 3l3 6 6 .9-4.5 4.3 1 6.3L12 17.5 6.5 20.5l1-6.3L3 9.9 9 9z' : 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3 3 0 1 0 0 6a3 3 0 1 0 0-6',
+          iconStyle: n.current ? 'stroke:#2B59C3' : 'stroke:#444', meta: n.current ? 'Current state' : n.when + ' · ' + (n.ram ? 'disk and memory' : 'disk only'),
+          pick: () => this.setState({ snapSel: i }) }; }),
+      tab: { label: vm.name, icon: VMI, iconStyle: run ? 'stroke:#1E8E3E' : 'stroke:#666' }
+    });
+  }
+  renderVals() {
+    const s = this.state, browser = this.browser();
+    const SEL = 'background:#2B59C3;color:#fff';
+    const MODE = { NAT: 'background:#E4ECFA;color:#1E428F', Bridged: 'background:#DFF1EE;color:#0E5249', 'Host-only': 'background:#ECE6F7;color:#4B2F80', Private: 'background:#FBEADF;color:#7A330A' };
+    const vms = s.vms.map(v => this.vmView(v, MODE));
+    const onVm = s.active !== 'home';
+    const cur = vms.find(v => v.id === s.active) || vms[0];
+    const raw = s.vms.find(v => v.id === cur.id);
+    const run = vms.filter(v => v.running && v.host === 'atlas');
+    const cores = run.reduce((a, v) => a + v.vcpu, 0);
+    const seg = (on, k, pick) => ({ pressed: on === k ? 'true' : 'false', style: on === k ? SEL : '', pick });
+    const close = () => this.setState({ menu: '' });
+    const doThen = (fn) => () => { this.setState({ menu: '' }); fn(); };
+    const vmOnly = !onVm;
+    const M = {
+      file: [['New virtual machine…', 'Ctrl+N', () => this.setState({ wiz: 1, wizType: 'regular', wizOs: 'ubuntu', wizName: 'new-vm', wizNet: 'default-nat' })], ['Import OVA or OVF…', '', () => this.say('Import: OVF is converted to a vmcraft spec, VMDK disks to qcow2')], ['Open VM bundle…', 'Ctrl+O', () => this.say('Open a .vmc bundle copied from another host')], '-', ['Add a host…', '', () => this.say('Add a host: its agent address and fingerprint')], ['Export to OVA…', '', () => this.say('Export ' + cur.name + ' to OVA'), vmOnly], '-', ['Close tab', 'Ctrl+W', () => this.closeTab(s.active), vmOnly], ['Quit', 'Ctrl+Q', () => this.say('vmcraft closed. The host agent keeps your VMs running.')]],
+      edit: [['Copy IP address', '', () => cur.copyPrim(), vmOnly || !cur.hasPrim], ['Virtual network editor…', '', () => this.say('Networks: default-nat, office-bridge, lab-host, db-private')], '-', ['Preferences…', 'Ctrl+,', () => this.say('Preferences: terminal, RDP client, update checks, remote access')]],
+      view: [[s.showLib ? '✓ Library' : '   Library', 'F9', () => this.setState({ showLib: !s.showLib })], [s.tray ? '✓ Tray menu preview' : '   Tray menu preview', '', () => this.setState({ tray: !s.tray }), browser], '-', ['Full screen console', 'Ctrl+Alt+Enter', () => cur.console(), vmOnly], ['Go to Home tab', '', () => this.setState({ active: 'home' })]],
+      vm: [['Power on', 'Ctrl+B', () => cur.start(), vmOnly || cur.running], ['Power on and connect', '', () => cur.startConnect(), vmOnly || cur.running], ['Shut down guest', 'Ctrl+E', () => cur.stop(), vmOnly || cur.stopped], ['Restart guest', '', () => cur.restart(), vmOnly || cur.stopped], '-',
+        ['Connect now', 'Ctrl+Shift+C', () => cur.connect(), vmOnly || !cur.cReady], ['Copy IP address', '', () => cur.copyPrim(), vmOnly || !cur.hasPrim], ['Open console', '', () => cur.console(), vmOnly], '-',
+        ['Take snapshot…', 'Ctrl+M', () => cur.snapNow(), vmOnly], ['Snapshot manager…', 'Ctrl+Shift+M', () => this.setState({ dlg: 'snaps', snapSel: -1 }), vmOnly], '-',
+        ['Clone…', '', () => this.setState({ dlg: 'clone', cloneKind: 'linked' }), vmOnly], ['Move to another host…', '', () => this.openMove(cur), vmOnly], [cur.hasToolsBtn ? cur.toolsBtn + ' guest tools' : 'Reinstall guest tools', '', () => cur.fixTools(), vmOnly], '-',
+        ['Settings…', 'Ctrl+D', () => this.setState({ dlg: 'settings', setTab: 'hw', setSel: 'mem' }), vmOnly]],
+      help: [['vmcraft help', 'F1', () => this.say('Help opens the docs in your browser')], ['Check for updates…', '', () => this.say('AppImage delta update: asks before checking')], ['About vmcraft', '', () => this.say('vmcraft 1.0 · GPL-3.0-or-later · QEMU + KVM · egui')]]
+    };
+    const labels = { file: 'File', edit: 'Edit', view: 'View', vm: 'VM', help: 'Help' };
+    const offs = { file: 30, edit: 70, view: 110, vm: 156, help: 196 };
+    // host tree
+    const tree = [['atlas', 'this computer'], ['forge', 'Linux · connected'], ['nas-box', 'Linux · connected']].map(([h, sub]) => { const list = vms.filter(v => v.host === h); return { label: h, sub, vms: list, empty: !list.length }; });
+    // settings
+    const devs = this.devices(raw);
+    const selDev = devs.find(d => d.k === s.setSel) || devs[0];
+    const optList = [{ k: 'o-gen', label: 'General', value: cur.name, icon: 'M4 4h16v16H4zM8 9h8M8 13h8M8 17h5' }, { k: 'o-conn', label: 'Connect now', value: raw.pref === 'auto' ? 'Automatic' : raw.pref.toUpperCase(), icon: 'm4 17 6-6-6-6M12 19h8' }, { k: 'o-tools', label: 'Guest tools', value: cur.toolsText.split(',')[0], icon: 'M12 3v12M7 10l5 5 5-5M4 20h16' }, { k: 'o-auto', label: 'Autostart', value: cur.id === 'debian-db' || cur.id === 'fedora-build' ? 'At boot' : 'Off', icon: 'M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0' }, { k: 'o-enc', label: 'Encryption', value: 'Off', icon: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3' }];
+    const hw = s.setTab === 'hw';
+    const listSrc = hw ? devs : optList;
+    const selKey = hw ? selDev.k : (optList.find(o => o.k === s.setSel) || optList[0]).k;
+    const setList = listSrc.map(d => ({ label: d.label, value: d.value, icon: d.icon, style: d.k === selKey ? 'background:#CFE0F7' : '', pick: () => this.setState({ setSel: d.k }) }));
+    const dIdx = selKey.indexOf('disk') === 0 ? +selKey.slice(4) : -1, nIdx = selKey.indexOf('net') === 0 ? +selKey.slice(3) : -1;
+    const otherSrc = hw ? selDev : optList.find(o => o.k === selKey);
+    const otherNotes = { 'o-gen': 'Name, guest OS and bundle location ' + cur.bundle, 'o-tools': 'Guest agent, clipboard, auto-resize, drop folder and time sync. Updates install themselves.', 'o-auto': 'The host agent starts VMs at boot, in order, before anyone logs in.', 'o-enc': 'qcow2 LUKS encryption with keys in your keychain is planned after 1.0.' };
+    const adapter = nIdx >= 0 ? raw.adapters[nIdx] : null;
+    // move
+    const HOSTS = [
+      { id: 'atlas', name: 'atlas', os: 'Fedora 43 · x86-64', detail: 'this computer', nets: ['default-nat', 'office-bridge', 'lab-host', 'db-private'], iso: true, ssd: true },
+      { id: 'forge', name: 'forge', os: 'Ubuntu 24.04 · x86-64', detail: '32 cores · 128 GB · 1.8 TB free on NVMe SSD', nets: ['default-nat', 'office-bridge'], iso: true, ssd: true },
+      { id: 'nas-box', name: 'nas-box', os: 'Debian 13 · x86-64', detail: '8 cores · 32 GB · 6.2 TB free on spinning disks · no cache allocation', nets: ['default-nat', 'lab-host'], iso: false, ssd: false },
+      { id: 'win-desk', name: 'win-desk', os: 'Windows 11 · x86-64', detail: 'Windows hosts arrive in vmcraft 1.1', disabled: true }];
+    let mvv = {};
+    if (s.mv) {
+      const m = s.mv, vm = s.vms.find(v => v.id === m.vmId), host = HOSTS.find(h => h.id === m.target);
+      const snapCount = vm.snaps.filter(n => !n.current).length, pct = m.pct;
+      const stg = [['Shut down ' + vm.name, 8], [m.snap === 'merge' ? 'Merge ' + snapCount + ' snapshots into one disk' : 'Prepare snapshot chain', 20], ['Copy bundle: disk, UEFI variables, TPM state, spec', 86], ['Verify checksum on ' + host.name, 95], ['Register on ' + host.name, 100]];
+      mvv = { name: vm.name, to: host.name, running: vm.power === 'running', s1: m.step === 1, s2: m.step === 2, s3: m.step === 3, s4: m.step === 4,
+        title: ['', 'Choose the target host', 'Check ' + host.name, 'Moving', 'Finished'][m.step],
+        sub: ['', 'VMs move while shut down. The same virtual hardware boots on the other host.', 'Resolve anything the target host doesn’t have.', 'Copying the VM bundle.', ''][m.step],
+        hosts: HOSTS.filter(h => h.id !== vm.host).map(h => ({ name: h.name, os: h.os, detail: h.detail, checked: h.id === m.target, disabled: !!h.disabled, style: h.disabled ? 'opacity:.55' : '', pick: () => { if (!h.disabled) this.setMv({ target: h.id }); } })),
+        nets: vm.adapters.map(a => { const ok = host.nets.indexOf(a.net) >= 0, ch = m.nets[a.net] || 'create';
+          return { nic: a.nic, net: a.net, mode: a.mode, modeStyle: MODE[a.mode], missing: !ok, bridged: a.mode === 'Bridged' && ok, status: ok ? '✓ exists on ' + host.name : 'Missing on ' + host.name, statusStyle: ok ? 'color:#1B6B33' : 'color:#7A330A;font-weight:500',
+            opts: [['create', 'Create it on ' + host.name], ['map', 'Use default-nat'], ['off', 'Disconnect']].map(([k, l]) => Object.assign({ label: l }, seg(ch, k, () => this.setMv({ nets: Object.assign({}, m.nets, { [a.net]: k }) })))) }; }),
+        hasSnaps: snapCount > 0, snapCount,
+        snapOpts: [['merge', 'Merge into one disk'], ['copy', 'Copy the whole chain']].map(([k, l]) => Object.assign({ label: l }, seg(m.snap, k, () => this.setMv({ snap: k })))),
+        linked: !!vm.linked, base: vm.linked,
+        baseOpts: [['copy', 'Copy ' + vm.linked + ' too'], ['flat', 'Flatten into one disk']].map(([k, l]) => Object.assign({ label: l }, seg(m.base, k, () => this.setMv({ base: k })))),
+        isolated: vm.type === 'Isolated', isoStyle: host.iso ? 'background:#E3F2E6;color:#1B5E2E' : 'background:#FFF8E8;color:#3D2A05;border:1px solid #EBD9A6',
+        isoText: host.iso ? '✓ ' + host.name + ' can provide the same isolation.' : host.name + ' can’t provide cache allocation. Move it as Regular; the isolated settings are kept for later.',
+        ssdText: host.ssd ? 'Lands on NVMe SSD; “Report as SSD” stays the same.' : 'Lands on spinning disks; disks on Automatic would change to “not SSD”, and vmcraft asks first.',
+        goLabel: vm.power === 'running' ? 'Shut down and move' : 'Move',
+        stages: stg.map(([l, t], i) => { const prev = i ? stg[i - 1][1] : 0, done = pct >= t, active = !done && pct >= prev; return { label: l, done, active, todo: !done && !active, style: active ? 'font-weight:500' : done ? '' : 'color:#555' }; }),
+        pct, bar: 'width:' + pct + '%' };
+    }
+    const wOs = this.osList().find(o => o.id === s.wizOs), wNet = this.netList().find(n => n.name === s.wizNet), wWin = s.wizOs.indexOf('win') === 0, wIso = s.wizType === 'iso';
+    const memList = ['2 GB', '4 GB', '8 GB', '16 GB', '32 GB'];
+    return {
+      browser, desktop: !browser, shellNote: browser ? 'Browser (WASM) · https://atlas.lan:8443' : '',
+      menus: Object.keys(labels).map(k => ({ label: labels[k], open: s.menu === k ? 'true' : 'false', style: s.menu === k ? 'background:#CFE0F7' : '', toggle: () => this.setState({ menu: s.menu === k ? '' : k }) })),
+      menuOpen: !!s.menu, menuPos: 'left:' + (offs[s.menu] || 0) + 'px', closeMenu: close,
+      menuItems: (M[s.menu] || []).map(it => it === '-' ? { sep: true, item: false } : { item: true, sep: false, label: it[0], key: it[1], disabled: !!it[3], style: it[3] ? 'color:#8A8A8A;cursor:default' : '', run: it[3] ? close : doThen(it[2]) }),
+      vms, cur, onVm, onHome: !onVm, runCount: vms.filter(v => v.running).length, coresUsed: Math.min(16, cores),
+      runningVms: vms.filter(v => v.running),
+      tbNoVm: !onVm, tbNoStart: !onVm || cur.running, tbNoStop: !onVm || cur.stopped,
+      tree, showLib: s.showLib, libHidden: !s.showLib, hideLib: () => this.setState({ showLib: false }), showLibFn: () => this.setState({ showLib: true }),
+      tabs: s.tabs.map(id => { const v = vms.find(x => x.id === id), home = id === 'home';
+        return { label: home ? 'Home' : v.name, icon: home ? 'M3 11l9-7 9 7v9H3zM9 20v-6h6v6' : 'M3 5h18v11H3zM8 20h8M12 16v4', iconStyle: home ? 'stroke:#2B59C3' : v.running ? 'stroke:#1E8E3E' : 'stroke:#666',
+          sel: s.active === id ? 'true' : 'false', style: s.active === id ? 'background:#fff;margin-bottom:-1px;height:31px' : 'background:#DADADA', closable: !home,
+          pick: () => this.setState({ active: id, snapSel: -1 }), close: () => this.closeTab(id) }; }),
+      status: s.status || (onVm ? cur.name + ': ' + cur.stateLabel.toLowerCase() + (cur.hasPrim ? ' · ' + cur.primIp : '') : 'Ready'),
+      statusStyle: s.status ? 'color:#123E80;font-weight:500' : '',
+      trayOpen: s.tray && !browser, toggleTray: () => this.setState({ tray: !s.tray }),
+      quit: () => { this.setState({ tray: false }); this.say('vmcraft closed. The host agent keeps your VMs running.'); },
+      importIt: () => this.say('Import: OVF is converted to a vmcraft spec, VMDK disks to qcow2'), addHost: () => this.say('Add a host: its agent address and certificate fingerprint'),
+      dSettings: s.dlg === 'settings', dSnaps: s.dlg === 'snaps', dClone: s.dlg === 'clone', closeDlg: () => this.setState({ dlg: '' }),
+      openSettings: () => this.setState({ dlg: 'settings', setTab: 'hw', setSel: 'mem' }), openSnaps: () => this.setState({ dlg: 'snaps', snapSel: -1 }),
+      setHw: () => this.setState({ setTab: 'hw', setSel: 'mem' }), setOpt: () => this.setState({ setTab: 'opt', setSel: 'o-gen' }),
+      hwTabStyle: hw ? 'background:#F7F7F7;font-weight:700;margin-bottom:-1px;height:29px' : 'background:#E2E2E2', optTabStyle: !hw ? 'background:#F7F7F7;font-weight:700;margin-bottom:-1px;height:29px' : 'background:#E2E2E2',
+      listHead: hw ? 'Device' : 'Setting', setList,
+      addHw: () => this.say('Add hardware: hard disk, CD/DVD, network adapter, USB device, serial port'), rmHw: () => this.say('Select a removable device first'), helpIt: () => this.say('Help for virtual machine settings'),
+      pMem: hw && selKey === 'mem', pCpu: hw && selKey === 'cpu', pDisk: hw && dIdx >= 0, pNet: hw && nIdx >= 0, pConnect: !hw && selKey === 'o-conn',
+      pOther: (hw && ['mem', 'cpu'].indexOf(selKey) < 0 && dIdx < 0 && nIdx < 0) || (!hw && selKey !== 'o-conn'),
+      other: { label: otherSrc ? otherSrc.label : '', value: otherSrc ? otherSrc.value : '', note: (otherSrc && (otherSrc.note || otherNotes[otherSrc.k])) || '' },
+      memOpts: memList.map(m => Object.assign({ label: m }, seg(raw.mem, m, () => this.patch(raw.id, { mem: m })))), memRec: cur.kind === 'windows' ? '8 GB' : '4 GB',
+      cpuOpts: [1, 2, 4, 8].map(n => Object.assign({ label: String(n) }, seg(raw.vcpu, n, () => this.patch(raw.id, { vcpu: n })))),
+      isoLocked: cur.running, isRegS: raw.type === 'Regular' ? 'true' : 'false', isIsoS: raw.type === 'Isolated' ? 'true' : 'false',
+      regStyle: raw.type === 'Regular' ? 'border-color:#2B59C3;box-shadow:0 0 0 2px #BFD3F5' : '', isoStyle: raw.type === 'Isolated' ? 'border-color:#2B59C3;box-shadow:0 0 0 2px #BFD3F5' : '',
+      pickRegular: () => this.patch(raw.id, { type: 'Regular' }), pickIsolated: () => this.patch(raw.id, { type: 'Isolated' }),
+      coresLeft: 16 - Math.min(16, cores + (raw.type === 'Isolated' ? 0 : raw.vcpu)),
+      disk: dIdx >= 0 ? this.diskView(raw.disks[dIdx]) : { opts: [] },
+      adapter: adapter || {},
+      modeOpts: adapter ? this.netList().map(n => ({ mode: n.mode, net: n.name, desc: n.desc, checked: adapter.mode === n.mode, pick: () => this.patch(raw.id, v => ({ adapters: v.adapters.map((a, i) => i === nIdx ? Object.assign({}, a, { mode: n.mode, net: n.name, fwd: '' }) : a) })) })) : [],
+      goNetworks: () => this.say('Virtual network editor: named networks with mode, subnet, DHCP and port forwards'), portFwd: () => this.say('Port forwards bind to localhost unless you choose to expose them'), diskUtil: () => this.say('Disk utilities run while the VM is shut down'),
+      connOpts: [['auto', 'Automatic'], ['ssh', 'Always SSH'], ['rdp', 'Always RDP']].map(([k, l]) => Object.assign({ label: l }, seg(raw.pref, k, () => this.patch(raw.id, { pref: k })))),
+      connCreds: cur.kind === 'windows' ? 'From the unattended setup, stored in your keychain' : 'Your SSH key, injected by cloud-init',
+      snapSel: (() => { const i = s.snapSel < 0 ? raw.snaps.length - 1 : s.snapSel, n = raw.snaps[i] || raw.snaps[raw.snaps.length - 1];
+        return { name: n.current ? 'Current state' : n.name, meta: n.current ? 'Where the VM is now' : n.when + ' · ' + (n.ram ? 'disk and memory' : 'disk only'), isCur: !!n.current,
+          revert: () => this.say('Went to “' + n.name + '”'), clone: () => this.setState({ dlg: 'clone', cloneKind: 'linked' }), del: () => this.say('Deleting “' + n.name + '”: its changes merge into the next snapshot') }; })(),
+      cloneLinked: s.cloneKind === 'linked', cloneFull: s.cloneKind === 'full', pickLinked: () => this.setState({ cloneKind: 'linked' }), pickFull: () => this.setState({ cloneKind: 'full' }), noop: () => {},
+      doClone: () => { this.setState({ dlg: '' }); this.say(s.cloneKind === 'linked' ? 'Linked clone of ' + cur.name + ' ready (qcow2 backing file)' : 'Full clone of ' + cur.name + ': copying disks'); },
+      wizOn: s.wiz > 0, w1: s.wiz === 1, w2: s.wiz === 2, w3: s.wiz === 3, w4: s.wiz === 4, wizNotLast: s.wiz < 4, wizFirst: s.wiz === 1,
+      wizTitle: ['', 'What kind of virtual machine?', 'Guest operating system', 'Name and network', 'Ready to create'][s.wiz] || '',
+      wizStepLabel: s.wiz ? 'Step ' + s.wiz + ' of 4' : '',
+      wizOpen: () => this.setState({ wiz: 1, wizType: 'regular', wizOs: 'ubuntu', wizName: 'new-vm', wizNet: 'default-nat', tray: false }),
+      wizClose: () => this.setState({ wiz: 0 }), wizNext: () => this.setState({ wiz: s.wiz + 1 }), wizBack: () => this.setState({ wiz: Math.max(1, s.wiz - 1) }),
+      wReg: !wIso, wIso, wPickReg: () => this.setState({ wizType: 'regular' }), wPickIso: () => this.setState({ wizType: 'iso' }),
+      oses: this.osList().map(o => ({ name: o.name, note: o.note, checked: o.id === s.wizOs, pick: () => this.setState({ wizOs: o.id }) })),
+      wizNets: this.netList().map(n => ({ name: n.name, mode: n.mode, desc: n.desc, checked: n.name === s.wizNet, pick: () => this.setState({ wizNet: n.name }) })),
+      wizName: s.wizName, onName: (e) => this.setState({ wizName: e.target.value }),
+      wizTypeLabel: wIso ? 'Isolated (partially: no SR-IOV on atlas)' : 'Regular', wizOsName: wOs.name,
+      wizSize: (wIso ? '4 dedicated' : '2') + ' vCPU · ' + (wWin ? '8 GB' : '4 GB') + ' · ' + (wWin ? '128' : '64') + ' GB disk · UEFI' + (wWin ? ' · TPM 2.0' : ''),
+      wizNetLabel: wNet.mode + ' · ' + wNet.name,
+      wizConnect: wNet.mode === 'Private' ? 'Not available on a private network' : (wWin ? 'Remote desktop' : 'SSH with your key') + (wNet.mode === 'NAT' ? ', through a localhost port forward' : ''),
+      create: () => this.create(),
+      openMoveCur: () => this.openMove(cur), openClone: () => this.setState({ dlg: 'clone', cloneKind: 'linked' }),
+      mvOn: !!s.mv, mv: mvv,
+      mvClose: () => { clearInterval(this._mi); this.setState({ mv: null }); }, mvNext: () => this.setMv({ step: 2 }), mvBack: () => this.setMv({ step: 1 }), mvGo: () => this.runMove(),
+      mvStart: () => { const m = s.mv; this.setState({ mv: null }); if (m) this.start(m.vmId, false); }
+    };
+  }
+  openMove(cur) { this.setState({ mv: { vmId: cur.id, step: 1, target: cur.host === 'forge' ? 'nas-box' : 'forge', nets: {}, snap: 'merge', base: 'copy', pct: 0 } }); }
+  closeTab(id) { if (id === 'home') return; this.setState(st => { const tabs = st.tabs.filter(t => t !== id); return { tabs, active: st.active === id ? tabs[tabs.length - 1] : st.active }; }); }
+}
+</script>
+</body>
+</html>

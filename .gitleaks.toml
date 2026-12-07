@@ -1,0 +1,12 @@
+# gitleaks settings.
+title = "vmcraft"
+
+# Keep gitleaks' own rules, and only add the exceptions below.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Accepted exceptions"
+# Regular expressions, matched against each file's path (from the top of the repository
+# when scanning history; "(^|/)" lets a scan of a folder match too).
+paths = []
