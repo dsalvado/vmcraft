@@ -10,7 +10,7 @@ vmcraft is a planned virtual machine manager written in Rust, built on QEMU (KVM
 - `mockup-workstation.html`: source of the clickable Workstation-style UI mockup. It needs the artifact runtime to render, so open the live version to click through it: https://claude.ai/artifact/2Piu9cbTw541ahiXY7sjKP#play-Workstation
 - The design doc predates some decisions below: it still lists SPICE (spice-gtk) as a fallback viewer and a built-in AppImage updater using libappimageupdate. Both are dropped; the Decisions table here wins.
 - Both files currently sit at the top of the repo; the plan is to move them to `docs/` (only when asked).
-- `BUILDING.md`, `SECURITY.md`, `.gitattributes`, `.gitignore`, `.gitleaks.toml` were copied from ShuttleSCP. `BUILDING.md` and `SECURITY.md` still describe ShuttleSCP (GTK, MSYS2, Inno Setup, its updater); rewrite them for vmcraft only when asked. Where they disagree with this file, this file wins.
+- `BUILDING.md`, `SECURITY.md`, `.gitattributes`, `.gitignore`, `.gitleaks.toml` came from ShuttleSCP. `BUILDING.md` and `SECURITY.md` have been adapted for vmcraft. Where they disagree with this file, this file wins.
 - `.agents/` holds generic Rust skills for AI assistants; it is local only (git-ignored), not project rules.
 
 ## Decisions so far
