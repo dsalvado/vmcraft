@@ -162,6 +162,25 @@ later reverts, which is safe because each revert starts from an empty overlay on
 same images. If loading fails, the revert stands and the VM is left shut down, with a
 warning.
 
+### Deleting
+
+`snapshot.delete` (`engine::delete`) keeps what every other snapshot and the VM see. The
+images built on the snapshot's (its children's, and the VM's own when it is current)
+each take in its changes with `qemu-img rebase` in safe mode, onto the parent's image of
+the same disk, or onto nothing when the snapshot is a root. Then the tree loses it (its
+children move up to its parent, and "current" moves to the parent), and its images and
+folder are removed. File names never change, so no spec is rewritten and memory saved
+with later snapshots stays valid. Deleting a root copies the base image's data into
+each dependent; merging the other way is cheaper but renames files, and can come later.
+
+Rebasing changes images in place, so the journal says "finish deleting" rather than
+"undo", and every step can run again: a dependent already on its new base is skipped
+(`verify_files_while_deleting` accepts it), and once the snapshot is out of the tree
+only its files are left. On a running VM, a snapshot its current state is built on is
+refused (those images are open; live `block-stream` jobs are deferred); other
+snapshots can be deleted while it runs, and a rebase reading a base QEMU has open works
+(checked on QEMU 8.2).
+
 ### Interrupted operations
 
 Taking, reverting and deleting snapshots change several files. Each holds the bundle's

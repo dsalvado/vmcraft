@@ -233,6 +233,28 @@ impl SnapshotTree {
         Ok(())
     }
 
+    /// Takes snapshot `id` out of the tree, as deleting it does: its children become
+    /// its parent's, and if it was the current one, its parent becomes current. Nothing
+    /// changes if `id` isn't in the tree.
+    pub fn remove(&mut self, id: Uuid) -> Result<(), TreeError> {
+        let Some(parent) = self.get(id).map(|s| s.parent) else {
+            return Ok(());
+        };
+        let mut next = self.clone();
+        for snapshot in &mut next.snapshots {
+            if snapshot.parent == Some(id) {
+                snapshot.parent = parent;
+            }
+        }
+        if next.current == Some(id) {
+            next.current = parent;
+        }
+        next.snapshots.retain(|s| s.id != id);
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
     /// Makes `current` the snapshot the VM's state descends from, as reverting does.
     pub fn set_current(&mut self, current: Option<Uuid>) -> Result<(), TreeError> {
         if let Some(id) = current
@@ -312,6 +334,17 @@ mod tests {
         assert_eq!(children, [id(2), id(3)]);
         let line: Vec<Uuid> = tree.ancestors(id(3)).map(|s| s.id).collect();
         assert_eq!(line, [id(3), id(1)]);
+        let mut pruned = tree.clone();
+        pruned.remove(id(1)).unwrap();
+        assert_eq!(pruned.snapshots().len(), 2);
+        assert!(
+            pruned.snapshots().iter().all(|s| s.parent.is_none()),
+            "children move up"
+        );
+        assert_eq!(pruned.current(), Some(id(3)));
+        pruned.remove(id(3)).unwrap();
+        assert_eq!(pruned.current(), None, "a deleted current root leaves none");
+        pruned.remove(id(9)).unwrap();
         let text = tree.to_json().unwrap();
         assert_eq!(SnapshotTree::from_json(&text).unwrap(), tree);
     }

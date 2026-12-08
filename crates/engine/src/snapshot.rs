@@ -46,6 +46,10 @@ pub enum SnapshotError {
     Suspended,
     #[error("the VM has no snapshot {0}")]
     Unknown(Uuid),
+    #[error(
+        "the running VM's current state is built on this snapshot; shut the VM down to delete it"
+    )]
+    InUse,
     #[error("QEMU: {0}")]
     Qmp(String),
     #[error("the VM's memory could not be saved: {0}")]
@@ -220,7 +224,7 @@ pub fn revert(
         let _ = bundle.undo(&lock);
         return Err(error);
     }
-    remove_unused(bundle, &left);
+    remove_unused(bundle, &left, false);
     let memory = snapshot
         .memory
         .then(|| bundle.snapshot_dir(target).map(|dir| dir.join(MEMORY_FILE)))
@@ -232,9 +236,11 @@ pub fn revert(
     })
 }
 
-/// Removes images the VM no longer uses: overlays an operation made that neither the
-/// spec nor any snapshot names. Best effort: a leftover file takes space, nothing more.
-pub(crate) fn remove_unused(bundle: &Bundle, images: &[BundlePath]) {
+/// Removes images the VM no longer uses: those of `images` that neither the spec nor
+/// any snapshot names, and that are overlays an operation made, unless `any_name` (the
+/// images of a snapshot being deleted, base image included). Best effort: a leftover
+/// file takes space, nothing more.
+pub(crate) fn remove_unused(bundle: &Bundle, images: &[BundlePath], any_name: bool) {
     let Ok(tree) = bundle.snapshots() else {
         return;
     };
@@ -255,7 +261,9 @@ pub(crate) fn remove_unused(bundle: &Bundle, images: &[BundlePath]) {
         );
     }
     for image in images {
-        if is_overlay_name(image) && !used.contains(&image.as_str().to_ascii_lowercase()) {
+        if (any_name || is_overlay_name(image))
+            && !used.contains(&image.as_str().to_ascii_lowercase())
+        {
             let _ = fs::remove_file(bundle.path_of(image));
         }
     }

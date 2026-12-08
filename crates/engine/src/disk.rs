@@ -20,6 +20,56 @@ pub enum DiskError {
     BadBacking(String),
 }
 
+/// Puts `file` on `backing` (an image in the same folder, by file name) or on nothing,
+/// keeping what the guest sees: whatever the old backing chain provides and the new one
+/// doesn't is copied into `file` first (`qemu-img rebase` in its safe mode). The caller
+/// checks every backing chain involved first, since `qemu-img` reads them.
+pub fn rebase(qemu_img: &Path, file: &Path, backing: Option<&str>) -> Result<(), DiskError> {
+    if !file.is_absolute() {
+        return Err(DiskError::NotAbsolute(file.display().to_string()));
+    }
+    let mut command = Command::new(qemu_img);
+    command.args(["rebase", "-q", "-f", "qcow2"]);
+    match backing {
+        Some(name) => {
+            if !plain_name(name) {
+                return Err(DiskError::BadBacking(name.to_owned()));
+            }
+            command.args(["-F", "qcow2", "-b", name]);
+        }
+        None => {
+            command.args(["-b", ""]);
+        }
+    }
+    run(command.arg(file))
+}
+
+fn run(command: &mut Command) -> Result<(), DiskError> {
+    let output = command
+        .output()
+        .map_err(|e| DiskError::QemuImg(e.to_string()))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(DiskError::QemuImg(
+            String::from_utf8_lossy(&output.stderr)
+                .trim()
+                .chars()
+                .take(1000)
+                .collect(),
+        ))
+    }
+}
+
+/// A plain file name: no folders, and nothing QEMU could read as a protocol (`nbd:`) or
+/// as JSON options (`json:`).
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', ':'])
+        && !name.chars().any(char::is_control)
+}
+
 /// Creates an empty qcow2 overlay at `file` (which must not exist) on top of `backing`,
 /// a qcow2 image in the same folder named by its file name, as a snapshot does.
 ///
@@ -36,13 +86,7 @@ pub fn create_overlay(
     if !file.is_absolute() {
         return Err(DiskError::NotAbsolute(shown));
     }
-    // A plain file name: no folders, and nothing QEMU could read as a protocol (`nbd:`)
-    // or as JSON options (`json:`).
-    let plain = !backing.is_empty()
-        && !backing.starts_with('.')
-        && !backing.contains(['/', '\\', ':'])
-        && !backing.chars().any(char::is_control);
-    if !plain {
+    if !plain_name(backing) {
         return Err(DiskError::BadBacking(backing.to_owned()));
     }
     if std::fs::symlink_metadata(file).is_ok() {

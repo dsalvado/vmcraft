@@ -7,8 +7,11 @@ use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec,
 use crate::Engine;
 use uuid::Uuid;
 
+use crate::delete::delete;
 use crate::launcher;
-use crate::snapshot::{NewSnapshot, memory_blocker, revert, take_offline, take_running};
+use crate::snapshot::{
+    NewSnapshot, SnapshotError, memory_blocker, revert, take_offline, take_running,
+};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
@@ -42,6 +45,15 @@ const SNAPSHOT_PARAMS: &[ParamSpec] = &[
 
 pub fn commands() -> Vec<Command> {
     vec![
+        Command {
+            id: "snapshot.delete",
+            label: "Delete Snapshot",
+            description: "Deletes the snapshot and frees its space; snapshots taken after it, and the VM's current state, keep everything they had. On a running VM, snapshots its current state is built on can't be deleted.",
+            shortcut: None,
+            params: SNAPSHOT_PARAMS,
+            enabled: here_or_stopped,
+            implementation: Implementation::Ready(delete_snapshot),
+        },
         Command {
             id: "snapshot.revert",
             label: "Revert to Snapshot",
@@ -190,6 +202,34 @@ fn revert_to(engine: &mut Engine, params: &Params) -> Output {
         }
     }
     Ok(result)
+}
+
+fn delete_snapshot(engine: &mut Engine, params: &Params) -> Output {
+    let target = snapshot_id(params)?;
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let running = engine.is_running(&bundle.spec().id);
+    delete(
+        &mut bundle,
+        engine.host.qemu_img.as_deref(),
+        target,
+        running,
+    )
+    .map_err(|error| match error {
+        SnapshotError::Unknown(_) | SnapshotError::InUse => {
+            CommandError::Disabled(capitalised(&error.to_string()))
+        }
+        other => CommandError::failed(other),
+    })?;
+    Ok(json!({"deleted": target}))
+}
+
+/// `text` with its first letter capitalised, as a sentence for the user.
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
 }
 
 fn list(_engine: &mut Engine, params: &Params) -> Output {

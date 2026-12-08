@@ -260,6 +260,21 @@ impl Bundle {
         if self.optional_file(&fixed(JOURNAL_FILE)?)? {
             return Err(BundleError::Interrupted);
         }
+        self.verify_core(None)
+    }
+
+    /// [`Bundle::verify_files`] for a bundle in the middle of deleting `snapshot`: the
+    /// journal is expected, and an image based on the snapshot's may already be based on
+    /// the snapshot's parent's instead (or on nothing, when the parent didn't have that
+    /// disk), as deleting it leaves them one by one. Every other rule holds.
+    pub fn verify_files_while_deleting(
+        &self,
+        snapshot: Uuid,
+    ) -> Result<Vec<BundlePath>, BundleError> {
+        self.verify_core(Some(snapshot))
+    }
+
+    fn verify_core(&self, deleting: Option<Uuid>) -> Result<Vec<BundlePath>, BundleError> {
         let mut files = Vec::new();
         let spec_file = fixed(SPEC_FILE)?;
         self.require_file(&spec_file)?;
@@ -295,9 +310,20 @@ impl Bundle {
             }
         }
 
+        // While a snapshot is being deleted, the images based on it may already be based
+        // on its parent's.
+        let deleted_parent = deleting.map(|id| tree.get(id).and_then(|s| s.parent));
+        let check = |image: &BundlePath, on: Option<Uuid>, disk: &str| {
+            let result = self.check_image(image, image_of(on, disk));
+            match (result, deleted_parent) {
+                (Err(_), Some(parent)) if on.is_some() && on == deleting => {
+                    self.check_image(image, image_of(parent, disk))
+                }
+                (result, _) => result,
+            }
+        };
         for disk in &self.spec.disks {
-            let base = image_of(tree.current(), &disk.id);
-            self.check_image(&disk.file, base)?;
+            check(&disk.file, tree.current(), &disk.id)?;
             files.push(disk.file.clone());
         }
         self.state_files(None, &self.spec, &mut files)?;
@@ -310,8 +336,7 @@ impl Bundle {
             let folder = folder_of(snapshot.id)?;
             files.push(join(Some(&folder), SPEC_FILE)?);
             for disk in &spec.disks {
-                let base = image_of(snapshot.parent, &disk.id);
-                self.check_image(&disk.file, base)?;
+                check(&disk.file, snapshot.parent, &disk.id)?;
                 files.push(disk.file.clone());
             }
             if snapshot.memory {
