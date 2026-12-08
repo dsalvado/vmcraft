@@ -24,6 +24,7 @@ use craft::ui::tabs::{Tab, TabStrip};
 use egui::Ui;
 use serde_json::{Map, Value};
 
+use crate::about::{About, BuildInfo};
 use crate::backend::Backend;
 use crate::commands::{CommandInfo, Commands, Context};
 use crate::menus;
@@ -66,12 +67,14 @@ pub struct Vmcraft {
     notes: Vec<String>,
     /// Why the backend's command list couldn't be read, if it couldn't.
     backend_error: Option<String>,
+    about: About,
+    about_open: bool,
 }
 
 impl Vmcraft {
     /// The window over `backend`. With `preview`, items planned for later releases show
     /// (disabled) and the library holds a sample VM.
-    pub fn new(mut backend: Box<dyn Backend>, preview: bool) -> Self {
+    pub fn new(mut backend: Box<dyn Backend>, build: BuildInfo, preview: bool) -> Self {
         let (described, backend_error) = match backend.describe() {
             Ok(value) => (CommandInfo::from_describe(&value), None),
             Err(error) => (Vec::new(), Some(error)),
@@ -102,6 +105,8 @@ impl Vmcraft {
             selected: 0,
             notes: Vec::new(),
             backend_error,
+            about: About::new(build),
+            about_open: false,
         }
     }
 
@@ -164,7 +169,7 @@ impl Vmcraft {
             "view.library" => self.library_shown = !self.library_shown,
             "view.home" => self.selected = 0,
             "file.close-tab" => self.close_tab(self.selected),
-            "help.about" => self.notes.push(about()),
+            "help.about" => self.about_open = true,
             _ if self.commands.get(id).is_some_and(|info| !info.local) => {
                 self.run_backend(id, &context)
             }
@@ -252,6 +257,11 @@ impl Vmcraft {
             .body_label("vmcraft")
             .body(|ui, cx, app: &mut Vmcraft| app.body(ui, cx))
             .show(ui, self);
+        if self.about_open {
+            let mut open = true;
+            self.about.show(ui, &mut open);
+            self.about_open = open;
+        }
     }
 
     fn menu_ui(&mut self, ui: &mut Ui) {
@@ -307,8 +317,10 @@ impl Vmcraft {
             Some(error) => format!("Commands unavailable: {error}"),
             None => format!("Commands run in: {}", self.backend.place()),
         };
+        let build = self.about.build().short();
         Row::new().show(ui, |ui, _| {
             Text::new(text.clone()).shade(Shade::Muted).show(ui);
+            Text::new(build.clone()).shade(Shade::Faint).show(ui);
         });
     }
 
@@ -394,14 +406,6 @@ impl Vmcraft {
     }
 }
 
-fn about() -> String {
-    format!(
-        "{} {}, MIT OR Apache-2.0",
-        vm_core::branding::DISPLAY_NAME,
-        env!("CARGO_PKG_VERSION")
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,10 +413,12 @@ mod tests {
 
     #[test]
     fn interface_commands_run_without_a_backend() {
-        let mut app = Vmcraft::new(Box::new(Offline), false);
+        let mut app = Vmcraft::new(Box::new(Offline), BuildInfo::UNKNOWN, false);
         assert!(app.library_shown);
         app.fire("view.library");
         assert!(!app.library_shown);
+        app.fire("help.about");
+        assert!(app.about_open);
         app.fire("vm.power-on");
         assert_eq!(
             app.notes.last().map(String::as_str),
@@ -422,7 +428,7 @@ mod tests {
 
     #[test]
     fn the_preview_sample_cannot_run_commands() {
-        let mut app = Vmcraft::new(Box::new(Offline), true);
+        let mut app = Vmcraft::new(Box::new(Offline), BuildInfo::UNKNOWN, true);
         app.show_vm(0);
         assert!(app.context().sample);
         app.fire("file.close-tab");

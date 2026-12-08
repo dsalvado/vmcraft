@@ -12,7 +12,7 @@ use craft::behavior::placement::Defaults;
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::shell::app::{AppSpec, ShellApp, run};
 use egui::Ui;
-use ui_egui::Vmcraft;
+use ui_egui::{BuildInfo, Vmcraft};
 
 const WINDOW: [f32; 2] = [1200.0, 760.0];
 const WINDOW_MIN: [f32; 2] = [720.0, 480.0];
@@ -34,12 +34,29 @@ impl ShellApp for Desktop {
     }
 }
 
+/// What the build script recorded about this build.
+const BUILD: BuildInfo = BuildInfo {
+    version: env!("CARGO_PKG_VERSION"),
+    commit: env!("VMCRAFT_COMMIT"),
+    time: env!("VMCRAFT_BUILD_TIME"),
+    profile: env!("VMCRAFT_PROFILE"),
+    target: env!("VMCRAFT_TARGET"),
+    rustc: env!("VMCRAFT_RUSTC"),
+};
+
 /// Whether to show the preview: development builds only, when `VMCRAFT_PREVIEW` is `1`.
 fn preview() -> bool {
     cfg!(debug_assertions) && std::env::var_os("VMCRAFT_PREVIEW").is_some_and(|value| value == "1")
 }
 
 fn main() -> ExitCode {
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("{}\n{}", BUILD.short(), BUILD.report());
+        return ExitCode::SUCCESS;
+    }
     let spec = AppSpec::new(
         vm_core::branding::APP_ID,
         vm_core::branding::DISPLAY_NAME,
@@ -47,10 +64,11 @@ fn main() -> ExitCode {
     );
     let preview = preview();
     match run(spec, move |_| {
-        Desktop(Vmcraft::new(backend::connect(), preview))
+        Desktop(Vmcraft::new(backend::connect(), BUILD, preview))
     }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            eprintln!("{}", BUILD.short());
             eprintln!("{}: {error}", vm_core::branding::DISPLAY_NAME);
             ExitCode::FAILURE
         }

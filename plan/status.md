@@ -1,6 +1,6 @@
 # Status
 
-**8 Dec 2026: step 0 done; M0 in progress (M0.1 to M0.8 done).**
+**8 Dec 2026: step 0 done; M0 in progress (M0.1 to M0.9 done).**
 
 | Task | State |
 | --- | --- |
@@ -18,6 +18,7 @@
 | M0.6 CLI (`apps/cli`, binary `vmcraft-cli` since M0.8) | Done; VMs run in the foreground until M0.7 |
 | M0.7 Host agent (`agent` crate, `vmcraft-agent` binary) | Done; polkit checks moved to M2 (see architecture.md) |
 | M0.8 UI shell (`ui-egui`, `apps/desktop`, binary `vmcraft`) on craft-ui | Done: menus, toolbar, library, Home and VM tabs, summary page, status bar; every control bound to a command id (checked by `ui-egui/tests/bindings.rs`). Build info moved to M0.9 |
-| M0.9 onwards | Not started; see execution-plan.md |
+| M0.9 Desktop build info (`apps/desktop/build.rs`) | Done: commit (`-dirty`, `unknown` without git), build time (`SOURCE_DATE_EPOCH`), profile, target, compiler; in the status bar, Help › About (System tab) and `vmcraft --version` |
+| M0.10 onwards | Not started; see execution-plan.md |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

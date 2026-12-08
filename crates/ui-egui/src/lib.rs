@@ -1,10 +1,12 @@
 //! The vmcraft interface: the main window over a backend that runs the commands.
 
+pub mod about;
 pub mod app;
 pub mod backend;
 pub mod commands;
 pub mod menus;
 
+pub use about::BuildInfo;
 pub use app::Vmcraft;
 pub use backend::Backend;
 pub use craft;

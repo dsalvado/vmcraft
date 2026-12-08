@@ -40,7 +40,10 @@ The desktop app's build script (in its crate under `apps/`) records the followin
 - the target platform;
 - the compiler version.
 
-These show in the status bar and on the System page of Help > About. The version number
+These show in the status bar, on the System tab of Help > About, and in
+`vmcraft --version`. Without git on the `PATH`, or in a source archive with no `.git`
+folder, the commit is `unknown` and the build still succeeds. With `SOURCE_DATE_EPOCH`
+set, the build time is that moment, so release builds are reproducible. The version number
 comes from `[workspace.package] version` in the top-level `Cargo.toml` and is shared by
 every crate and platform. Keep it purely numeric (e.g. `0.2.0`), because Windows
 installers and macOS app bundles require numeric versions.

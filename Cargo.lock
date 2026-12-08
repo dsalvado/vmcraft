@@ -1611,6 +1611,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=f116cce875594b8012b772b1a9d0f1854973da2e#f116cce875594b8012b772b1a9d0f1854973da2e"
 dependencies = [
  "craft-behavior",
+ "craft-font-catalog",
  "craft-i18n",
  "craft-keymap",
  "craft-theme",
