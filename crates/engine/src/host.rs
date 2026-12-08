@@ -27,6 +27,8 @@ pub struct Host {
     pub runtime_root: PathBuf,
     /// The library file ([`crate::library`]).
     pub library: PathBuf,
+    /// The host's network registry ([`net::Networks`]).
+    pub networks: PathBuf,
 }
 
 impl Host {
@@ -50,11 +52,13 @@ impl Host {
             // Without a home folder the library lasts as long as the runtime folder.
             library: crate::library::default_library_path()
                 .unwrap_or_else(|| default_runtime_root().join("library.json")),
+            networks: net::default_path(vm_core::branding::DIR_NAME)
+                .unwrap_or_else(|| default_runtime_root().join(net::NETWORKS_FILE)),
         }
     }
 
     /// A host with nothing installed, for tests and for front ends that only list
-    /// commands. Its library is `library.json` in `runtime_root`.
+    /// commands. Its library and network registry are in `runtime_root`.
     pub fn empty(runtime_root: PathBuf) -> Self {
         Self {
             qemu_x86_64: None,
@@ -66,6 +70,7 @@ impl Host {
             kvm: false,
             sandbox: true,
             library: runtime_root.join("library.json"),
+            networks: runtime_root.join(net::NETWORKS_FILE),
             runtime_root,
         }
     }

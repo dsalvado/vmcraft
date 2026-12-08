@@ -263,6 +263,7 @@ fn running_setup(dir: &TempDir, qemu_version: Option<(u32, u32)>) -> (Registry, 
     let mut host = Host::detect();
     host.runtime_root = dir.path().join("run");
     host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
     if qemu_version.is_some() {
         host.qemu_version = qemu_version;
     }

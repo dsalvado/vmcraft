@@ -23,7 +23,7 @@ pub use path::{BundlePath, BundlePathError};
 pub use validate::Problem;
 
 /// The spec version this build writes, and the newest it can read.
-pub const SPEC_VERSION: u32 = 1;
+pub const SPEC_VERSION: u32 = 2;
 
 /// The largest spec accepted, in bytes. A real one is a few kilobytes.
 pub const MAX_SPEC_LEN: usize = 1024 * 1024;
@@ -219,17 +219,26 @@ pub enum NicModel {
     E1000e,
 }
 
-/// What an adapter is connected to.
+/// What an adapter is connected to. Named networks are the host's (its network
+/// registry); the spec names them and never holds host details such as adapters or
+/// bridges, so it moves between hosts unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum NetworkAttachment {
-    /// The VM reaches out through the host; nothing can reach it from outside.
-    Nat {},
-    /// The VM appears on the host's own network. The adapter is host-specific and is
-    /// checked again when the VM moves.
+    /// The VM's own NAT: it reaches out through the host, and nothing reaches it except
+    /// through its port forwards.
+    Nat {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        forwards: Vec<PortForward>,
+    },
+    /// A shared NAT network: as NAT, and the VMs on it see each other.
+    NatNetwork {
+        network: String,
+    },
+    /// The VM appears on the host's own network, through the adapter the host's
+    /// bridged network of this name uses.
     Bridged {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        host_adapter: Option<String>,
+        network: String,
     },
     /// The VM and this computer can talk to each other, nothing else.
     HostOnly {
@@ -240,6 +249,49 @@ pub enum NetworkAttachment {
         network: String,
     },
     Disconnected {},
+}
+
+impl NetworkAttachment {
+    /// The named network, for the modes that use one.
+    pub fn network(&self) -> Option<&str> {
+        match self {
+            Self::NatNetwork { network }
+            | Self::Bridged { network }
+            | Self::HostOnly { network }
+            | Self::Private { network } => Some(network),
+            Self::Nat { .. } | Self::Disconnected {} => None,
+        }
+    }
+}
+
+/// A port on the host that leads to a port in the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortForward {
+    pub protocol: Protocol,
+    /// The host address it listens on: this computer only (127.0.0.1) unless the user
+    /// chose otherwise.
+    #[serde(default = "localhost")]
+    pub host_address: std::net::IpAddr,
+    pub host_port: u16,
+    pub guest_port: u16,
+}
+
+fn localhost() -> std::net::IpAddr {
+    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Protocol {
+    Tcp,
+    Udp,
+}
+
+/// Whether `name` can name a network: 1 to 32 lowercase letters, digits or '-', not
+/// starting with '-'.
+pub fn is_network_name(name: &str) -> bool {
+    validate::is_device_id(name)
 }
 
 /// The isolation preset chosen at creation.

@@ -6,10 +6,11 @@
 use serde_json::{Value, json};
 use spec::{
     Arch, DiskBus, Firmware, GuestFamily, Isolation, MAX_SPEC_LEN, MachineType, NetworkAttachment,
-    NicModel, SPEC_VERSION, SpecError, SsdReport, VmSpec,
+    NicModel, Protocol, SPEC_VERSION, SpecError, SsdReport, VmSpec,
 };
 
 const V1_WINDOWS_11: &str = include_str!("data/v1-windows-11.json");
+const V2_LINUX_SERVER: &str = include_str!("data/v2-linux-server.json");
 
 fn example() -> Value {
     serde_json::from_str(V1_WINDOWS_11).unwrap()
@@ -50,7 +51,10 @@ fn a_v1_spec_reads_with_every_field() {
     assert_eq!(spec.cdroms[0].boot_order, Some(2));
     assert_eq!(spec.nics[0].model, NicModel::E1000e);
     assert_eq!(spec.nics[0].mac.to_string(), "52:54:00:3a:9c:01");
-    assert_eq!(spec.nics[0].network, NetworkAttachment::Nat {});
+    assert_eq!(
+        spec.nics[0].network,
+        NetworkAttachment::Nat { forwards: vec![] }
+    );
     assert_eq!(spec.isolation, Isolation::Regular);
 }
 
@@ -207,9 +211,9 @@ fn bad_values_are_reported_by_field() {
             Box::new(|v| v["nics"][0]["network"] = json!({"mode": "private", "network": "../x"})),
         ),
         (
-            "nics[0].network.host_adapter",
+            "nics[0].network.network",
             Box::new(|v| {
-                v["nics"][0]["network"] = json!({"mode": "bridged", "host_adapter": "a/b"})
+                v["nics"][0]["network"] = json!({"mode": "nat-network", "network": "Lab"})
             }),
         ),
     ];
@@ -301,4 +305,65 @@ fn every_problem_is_reported_at_once() {
 fn ids_vmcraft_uses_itself_are_refused() {
     let fields = problem_fields(read_changed(|v| v["cdroms"][0]["id"] = json!("scsi0")));
     assert_eq!(fields, ["cdroms[0].id"]);
+}
+
+#[test]
+fn a_v2_spec_reads_with_every_network_mode() {
+    let spec = VmSpec::from_json(V2_LINUX_SERVER).unwrap();
+    let networks: Vec<&NetworkAttachment> = spec.nics.iter().map(|n| &n.network).collect();
+    let NetworkAttachment::Nat { forwards } = networks[0] else {
+        panic!("{:?}", networks[0]);
+    };
+    assert_eq!(forwards.len(), 2);
+    assert_eq!(forwards[0].protocol, Protocol::Tcp);
+    assert_eq!(
+        forwards[0].host_address.to_string(),
+        "127.0.0.1",
+        "the default"
+    );
+    assert_eq!((forwards[0].host_port, forwards[0].guest_port), (2222, 22));
+    assert_eq!(forwards[1].host_address.to_string(), "0.0.0.0");
+    let named: Vec<Option<&str>> = networks.iter().map(|n| n.network()).collect();
+    assert_eq!(
+        named,
+        [
+            None,
+            Some("lab-nat"),
+            Some("office"),
+            Some("host"),
+            Some("cluster"),
+            None
+        ]
+    );
+    let written = spec.to_json().unwrap();
+    assert_eq!(VmSpec::from_json(&written).unwrap(), spec);
+}
+
+#[test]
+fn port_forwards_are_checked() {
+    let forward =
+        |port: u16, host: u16| json!({"protocol": "tcp", "host_port": host, "guest_port": port});
+    let fields = problem_fields(read_changed(|v| {
+        v["nics"][0]["network"] = json!({"mode": "nat", "forwards": [forward(22, 2222), forward(80, 2222), forward(0, 8080)]});
+    }));
+    assert_eq!(
+        fields,
+        ["nics[0].network.forwards[1]", "nics[0].network.forwards[2]"]
+    );
+    let many: Vec<Value> = (1..=65).map(|n| forward(22, n)).collect();
+    let fields = problem_fields(read_changed(|v| {
+        v["nics"][0]["network"] = json!({"mode": "nat", "forwards": many});
+    }));
+    assert_eq!(fields, ["nics[0].network.forwards"]);
+    // The same port over UDP, or on another address, is another forward.
+    assert!(
+        read_changed(|v| {
+            v["nics"][0]["network"] = json!({"mode": "nat", "forwards": [
+                forward(53, 5353),
+                {"protocol": "udp", "host_port": 5353, "guest_port": 53},
+                {"protocol": "tcp", "host_address": "::1", "host_port": 5353, "guest_port": 53}
+            ]});
+        })
+        .is_ok()
+    );
 }

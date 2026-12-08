@@ -494,7 +494,9 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
                 NicModel::VirtioNet
             },
             mac: new_mac(&id)?,
-            network: NetworkAttachment::Nat {},
+            network: NetworkAttachment::Nat {
+                forwards: Vec::new(),
+            },
         }],
         isolation: Isolation::Regular,
         template: false,

@@ -40,6 +40,7 @@ fn setup(dir: &TempDir, spec: VmSpec) -> (Bundle, Host) {
     let mut host = Host::detect();
     host.runtime_root = dir.path().join("run");
     host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
     let bundle = Bundle::create(&dir.path().join("Test, VM.vmcraft"), spec).unwrap();
     let disk = bundle.path_of(&bundle.spec().disks[0].file);
     create_disk(host.qemu_img.as_deref().expect("qemu-img"), &disk, 64 << 20).unwrap();

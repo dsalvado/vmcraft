@@ -14,6 +14,7 @@ pub const MAX_MEMORY_MIB: u64 = 16 * 1024 * 1024;
 pub const MAX_DISKS: usize = 64;
 pub const MAX_CDROMS: usize = 4;
 pub const MAX_NICS: usize = 16;
+pub const MAX_FORWARDS: usize = 64;
 const MAX_ID_LEN: usize = 32;
 const MAX_HOST_PATH_LEN: usize = 4096;
 /// Device ids vmcraft gives devices of its own (the SCSI controller).
@@ -43,7 +44,7 @@ pub(crate) fn summary(problems: &[Problem]) -> String {
     text.join("; ")
 }
 
-struct Problems(Vec<Problem>);
+pub(crate) struct Problems(Vec<Problem>);
 
 impl Problems {
     fn add(&mut self, field: impl Into<String>, message: impl Into<String>) {
@@ -219,33 +220,43 @@ fn check_devices(p: &mut Problems, spec: &VmSpec) {
                 "another adapter has the same MAC address",
             );
         }
-        match &nic.network {
-            NetworkAttachment::HostOnly { network } | NetworkAttachment::Private { network }
-                if !is_device_id(network) =>
-            {
-                p.add(
-                    format!("nics[{i}].network.network"),
-                    format!("must be a network name of 1 to {MAX_ID_LEN} lowercase letters, digits or '-'"),
-                );
-            }
-            NetworkAttachment::Bridged {
-                host_adapter: Some(adapter),
-            } if adapter.is_empty()
-                || adapter.len() > 64
-                || adapter.chars().any(|c| c.is_control() || c == '/') =>
-            {
-                p.add(
-                    format!("nics[{i}].network.host_adapter"),
-                    "must be an adapter name of 1 to 64 characters, without '/' or control characters",
-                );
-            }
-            _ => {}
+        if let Some(network) = nic.network.network()
+            && !is_device_id(network)
+        {
+            p.add(
+                format!("nics[{i}].network.network"),
+                format!(
+                    "must be a network name of 1 to {MAX_ID_LEN} lowercase letters, digits or '-'"
+                ),
+            );
+        }
+        if let NetworkAttachment::Nat { forwards } = &nic.network {
+            check_forwards(p, &format!("nics[{i}].network.forwards"), forwards);
+        }
+    }
+}
+
+/// Port forwards: capped, ports not 0, and no two on the same host address and port.
+pub(crate) fn check_forwards(p: &mut Problems, field: &str, forwards: &[crate::PortForward]) {
+    if forwards.len() > MAX_FORWARDS {
+        p.add(field, format!("at most {MAX_FORWARDS} port forwards"));
+    }
+    let mut seen = HashSet::new();
+    for (i, forward) in forwards.iter().enumerate() {
+        if forward.host_port == 0 || forward.guest_port == 0 {
+            p.add(format!("{field}[{i}]"), "ports must be 1 to 65535");
+        }
+        if !seen.insert((forward.protocol, forward.host_address, forward.host_port)) {
+            p.add(
+                format!("{field}[{i}]"),
+                "another forward uses the same host address and port",
+            );
         }
     }
 }
 
 /// Lowercase ASCII letters, digits and '-', 1 to 32 long, starting with a letter or digit.
-fn is_device_id(id: &str) -> bool {
+pub(crate) fn is_device_id(id: &str) -> bool {
     (1..=MAX_ID_LEN).contains(&id.len())
         && !id.starts_with('-')
         && id

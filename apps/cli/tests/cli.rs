@@ -32,8 +32,9 @@ fn command(dir: &Path, args: &[&str]) -> Command {
         .args(args)
         .current_dir(dir)
         .env("XDG_RUNTIME_DIR", dir.join("xdg"))
-        // The library goes in the test's folder, never the user's.
-        .env("XDG_DATA_HOME", dir.join("data"));
+        // The library and the network registry go in the test's folder, never the user's.
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_CONFIG_HOME", dir.join("config"));
     command
 }
 

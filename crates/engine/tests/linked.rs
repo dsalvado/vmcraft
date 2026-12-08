@@ -45,6 +45,7 @@ impl Lab {
         let mut host = Host::detect();
         host.runtime_root = dir.path().join("run");
         host.library = dir.path().join("library.json");
+        host.networks = dir.path().join("networks.json");
         let mut engine = Engine::new(host);
         let created = registry
             .run(

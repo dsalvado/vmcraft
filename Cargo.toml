@@ -17,6 +17,7 @@ release-verify = { path = "crates/release-verify" }
 spec = { path = "crates/spec" }
 bundle = { path = "crates/bundle" }
 qmp = { path = "crates/qmp" }
+net = { path = "crates/net" }
 engine = { path = "crates/engine" }
 agent = { path = "crates/agent" }
 ui-egui = { path = "crates/ui-egui" }

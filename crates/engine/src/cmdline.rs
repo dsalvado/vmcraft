@@ -411,8 +411,11 @@ fn network(args: &mut Args, spec: &VmSpec) -> Result<(), CmdlineError> {
         };
         let mut device = json!({"driver": driver, "id": id, "mac": nic.mac.to_string()});
         match &nic.network {
-            NetworkAttachment::Nat {} => {
-                // QEMU's user-mode networking for now; vmcraft's own NAT comes in M2.
+            NetworkAttachment::Nat { forwards } if !forwards.is_empty() => {
+                return Err(CmdlineError::NotYet("Port forwarding"));
+            }
+            NetworkAttachment::Nat { .. } => {
+                // QEMU's user-mode networking for now; passt comes in M2.3.
                 args.push("-netdev");
                 args.push(format!("user,id={id}"));
                 if let Some(object) = device.as_object_mut() {
@@ -427,6 +430,9 @@ fn network(args: &mut Args, spec: &VmSpec) -> Result<(), CmdlineError> {
                 if let Some(object) = device.as_object_mut() {
                     object.insert("netdev".into(), json!(id));
                 }
+            }
+            NetworkAttachment::NatNetwork { .. } => {
+                return Err(CmdlineError::NotYet("Shared NAT networking"));
             }
             NetworkAttachment::Bridged { .. } => {
                 return Err(CmdlineError::NotYet("Bridged networking"));
@@ -786,7 +792,20 @@ mod tests {
     #[test]
     fn networks_from_m2_are_refused_clearly() {
         for (network, what) in [
-            (json!({"mode": "bridged"}), "Bridged networking"),
+            (
+                json!({"mode": "bridged", "network": "office"}),
+                "Bridged networking",
+            ),
+            (
+                json!({"mode": "nat-network", "network": "lab"}),
+                "Shared NAT networking",
+            ),
+            (
+                json!({"mode": "nat", "forwards": [
+                    {"protocol": "tcp", "host_port": 2222, "guest_port": 22}
+                ]}),
+                "Port forwarding",
+            ),
             (
                 json!({"mode": "host-only", "network": "lab"}),
                 "Host-only networking",

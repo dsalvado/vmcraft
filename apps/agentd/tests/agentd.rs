@@ -22,6 +22,7 @@ fn agent(xdg: &Path) -> Command {
         .env("XDG_RUNTIME_DIR", xdg)
         // The library goes in the test's folder, never the user's.
         .env("XDG_DATA_HOME", xdg.join("data"))
+        .env("XDG_CONFIG_HOME", xdg.join("config"))
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     command

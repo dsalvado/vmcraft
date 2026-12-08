@@ -34,9 +34,33 @@ pub(crate) fn to_current(mut value: Value) -> Result<Value, SpecError> {
 }
 
 /// Turns a spec of version `from` into version `from + 1`.
-fn step(from: u64, _value: Value) -> Result<Value, SpecError> {
-    // When version 2 exists, match on `from` here: `1 => Ok(v1_to_v2(value)),`
-    Err(SpecError::UnknownVersion { found: from })
+fn step(from: u64, value: Value) -> Result<Value, SpecError> {
+    match from {
+        1 => Ok(v1_to_v2(value)),
+        _ => Err(SpecError::UnknownVersion { found: from }),
+    }
+}
+
+/// Version 2 names networks instead of host adapters. A version 1 bridged adapter (which
+/// could never start: bridging came in version 2) named an optional host adapter; it
+/// now names the host's network `bridged`, and the adapter name is dropped. Anything
+/// else that isn't version 1's shape is left for reading to refuse.
+fn v1_to_v2(mut value: Value) -> Value {
+    if let Some(nics) = value.get_mut("nics").and_then(Value::as_array_mut) {
+        for nic in nics {
+            if let Some(network) = nic.get_mut("network")
+                && network.get("mode").and_then(Value::as_str) == Some("bridged")
+                && let Some(object) = network.as_object_mut()
+            {
+                object.remove("host_adapter");
+                object.insert("network".into(), Value::String("bridged".into()));
+            }
+        }
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.insert("spec_version".into(), Value::from(2));
+    }
+    value
 }
 
 #[cfg(test)]
@@ -63,6 +87,28 @@ mod tests {
                 Err(SpecError::Shape(_))
             ));
         }
+    }
+
+    #[test]
+    fn version_1_bridged_adapters_name_a_network() {
+        let v1 = json!({"spec_version": 1, "nics": [
+            {"id": "a", "network": {"mode": "bridged", "host_adapter": "enp3s0"}},
+            {"id": "b", "network": {"mode": "bridged"}},
+            {"id": "c", "network": {"mode": "nat"}},
+            {"id": "d", "network": "odd"}
+        ]});
+        let v2 = to_current(v1).unwrap();
+        assert_eq!(v2["spec_version"], 2);
+        assert_eq!(
+            v2["nics"][0]["network"],
+            json!({"mode": "bridged", "network": "bridged"})
+        );
+        assert_eq!(
+            v2["nics"][1]["network"],
+            json!({"mode": "bridged", "network": "bridged"})
+        );
+        assert_eq!(v2["nics"][2]["network"], json!({"mode": "nat"}));
+        assert_eq!(v2["nics"][3]["network"], "odd");
     }
 
     #[test]

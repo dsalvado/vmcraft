@@ -99,8 +99,39 @@ unknown fields, upgrades older versions one step at a time (`upgrade.rs`), refus
 ones, and validates every value, reporting all problems with their field. Disk files are
 `BundlePath`s, which can't leave the bundle folder and avoid names Windows and macOS
 refuse. A real spec of each version is kept in `crates/spec/tests/data` and never edited.
-Enum variants with no data are written as empty structs (`Bios {}`, `Nat {}`) because
-serde ignores unknown fields beside unit variants of tagged enums.
+Enum variants with no data are written as empty structs (`Bios {}`, `Disconnected {}`)
+because serde ignores unknown fields beside unit variants of tagged enums.
+
+Version 2 (M2.2) names networks instead of host details. An adapter is on the VM's own
+NAT (`nat`, with its port forwards: protocol, host address defaulting to 127.0.0.1,
+host and guest port; at most 64, no two on one host address and port), on a named
+network (`nat-network`, `host-only`, `private`, `bridged`, each with `network`), or
+`disconnected`. The upgrade from version 1 turns a bridged adapter's optional
+`host_adapter` into the network `bridged` (version 1 bridged VMs could never start).
+The ids `scsi0` and those with `_` are vmcraft's own and refused in specs.
+
+## Networks
+
+The host's networks live in `networks.json` in the user's config folder
+(`$XDG_CONFIG_HOME/vmcraft`, else `~/.config/vmcraft`; `Host::networks`, which tests
+always point at a temp folder). The `net` crate (low layer) reads and writes it as it
+does the library: versioned, 1 MiB cap, unknown fields refused, every network checked
+again on load (a file that fails is reported and left alone), changes under
+`networks.lock` and saved in one step at mode 0600. A network has a name (as device ids;
+`nat` and `disconnected` are reserved for `vm.network`), a mode (`nat`, `host-only`,
+`private`, `bridged`), an optional subnet (a private IPv4 range, /16 to /29, no host
+bits; NAT and host-only need one, bridged never has one; no two networks overlap), DHCP
+(needs a subnet), and for bridged networks an optional host adapter (`None` picks the
+default-route adapter at start). The host takes the subnet's first address.
+
+Commands: `network.list` (with the library VMs using each), `network.create` (a free
+192.168.N.0/24 from N = 100 when NAT or host-only has none), `network.edit` (subnet,
+DHCP, adapter; not the mode), `network.delete` (refused while a library VM uses it), and
+`vm.network`, which connects a shut-down, unsuspended, non-template VM's adapter to
+`nat`, `disconnected` or a network by name, its mode taken from the registry. Only the
+library's current specs count as users: a snapshot whose spec names a deleted network
+fails clearly when reverted and started. Launching anything but the VM's own NAT
+without forwards, or disconnected, is still refused as coming later (M2.3 to M2.8).
 
 ## VM bundles
 

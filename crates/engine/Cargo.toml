@@ -15,6 +15,7 @@ layer = "engine"
 bundle.workspace = true
 release-verify.workspace = true
 qmp.workspace = true
+net.workspace = true
 spec.workspace = true
 vm-core.workspace = true
 serde.workspace = true
