@@ -6,7 +6,7 @@ vmcraft is a planned virtual machine manager written in Rust, built on QEMU (KVM
 
 ## Reference files
 
-- `docs/design-doc.md`: the full design doc ("Building VM software: approaches compared"), exported 7 Dec 2026. It is the source of truth for decisions, milestones and estimates. Live version: https://claude.ai/artifact/RjRNf8c8XH2eMb1pZxq7Lq
+- `docs/design-doc.md`: the full design doc ("Building VM software: approaches compared"), last synced with the live version 8 Dec 2026. It is the source of truth for decisions, milestones and estimates. Live version: https://claude.ai/artifact/RjRNf8c8XH2eMb1pZxq7Lq
 - `docs/mockup-workstation.html`: source of the clickable Workstation-style UI mockup. It needs the artifact runtime to render, so open the live version to click through it: https://claude.ai/artifact/2Piu9cbTw541ahiXY7sjKP#play-Workstation
 - `BUILDING.md`, `SECURITY.md`, `.gitattributes`, `.gitignore`, `.gitleaks.toml` came from ShuttleSCP. `BUILDING.md` and `SECURITY.md` have been adapted for vmcraft. Where they disagree with this file, this file wins.
 - `.agents/` holds generic Rust skills for AI assistants; it is local only (git-ignored), not project rules.
@@ -27,7 +27,10 @@ vmcraft is a planned virtual machine manager written in Rust, built on QEMU (KVM
 | Suspend with passthrough | When a VM has a VFIO device whose host driver can't save its state, vmcraft says so up front: Suspend (and snapshots with memory) are turned off with the reason shown, instead of failing at suspend time. Disk-only snapshots, shut down and restart still work. Raised in the ArtCraft Discord, 7 Dec 2026. |
 | Updates | **craft-launcher does all updates.** vmcraft has no updater of its own: no built-in "Update" action, no libappimageupdate (C++, would need `unsafe`), no AppImageUpdate. |
 | Release signing | Releases publish SHA-256 checksums (suite rule) and, **if the maintainers agree**, are also signed with an Ed25519 key, as ShuttleSCP did. |
-| Estimate | v1.0 on Linux about 28.5 developer-months for one experienced developer (milestones M0 to M9 in the design doc). |
+| Build approach | Build the full Workstation-style UI shell in M0 (about 0.5 developer-months): every menu, toolbar button and page present but disabled. A control is enabled only when its command is registered and implemented in the command registry; unimplemented items say "Not yet implemented". A hidden preview flag shows them in development builds, and release builds hide items not planned for that version. A CI test checks every control is bound to a known command ID. Detailed forms are built with their feature. |
+| Fallback if ArtCraft says no | Continue standalone under a new name (recommended: **Virtwright**; alternatives and ruled-out names in the design doc). The current choices stay the default; only the licence (GPL-3.0), GUI stack (Tauri) and distribution (no craft-launcher) would be reopened. To keep a rename cheap, the product name lives in one `branding` module in `core` (display name, app ID, directory names, URL scheme), crates get generic names (`core`, `qmp`, `engine`, `agent`, `ui-egui`), and only published binaries and the workspace carry a prefix. |
+| After v1.0 | Live migration, moving VMs to and from clouds, and easier cloud-init for Linux guests (own NoCloud seed, wizard page, templates, re-apply, status, SSH host key and `~/.ssh/config` tie-in; about 1.5 to 2 developer-months). None is a commitment. |
+| Estimate | v1.0 on Linux about 29 developer-months for one experienced developer (milestones M0 to M9 in the design doc, including the UI shell in M0). |
 
 ## Rules
 
@@ -72,6 +75,8 @@ Summarised from gridcraft/wordcraft public `AGENTS.md` and READMEs; the shared `
 - Never commit secrets. `.gitleaks.toml` configures gitleaks with its default rules; add allowlist entries only for verified false positives. `.gitignore` keeps local and private files out of git (`.claude/settings.local.json`, `/.agents/`, `/doc/`, `/docs/Technical.Specification/`, `/test_files/`).
 
 ## Open questions for the ArtCraft maintainers
+
+Asked in the ArtCraft Discord on 8 Dec 2026; waiting for a reply.
 
 1. Access to the shared `craftrules` repo.
 2. Where the Windows kernel drivers should live, since the suite forbids `unsafe` (likely a separate repo).

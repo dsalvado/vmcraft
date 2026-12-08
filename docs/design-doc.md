@@ -56,7 +56,29 @@ Goal: vmcraft is eventually offered to the ArtCraft team as a Craft app, which t
 | Built-in AppImage updater (libappimageupdate) | `unsafe` forbidden; craft-launcher installs and updates apps | libappimageupdate is C++, so calling it needs `unsafe` code | Dropped. craft-launcher does all updates; vmcraft has no updater of its own |
 | REST API as primary interface | Commands plus CLI, JSON control channel and MCP | Compatible: REST becomes one more front end over the command set | Model every action as an engine command first; expose REST, CLI, control channel and MCP from it |
 
-**Decision (7 Dec 2026):** vmcraft aligns with the suite from the first commit: MIT OR Apache-2.0, Rust and egui with a WASM web build, the command model, layered workspace, never-crash rules and `cargo xtask ci`. Still open with the maintainers: access to `craftrules`, where the Windows drivers live, whether craft-launcher supports dependency packages and a privileged first-run step, and launching with Linux hosts first. Send them a short proposal before much code is written.
+**Decision (7 Dec 2026):** vmcraft aligns with the suite from the first commit: MIT OR Apache-2.0, Rust and egui with a WASM web build, the command model, layered workspace, never-crash rules and `cargo xtask ci`. Still open with the maintainers: access to `craftrules`, where the Windows drivers live, whether craft-launcher supports dependency packages and a privileged first-run step, and launching with Linux hosts first. David contacted the ArtCraft team on 8 Dec 2026 and is waiting for a reply on these questions.
+
+### Fallback: going standalone if ArtCraft says no
+
+Decision (8 Dec 2026): if the ArtCraft maintainers decline, David continues the project on his own under a new name. The work is the same up to that point, so nothing is wasted.
+
+- **Still fits standalone:** MIT OR Apache-2.0, Rust and egui with the WASM web build, the command registry with CLI and MCP, the layered workspace, the never-crash rules, the Workstation-style layout and the shell-first build approach. All of these are good choices on their own merits.
+- **Reopens if standalone:** the licence (GPL-3.0 would again be possible, which allows reusing VirtualBox's Windows network driver code and could cut the Windows phase 2 driver work), the GUI stack (Tauri with a web UI becomes possible again), and distribution (no craft-launcher, so dependencies such as QEMU need their own installer or packaging). Revisit these only if the answer is no; staying with the current choices remains the default.
+- **Make a rename cheap:** keep the product name in one place, such as a `branding` module in `core` that holds the display name, app ID, config and data directory names and the URL scheme. Give crates and modules generic names (`core`, `qmp`, `engine`, `agent`, `ui-egui`) and use a short prefix only on the published binaries and the workspace. Icons, the About box, the desktop file and the AppImage metadata all read from that one place. A rename then touches the branding module, the binary names, packaging and the repo name.
+
+**Alternative names** (checked 8 Dec 2026 against crates.io, GitHub repository names and a web search; this is not a trademark search, so check USPTO and EUIPO before committing):
+
+| Name | crates.io | GitHub repos | Notes |
+| --- | --- | --- | --- |
+| **Virtwright** (recommended) | Free | None | A wright builds things, which keeps the craft feel without the suite name. No web results. |
+| VMwright | Free | None | Same idea and clearer, but the VM prefix sits closer to VMware. |
+| Virtyard | Free | None | A yard where VMs are built and kept. |
+| VMberth | Free | None | A berth is where a vessel docks; fits moving VMs between hosts. |
+| VMpaddock | Free | None | A safe enclosure; fits the isolation theme. |
+| VMcorral | Free | None | Similar to paddock, more playful. |
+| Hypervane | Free | 1 small unrelated repo | Distinctive, but less obvious what it does. |
+
+Ruled out because of clashes: Guestwright (a Rust KVM hypervisor on GitHub), Hostwright (an Apple container control plane), VMyard (a KVM/libvirt manager with cloud-init), Hullbay (a self-hosted PaaS), VMNest and VMforge (several existing VM projects), and plain words such as Paddock, Berth and Corral (taken on crates.io, with hundreds of GitHub repos). The current name vmcraft is free on crates.io but already used by about 20 GitHub repos.
 
 ## Moving a shut-down VM between host OSes
 
@@ -200,6 +222,16 @@ These follow Workstation's layout and workflow, drawn with vmcraft's own widgets
 - A **Home tab dashboard** with live CPU, memory, disk and network graphs for all VMs, in the light, card-based style of Dockhand.
 - **Browser access** through the web build, plus the REST API, CLI and MCP server.
 - **Guest tools** offered automatically, and unattended installs.
+
+#### Build approach: full UI shell first, features light up
+
+Decision (8 Dec 2026): build the whole Workstation-style shell early, with every menu item, toolbar button and page present but greyed out and disabled. As each feature is coded, its controls become clickable. The shell doubles as a visible progress map and keeps the layout consistent from day one.
+
+- **Driven by the command registry:** every control is bound to a command ID from the engine's command list ("everything is a command"). A control is enabled only when its command is registered and implemented, and when its usual conditions hold (for example Power on needs a stopped VM). Nobody toggles controls by hand, so the UI can't claim a feature that isn't there.
+- **Clear disabled states:** an unimplemented item shows a "Not yet implemented" tooltip, which is distinct from the normal tooltip for an implemented item that just doesn't apply right now ("VM is already running"). The CLI and MCP list unimplemented commands the same way.
+- **Shell scope:** the shell covers layout, menus, toolbars, tabs, the library tree and navigation between pages, plus placeholder pages. Detailed forms (Settings panes, wizard steps, the network editor) are built with their feature rather than up front, so screens don't drift away from what the backend really needs.
+- **Release builds:** a hidden "preview" flag shows the greyed-out roadmap items in development builds. Release builds hide items not planned for that version, so v1.0 doesn't look half-finished; items planned for later can show a small "Coming in v1.x" note if wanted.
+- **Tests:** a UI test walks every menu and toolbar item and checks that each is bound to a known command ID, which catches orphaned or misspelled bindings in `cargo xtask ci`.
 
 **Structure (Craft suite layering):**
 
@@ -577,9 +609,11 @@ Estimates are for one experienced developer, in months, and assume the GUI is bu
 | M10 | v1.1 Windows host | WHPX, TAP-Windows networking, swtpm, UsbDk for USB, SMB shared folders, D3D11 shared-texture viewer path, signed installer | v1.0 | 5 |
 | M11 | v1.2 macOS host | HVF, vmnet via privileged helper, viewer on macOS, notarised app, 9p or SMB shared folders, USB with elevated rights | v1.0 | 3.5 |
 
+**UI shell in M0:** the Workstation-style shell (layout, menus, toolbars, tabs, library tree, placeholder pages, all disabled) is built in M0 alongside the command registry, adding roughly 0.5 developer-months there. Each later milestone enables its own controls and adds its detailed forms, so progress shows in the app as it happens.
+
 Polish adds about 4 developer-months to v1.0 (a larger viewer milestone, the guest tools package, and a longer polish and hardening phase), and about 1.5 months to the Windows and macOS ports. M2, M3 and M6 can run in parallel once M0 is done, so a team of two or three could reach v1.0 on Linux in roughly 10 to 12 months. One developer working alone needs about two years; all three hosts take about two and a half to three years.
 
-First-class remote use adds an estimated 3 developer-months to v1.0 (WebRTC console pipeline with hardware encoding, VNC fallback decoded in Rust, accounts and roles, TLS and remote-access settings). Following the Craft suite adds about 2 more: roughly 1 month for custom egui dashboard widgets (resource graphs, VM cards, wizards) that a web framework would have given for free, and roughly 1 month for the command layer that exposes every action through the CLI, JSON control channel and MCP server. That brings v1.0 on Linux to roughly 28.5 developer-months. The egui WASM web build shares the desktop UI code, so the web UI still adds no separate GUI effort. Dropping VirtualBox driver reuse does not change v1.0, which ships Linux only; it affects Windows phase 2 (the clean-room NDIS driver, 8 to 12 months alongside other work) on the roadmap.
+First-class remote use adds an estimated 3 developer-months to v1.0 (WebRTC console pipeline with hardware encoding, VNC fallback decoded in Rust, accounts and roles, TLS and remote-access settings). Following the Craft suite adds about 2 more: roughly 1 month for custom egui dashboard widgets (resource graphs, VM cards, wizards) that a web framework would have given for free, and roughly 1 month for the command layer that exposes every action through the CLI, JSON control channel and MCP server. With the UI shell in M0 (about 0.5 more), that brings v1.0 on Linux to roughly 29 developer-months. The egui WASM web build shares the desktop UI code, so the web UI still adds no separate GUI effort. Dropping VirtualBox driver reuse does not change v1.0, which ships Linux only; it affects Windows phase 2 (the clean-room NDIS driver, 8 to 12 months alongside other work) on the roadmap.
 
 ### Key dependencies
 
@@ -599,7 +633,7 @@ First-class remote use adds an estimated 3 developer-months to v1.0 (WebRTC cons
 
 ## Long-term roadmap
 
-Two goals come after the first release: live migration of running VMs where the hosts allow it, and moving VMs to and from public clouds. Neither is a commitment; this section records what each needs and what to design now so neither is blocked.
+Three goals come after the first release: live migration of running VMs where the hosts allow it, moving VMs to and from public clouds, and easier cloud-init setup for Linux guests. None is a commitment; this section records what each needs and what to design now so none is blocked.
 
 ### Live migration of running VMs
 
@@ -626,6 +660,21 @@ Cloud moves are shut-down only: export the disk, convert it, upload it, import i
 | Others (OpenStack-based clouds, Proxmox, Hetzner, DigitalOcean) | Usually qcow2 or raw directly, since they run KVM | Usually both | Virtio drivers, which the VM already has | Usually qcow2 or raw |
 
 Typical work per cloud move: convert qcow2 with `qemu-img` to the provider's format, add the provider's drivers and agent (Hyper-V drivers for Azure, ENA and NVMe drivers for AWS Nitro instances), set the firmware type, and leave TPM, isolation and SR-IOV settings behind, since clouds provide their own. KVM-based targets (OpenStack, Proxmox) are the easiest first cloud targets because the virtio hardware matches.
+
+### Easier cloud-init for Linux guests
+
+Goal (8 Dec 2026): make it simple to create and run cloud-init for Linux guests, so SSH keys and connections are set up without touching YAML. v1.0 already injects the user's public key at creation for Connect now; this goal turns that into a full, friendly feature.
+
+- **Seed without extra tools:** vmcraft generates a NoCloud seed (`user-data`, `meta-data`, `network-config`) itself and attaches it as a small read-only disk labelled `cidata`, so no `genisoimage` or `cloud-localds` is needed on the host. An alternative is for the host agent to serve the seed over HTTP and point the guest at it through the SMBIOS serial (`ds=nocloud;s=http://…/`), which avoids the extra disk ([cloud-init NoCloud docs](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html)).
+- **A cloud-init page in the New VM wizard and in Settings:** pick SSH keys from `~/.ssh/*.pub`, generate a new ed25519 key, or import a GitHub user's public keys; set the user name, sudo access, hostname, time zone and whether password login is allowed; add packages and first-boot commands; choose DHCP or a static IP on each attached network. Each option has a short explanation, like the isolation presets. A read-only YAML preview with validation sits beside the form for people who want to see or copy it, and advanced users can edit the YAML directly.
+- **Templates:** save a setup as a named template (for example "Dev box with my keys and Docker") and reuse it for any cloud image in the OS catalog (Ubuntu, Debian, Fedora, AlmaLinux and others).
+- **Running it again:** cloud-init normally runs once per instance. A "Re-apply cloud-init" action changes the instance ID (or runs `cloud-init clean` through the guest agent) and reboots, so key or user changes apply to an existing VM.
+- **Progress and status:** the agent reads `cloud-init status` through the QEMU guest agent and shows progress on the summary page; Connect now turns on when cloud-init has finished and SSH is reachable.
+- **Tie-in with Connect now:** vmcraft records the guest's SSH host key (read through the guest agent, so the first connection isn't trust-on-first-use) and can add a `Host <vm-name>` entry to `~/.ssh/config`, so `ssh <vm-name>` works from a terminal too.
+- **Cloud moves:** the same user-data works with AWS, Azure and GCP, so a VM moved to the cloud keeps its keys and users.
+- **Later:** Ignition for Fedora CoreOS and Flatcar, and Windows guests through `autounattend.xml` and cloudbase-init.
+
+Effort: roughly 1.5 to 2 developer-months on top of v1.0's basic key injection, mostly the wizard page, templates and status tracking.
 
 ### Design now so these goals stay open
 
