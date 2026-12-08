@@ -55,6 +55,14 @@ pub enum LaunchError {
     Timeout(&'static str),
     #[error("{0} can't be used: {1}")]
     BadPath(PathBuf, &'static str),
+    #[error("the VM is suspended; power it on to resume it, or discard its saved state")]
+    Suspended,
+    #[error("the VM is not suspended")]
+    NotSuspended,
+    #[error("the VM was suspended by QEMU {saved}, newer than QEMU {has} on this host")]
+    SavedByNewer { saved: String, has: String },
+    #[error("the VM's state could not be saved or loaded: {0}")]
+    State(String),
 }
 
 fn io(path: &Path, error: &std::io::Error) -> LaunchError {
@@ -80,8 +88,36 @@ pub struct RunningVm {
     _lock: File,
 }
 
-/// Starts the VM in `bundle`.
+/// Starts the VM in `bundle`. A suspended VM is started with [`resume`] instead.
 pub fn start(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
+    if bundle.suspended()?.is_some() {
+        return Err(LaunchError::Suspended);
+    }
+    launch(bundle, host, false)
+}
+
+/// Starts the suspended VM in `bundle` from its saved state, and leaves it paused: the
+/// caller discards the saved state (so it can never be loaded twice) and then calls
+/// [`RunningVm::cont`].
+pub fn resume(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
+    let info = bundle.suspended()?.ok_or(LaunchError::NotSuspended)?;
+    if let Some(has) = host.qemu_version
+        && has < info.qemu
+    {
+        return Err(LaunchError::SavedByNewer {
+            saved: format!("{}.{}", info.qemu.0, info.qemu.1),
+            has: format!("{}.{}", has.0, has.1),
+        });
+    }
+    let memory = bundle
+        .suspend_memory_path()
+        .ok_or(LaunchError::NotSuspended)?;
+    let mut vm = launch(bundle, host, true)?;
+    vm.load_state(&memory, bundle.spec().memory_mib)?;
+    Ok(vm)
+}
+
+fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, LaunchError> {
     let spec = bundle.spec();
     bundle.verify_files()?;
 
@@ -147,6 +183,7 @@ pub fn start(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
         qmp_socket: qmp_socket.clone(),
         accel: host.accel_for(spec.arch),
         sandbox: host.sandbox,
+        incoming,
     })?;
 
     let qemu_log = runtime_dir.join("qemu.log");
@@ -231,6 +268,74 @@ impl RunningVm {
 
     pub fn status(&mut self) -> Result<StatusInfo, LaunchError> {
         Ok(self.qmp.execute(&query_status {})?)
+    }
+
+    /// Stops the guest's CPUs; its state stays in memory.
+    pub fn pause(&mut self) -> Result<(), LaunchError> {
+        self.qmp.execute_raw("stop", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Lets a paused guest run again.
+    pub fn cont(&mut self) -> Result<(), LaunchError> {
+        self.qmp.execute_raw("cont", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Saves the paused VM's memory and device state to `file` (QEMU creates it, mode
+    /// 0600) and waits until it is complete. The VM stays paused.
+    pub fn save_state(&mut self, file: &Path, memory_mib: u64) -> Result<(), LaunchError> {
+        let uri = file_uri(file)?;
+        // The default speed limit is for networks; this is a local file.
+        self.qmp.execute_raw(
+            "migrate-set-parameters",
+            serde_json::json!({"max-bandwidth": 1_u64 << 40}),
+        )?;
+        self.qmp
+            .execute_raw("migrate", serde_json::json!({"uri": uri}))?;
+        self.wait_for_state(memory_mib, true)
+    }
+
+    /// Loads a saved state into a VM started with `incoming` and waits until it is in.
+    fn load_state(&mut self, file: &Path, memory_mib: u64) -> Result<(), LaunchError> {
+        let uri = file_uri(file)?;
+        self.qmp
+            .execute_raw("migrate-incoming", serde_json::json!({"uri": uri}))?;
+        self.wait_for_state(memory_mib, false)
+    }
+
+    /// Waits for a save (`saving`) or load to finish: a minute, plus a second per 50 MiB
+    /// of memory, at most. A save that takes longer is cancelled.
+    fn wait_for_state(&mut self, memory_mib: u64, saving: bool) -> Result<(), LaunchError> {
+        let deadline = Instant::now() + Duration::from_secs(60_u64.saturating_add(memory_mib / 50));
+        loop {
+            let reply = self
+                .qmp
+                .execute_raw("query-migrate", serde_json::json!({}))?;
+            match reply.get("status").and_then(serde_json::Value::as_str) {
+                Some("completed") => return Ok(()),
+                Some("failed" | "cancelled") => {
+                    let why = reply
+                        .get("error-desc")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("no reason given");
+                    return Err(LaunchError::State(why.chars().take(500).collect()));
+                }
+                _ => {}
+            }
+            if self.has_exited() {
+                return Err(LaunchError::State("QEMU stopped".into()));
+            }
+            if Instant::now() >= deadline {
+                if saving {
+                    let _ = self
+                        .qmp
+                        .execute_raw("migrate_cancel", serde_json::json!({}));
+                }
+                return Err(LaunchError::State("it took too long".into()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// Presses the virtual power button; the guest decides whether to shut down.
@@ -507,6 +612,15 @@ fn connect_qmp(
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// `file:<path>`, the URI QEMU saves a state to or loads it from (QEMU 8.2 or newer).
+fn file_uri(file: &Path) -> Result<String, LaunchError> {
+    let path = file.to_str().ok_or_else(|| LaunchError::Io {
+        path: file.to_owned(),
+        message: "not valid UTF-8; vmcraft needs UTF-8 paths".into(),
+    })?;
+    Ok(format!("file:{path}"))
 }
 
 /// The end of a log file, for error messages.

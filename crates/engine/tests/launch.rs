@@ -341,3 +341,70 @@ fn a_running_snapshot_moves_every_disk_onto_its_overlay() {
         assert!(!allocated(frozen.as_str()), "{frozen} is untouched");
     }
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_resumed_vm_has_the_memory_it_was_suspended_with() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+        }),
+    );
+    let dump = |vm: &mut launcher::RunningVm, name: &str| {
+        let file = dir.path().join(name);
+        vm.qmp()
+            .execute_raw(
+                "pmemsave",
+                json!({"val": 0, "size": 1 << 20, "filename": file.to_str().unwrap()}),
+            )
+            .unwrap();
+        std::fs::read(file).unwrap()
+    };
+
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    vm.pause().unwrap();
+    let before = dump(&mut vm, "before.bin");
+    let memory = bundle.prepare_suspend().unwrap();
+    vm.save_state(&memory, bundle.spec().memory_mib).unwrap();
+    bundle
+        .save_suspended(&bundle::SuspendInfo {
+            version: bundle::SuspendInfo::VERSION,
+            saved: 0,
+            qemu: host.qemu_version.unwrap(),
+        })
+        .unwrap();
+    vm.power_off().unwrap();
+
+    assert!(matches!(
+        launcher::start(&bundle, &host),
+        Err(LaunchError::Suspended)
+    ));
+    let mut vm = launcher::resume(&bundle, &host).unwrap();
+    assert!(
+        !vm.status().unwrap().running,
+        "resume leaves the guest paused"
+    );
+    let after = dump(&mut vm, "after.bin");
+    assert!(before == after, "the guest's memory is back as it was");
+    vm.cont().unwrap();
+    assert!(vm.status().unwrap().running);
+    vm.power_off().unwrap();
+
+    // The control: a cold start has different memory, so the comparison above means
+    // the state was loaded, not that every boot looks alike.
+    bundle.discard_suspended().unwrap();
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    vm.pause().unwrap();
+    let cold = dump(&mut vm, "cold.bin");
+    assert!(
+        cold != before,
+        "a fresh boot doesn't reproduce the saved memory"
+    );
+    vm.power_off().unwrap();
+}

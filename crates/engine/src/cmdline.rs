@@ -53,6 +53,9 @@ pub struct Launch<'a> {
     pub accel: Accel,
     /// Run QEMU under its seccomp sandbox.
     pub sandbox: bool,
+    /// Start paused, waiting for a saved state (`-S -incoming defer`): resuming a
+    /// suspended VM. The state is loaded over QMP once QEMU is up.
+    pub incoming: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -98,6 +101,11 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
 
     machine(&mut args, launch)?;
     cpu(&mut args, launch);
+    if launch.incoming {
+        args.push("-S");
+        args.push("-incoming");
+        args.push("defer");
+    }
     args.push("-smp");
     args.push(spec.cpu.count.to_string());
     args.push("-m");
@@ -465,6 +473,7 @@ mod tests {
             qmp_socket: "/run/vm,1/qmp.sock".into(),
             accel,
             sandbox: true,
+            incoming: false,
         };
         qemu_args(&launch).map(|a| a.into_iter().map(|s| s.into_string().unwrap()).collect())
     }
@@ -591,6 +600,7 @@ mod tests {
             qmp_socket: "/run/qmp.sock".into(),
             accel: Accel::Kvm,
             sandbox: true,
+            incoming: false,
         };
         let args: Vec<String> = qemu_args(&launch)
             .unwrap()
@@ -670,6 +680,7 @@ mod tests {
             qmp_socket: "/run/qmp.sock".into(),
             accel: Accel::Kvm,
             sandbox: true,
+            incoming: false,
         };
         assert_eq!(
             qemu_args(&launch),

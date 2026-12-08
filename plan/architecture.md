@@ -149,6 +149,20 @@ switch is undone, records included. `RunningVm` tracks each disk's top node.
 whose drivers can't save state); `vm.snapshot` then skips memory and says so, or refuses
 when memory was asked for.
 
+### Suspend
+
+`vm.suspend` pauses the VM, saves its state with the same `file:` migration to
+`suspend/memory.state` (in a 0700 folder), writes `suspend/info.json` (format version,
+time, the QEMU version that saved it), and stops QEMU. The record is written last: a
+memory file without one is an unfinished suspend and doesn't count. If saving fails the
+VM carries on. Power On on a suspended VM calls `launcher::resume`: QEMU starts with
+`-S -incoming defer`, the state is loaded with `migrate-incoming`, the saved state is
+deleted, and only then does the guest run (`cont`), so a saved state is never loaded
+twice. A state saved by a newer QEMU is refused. If loading fails, QEMU is stopped and
+the saved state stays until `vm.discard-state` throws it away. While suspended, the VM
+can't be started cold or snapshotted. UEFI variables and TPM state travel in the saved
+state itself.
+
 Import opens each source file with `O_NOFOLLOW` and re-checks it is a regular file, so
 a file swapped for a link after `verify_files` can't redirect the copy. (Windows hosts
 will need `FILE_FLAG_OPEN_REPARSE_POINT` in v1.1.) At launch, QEMU opens the disks

@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use bundle::{Bundle, folder_name_for};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bundle::{Bundle, SuspendInfo, folder_name_for};
 use serde_json::{Map, Value, json};
 use spec::{
     Arch, Cdrom, Cpu, Disk, DiskBus, Firmware, GuestFamily, GuestOs, Isolation, MacAddress,
@@ -15,6 +17,7 @@ use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec,
 use crate::Engine;
 use crate::disk::create_disk;
 use crate::launcher;
+use crate::snapshot::memory_blocker;
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
@@ -136,7 +139,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "vm.power-on",
             label: "Power On",
-            description: "Starts the VM.",
+            description: "Starts the VM, or resumes it where it was if it is suspended.",
             shortcut: Some("Ctrl+B"),
             params: &[BUNDLE],
             enabled: when_stopped,
@@ -205,12 +208,24 @@ pub fn commands() -> Vec<Command> {
             "Starts the VM and connects over SSH or RDP once it has an address.",
             "M2",
         ),
-        planned(
-            "vm.suspend",
-            "Suspend",
-            "Saves the running VM's memory to disk and stops it, to resume later.",
-            "M1",
-        ),
+        Command {
+            id: "vm.suspend",
+            label: "Suspend",
+            description: "Saves the running VM's memory to its bundle and stops it; Power On resumes it where it was.",
+            shortcut: Some("Ctrl+Z"),
+            params: &[BUNDLE],
+            enabled: when_suspendable,
+            implementation: Implementation::Ready(suspend),
+        },
+        Command {
+            id: "vm.discard-state",
+            label: "Discard Saved State",
+            description: "Throws away a suspended VM's saved memory, so Power On starts it from scratch, as after a power cut.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_stopped,
+            implementation: Implementation::Ready(discard_state),
+        },
         planned(
             "vm.clone",
             "Clone",
@@ -272,6 +287,76 @@ pub(super) fn vm_id(arguments: &Map<String, Value>) -> Option<Uuid> {
 
 pub(super) const ELSEWHERE: &str =
     "The VM is running in another vmcraft process; control it from there.";
+
+/// Running in this process, with memory that can be saved.
+fn when_suspendable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+    when_running(engine, arguments)?;
+    let Some(path) = arguments.get("bundle").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    match Bundle::open(Path::new(path)) {
+        Ok(bundle) => match memory_blocker(bundle.spec(), engine.host.qemu_version) {
+            Some(why) => Err(format!("Can't be suspended: {why}")),
+            None => Ok(()),
+        },
+        Err(_) => Ok(()),
+    }
+}
+
+/// Saves the running VM's state to its bundle, then stops QEMU. If the state can't be
+/// saved, the VM carries on running as if nothing happened.
+fn suspend(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let id = bundle.spec().id;
+    let qemu = engine
+        .host
+        .qemu_version
+        .ok_or_else(|| CommandError::Failed("QEMU's version is not known".into()))?;
+    if let Some(why) = memory_blocker(bundle.spec(), Some(qemu)) {
+        return Err(CommandError::Disabled(format!("Can't be suspended: {why}")));
+    }
+    let vm = engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
+    let memory = bundle.prepare_suspend().map_err(CommandError::failed)?;
+    let was_running = vm.status().map_err(CommandError::failed)?.running;
+    vm.pause().map_err(CommandError::failed)?;
+    let saved = vm
+        .save_state(&memory, bundle.spec().memory_mib)
+        .map_err(CommandError::failed)
+        .and_then(|()| {
+            let info = SuspendInfo {
+                version: SuspendInfo::VERSION,
+                saved: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+                qemu,
+            };
+            bundle.save_suspended(&info).map_err(CommandError::failed)
+        });
+    if let Err(error) = saved {
+        // Best effort: no half-saved state stays, and the VM carries on.
+        let _ = std::fs::remove_file(&memory);
+        if was_running {
+            let _ = vm.cont();
+        }
+        return Err(error);
+    }
+    // Saved: QEMU has nothing more to do. Its disks were flushed by the save.
+    if let Some(vm) = engine.take_running(&id) {
+        vm.power_off().map_err(CommandError::failed)?;
+    }
+    Ok(json!({"suspended": true}))
+}
+
+fn discard_state(_engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    if bundle.suspended().map_err(CommandError::failed)?.is_none() {
+        return Err(CommandError::Disabled("The VM is not suspended.".into()));
+    }
+    bundle.discard_suspended().map_err(CommandError::failed)?;
+    Ok(json!({"discarded": true}))
+}
 
 pub(super) fn when_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
     match vm_id(arguments) {
@@ -468,6 +553,19 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
     if engine.is_running(&id) {
         return Err(CommandError::Disabled("The VM is already running.".into()));
     }
+    if bundle.suspended().map_err(CommandError::failed)?.is_some() {
+        let mut vm = launcher::resume(&bundle, &engine.host).map_err(CommandError::failed)?;
+        // The saved state goes before the guest runs, so it is never loaded twice: once
+        // the guest has written to its disks, that memory no longer matches them.
+        if let Err(error) = bundle.discard_suspended() {
+            let _ = vm.power_off();
+            return Err(CommandError::failed(error));
+        }
+        vm.cont().map_err(CommandError::failed)?;
+        let pid = vm.pid();
+        engine.insert_running(id, vm);
+        return Ok(json!({"id": id, "pid": pid, "resumed": true}));
+    }
     let vm = launcher::start(&bundle, &engine.host).map_err(CommandError::failed)?;
     let pid = vm.pid();
     engine.insert_running(id, vm);
@@ -493,12 +591,16 @@ fn power_off(engine: &mut Engine, params: &Params) -> Output {
 }
 
 fn status(engine: &mut Engine, params: &Params) -> Output {
-    let id = open(params)?.spec().id;
+    let bundle = open(params)?;
+    let id = bundle.spec().id;
     engine.reap_exited();
     if engine.is_running_elsewhere(&id) {
         return Ok(json!({"state": "elsewhere", "running": true}));
     }
     match engine.running_mut(&id) {
+        None if bundle.suspended().map_err(CommandError::failed)?.is_some() => {
+            Ok(json!({"state": "suspended", "running": false}))
+        }
         None => Ok(json!({"state": "stopped", "running": false})),
         Some(vm) => {
             let status = vm.status().map_err(CommandError::failed)?;

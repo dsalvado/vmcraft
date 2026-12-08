@@ -122,10 +122,10 @@ fn commands_run_in_the_shared_engine() {
     );
     assert_eq!(
         other
-            .availability("vm.suspend", &args(bundle.clone()))
+            .availability("vm.console", &args(bundle.clone()))
             .unwrap(),
         Availability::NotImplemented {
-            planned: "M1".into()
+            planned: "M3".into()
         }
     );
     assert_eq!(agent.server.engine().running_count(), 0);
@@ -140,10 +140,10 @@ fn command_errors_arrive_intact() {
         Err(CommandError::Unknown("vm.explode".into()))
     );
     assert_eq!(
-        client.run("vm.suspend", &Map::new()),
+        client.run("vm.console", &Map::new()),
         Err(CommandError::NotImplemented {
-            id: "vm.suspend".into(),
-            planned: "M1".into()
+            id: "vm.console".into(),
+            planned: "M3".into()
         })
     );
     let Err(CommandError::BadArguments(problems)) =

@@ -14,7 +14,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bundle::{
     Bundle, BundleError, MEMORY_FILE, SPEC_FILE, Snapshot, SnapshotTree, TreeError, read_header,
@@ -41,6 +41,8 @@ pub enum SnapshotError {
     Image(String, String),
     #[error("qemu-img is not installed")]
     NoQemuImg,
+    #[error("the VM is suspended: resume it, or discard its saved state, first")]
+    Suspended,
     #[error("QEMU: {0}")]
     Qmp(String),
     #[error("the VM's memory could not be saved: {0}")]
@@ -116,12 +118,12 @@ pub fn take_running(
         let folder = make_folder(bundle, &plan.snapshot, &mut made)?;
         let (spec, images) = make_overlays(bundle, qemu_img, &plan.snapshot, &mut made)?;
         let was_running = vm.status().map_err(qmp_error)?.running;
-        qmp(vm, "stop", json!({}))?;
+        vm.pause().map_err(qmp_error)?;
         let result = switch_paused(bundle, vm, &plan, &folder, spec);
         // Resumed whatever happened. Once the disks have moved the snapshot is taken
         // and its files are in use, so a VM that won't resume is only a warning.
         let resumed = if was_running {
-            qmp(vm, "cont", json!({})).map(|_| ())
+            vm.cont().map_err(qmp_error)
         } else {
             Ok(())
         };
@@ -166,7 +168,8 @@ fn switch_paused(
 ) -> Result<(), SnapshotError> {
     copy_state(bundle, folder, &plan.files)?;
     if plan.snapshot.memory {
-        save_memory(vm, &folder.join(MEMORY_FILE), bundle.spec().memory_mib)?;
+        vm.save_state(&folder.join(MEMORY_FILE), bundle.spec().memory_mib)
+            .map_err(|e| SnapshotError::Memory(e.to_string()))?;
     }
 
     // Each overlay as a QEMU node, with no backing yet: the transaction sets it.
@@ -221,47 +224,6 @@ fn switch_paused(
     Ok(())
 }
 
-/// The longest a memory save may take: a minute, plus a second per 50 MiB of memory.
-fn save_timeout(memory_mib: u64) -> Duration {
-    Duration::from_secs(60_u64.saturating_add(memory_mib / 50))
-}
-
-/// Saves the paused VM's memory and device state to `file` (QEMU writes it, mode 0600)
-/// and waits until it is complete.
-fn save_memory(vm: &mut RunningVm, file: &Path, memory_mib: u64) -> Result<(), SnapshotError> {
-    // The default speed limit is for networks; this is a local file.
-    qmp(
-        vm,
-        "migrate-set-parameters",
-        json!({"max-bandwidth": 1_u64 << 40}),
-    )?;
-    qmp(
-        vm,
-        "migrate",
-        json!({"uri": format!("file:{}", utf8(file)?)}),
-    )?;
-    let deadline = Instant::now() + save_timeout(memory_mib);
-    loop {
-        let reply = qmp(vm, "query-migrate", json!({}))?;
-        match reply.get("status").and_then(Value::as_str) {
-            Some("completed") => return Ok(()),
-            Some("failed" | "cancelled") => {
-                let why = reply
-                    .get("error-desc")
-                    .and_then(Value::as_str)
-                    .unwrap_or("no reason given");
-                return Err(SnapshotError::Memory(why.chars().take(500).collect()));
-            }
-            _ => {}
-        }
-        if Instant::now() >= deadline {
-            let _ = qmp(vm, "migrate_cancel", json!({}));
-            return Err(SnapshotError::Memory("it took too long".into()));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 /// Removes nodes added for a snapshot that didn't happen. Best effort.
 fn remove_nodes(vm: &mut RunningVm, nodes: &[String]) {
     for node in nodes {
@@ -298,6 +260,9 @@ struct Plan {
 
 impl Plan {
     fn new(bundle: &Bundle, new: NewSnapshot, memory: bool) -> Result<Self, SnapshotError> {
+        if bundle.suspended()?.is_some() {
+            return Err(SnapshotError::Suspended);
+        }
         let files = bundle.verify_files()?;
         let before = bundle.snapshots()?;
         let snapshot = Snapshot {

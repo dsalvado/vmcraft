@@ -359,3 +359,85 @@ fn entries(dir: &Path) -> Vec<String> {
     names.sort();
     names
 }
+
+#[test]
+fn a_suspended_vm_keeps_its_saved_state_until_discarded() {
+    use bundle::{SUSPEND_INFO_FILE, SuspendInfo};
+    let (_dir, bundle) = bundle_with_disk(PLAIN);
+    assert_eq!(bundle.suspended(), Ok(None));
+    let memory = bundle.prepare_suspend().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(memory.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "guest memory is this user's only");
+    }
+    let info = SuspendInfo {
+        version: SuspendInfo::VERSION,
+        saved: 1_765_000_000,
+        qemu: (8, 2),
+    };
+    // Not complete until QEMU has written the memory.
+    assert!(matches!(
+        bundle.save_suspended(&info),
+        Err(BundleError::Missing(_))
+    ));
+    fs::write(&memory, b"ram").unwrap();
+    bundle.save_suspended(&info).unwrap();
+    assert_eq!(bundle.suspended(), Ok(Some(info)));
+    let files = bundle.verify_files().unwrap();
+    assert!(names(&files).ends_with(&["suspend/info.json", "suspend/memory.state"]));
+    assert!(matches!(
+        bundle.prepare_suspend(),
+        Err(BundleError::AlreadyExists(_))
+    ));
+
+    // A copy carries the saved state.
+    let destination = TempDir::new().unwrap();
+    let copy = import(bundle.root(), destination.path(), "Copy.vmcraft").unwrap();
+    assert!(copy.suspended().unwrap().is_some());
+
+    fs::remove_file(&memory).unwrap();
+    assert_eq!(
+        bundle.verify_files(),
+        Err(BundleError::Missing("suspend/memory.state".into()))
+    );
+    bundle.discard_suspended().unwrap();
+    assert_eq!(bundle.suspended(), Ok(None));
+    assert!(!bundle.root().join(SUSPEND_INFO_FILE).exists());
+    bundle.discard_suspended().unwrap();
+}
+
+#[test]
+fn a_memory_file_without_its_record_does_not_count() {
+    let (_dir, bundle) = bundle_with_disk(PLAIN);
+    let memory = bundle.prepare_suspend().unwrap();
+    fs::write(&memory, b"half written").unwrap();
+    assert_eq!(bundle.suspended(), Ok(None));
+    assert!(!names(&bundle.verify_files().unwrap()).contains(&"suspend/memory.state"));
+    // A new suspend starts from nothing.
+    bundle.prepare_suspend().unwrap();
+    assert!(!memory.exists());
+}
+
+#[test]
+fn a_bad_suspend_record_is_refused() {
+    let (_dir, bundle) = bundle_with_disk(PLAIN);
+    fs::create_dir_all(bundle.root().join("suspend")).unwrap();
+    fs::write(bundle.root().join("suspend/memory.state"), b"ram").unwrap();
+    for text in [
+        "not json",
+        "{\"version\": 2, \"saved\": 0, \"qemu\": [8, 2]}",
+        "{\"version\": 1, \"saved\": 0, \"qemu\": [8, 2], \"extra\": 1}",
+    ] {
+        fs::write(bundle.root().join("suspend/info.json"), text).unwrap();
+        assert!(
+            matches!(bundle.suspended(), Err(BundleError::SuspendInfo(_))),
+            "{text}"
+        );
+        assert!(bundle.verify_files().is_err());
+    }
+}

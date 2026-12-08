@@ -8,6 +8,7 @@
 //!   tpm/                    swtpm state, for VMs with a TPM
 //!   snapshots.json          the snapshot tree, once there are snapshots
 //!   snapshots/<id>/         each snapshot's spec and state (see [`snapshots`])
+//!   suspend/                a suspended VM's saved state (see [`SuspendInfo`])
 //! ```
 //!
 //! A bundle is what moves between hosts, so its contents are hostile until checked:
@@ -42,6 +43,13 @@ pub const SPEC_FILE: &str = "vm.json";
 pub const UEFI_VARS_FILE: &str = "nvram/uefi-vars.fd";
 /// The swtpm state folder, for VMs with a TPM.
 pub const TPM_DIR: &str = "tpm";
+
+/// A suspended VM's saved state: QEMU's memory and device state, then the record that
+/// makes it count, written last.
+pub const SUSPEND_MEMORY_FILE: &str = "suspend/memory.state";
+pub const SUSPEND_INFO_FILE: &str = "suspend/info.json";
+const SUSPEND_INFO_TEMP_FILE: &str = "suspend/info.json.tmp";
+const MAX_SUSPEND_INFO: u64 = 64 * 1024;
 
 const SPEC_TEMP_FILE: &str = "vm.json.tmp";
 const SNAPSHOTS_TEMP_FILE: &str = "snapshots.json.tmp";
@@ -86,12 +94,30 @@ pub enum BundleError {
     SnapshotSpec { snapshot: Uuid, error: SpecError },
     #[error("snapshot {0} belongs to another VM")]
     ForeignSnapshot(Uuid),
+    #[error("{SUSPEND_INFO_FILE}: {0}")]
+    SuspendInfo(String),
     #[error("{0}: holds more than {MAX_TPM_FILES} files")]
     TooManyTpmFiles(String),
     #[error("{0:?} can't be used as a bundle folder name")]
     BadFolderName(String),
     #[error("a bundle's VM id can't change")]
     IdChanged,
+}
+
+/// The record of a suspended VM's saved state ([`SUSPEND_MEMORY_FILE`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspendInfo {
+    /// The format; this code writes and reads 1.
+    pub version: u32,
+    /// When the state was saved, in seconds since 1970-01-01 UTC.
+    pub saved: u64,
+    /// The QEMU version (major, minor) that saved it: an older one can't load it.
+    pub qemu: (u32, u32),
+}
+
+impl SuspendInfo {
+    pub const VERSION: u32 = 1;
 }
 
 fn io_error(path: &Path, error: &std::io::Error) -> BundleError {
@@ -284,7 +310,81 @@ impl Bundle {
             }
             self.state_files(Some(&folder), spec, &mut files)?;
         }
+        if self.suspended()?.is_some() {
+            let memory = fixed(SUSPEND_MEMORY_FILE)?;
+            self.require_file(&memory)?;
+            files.push(fixed(SUSPEND_INFO_FILE)?);
+            files.push(memory);
+        }
         Ok(files)
+    }
+
+    /// The saved state's record, when the VM is suspended. A memory file without a
+    /// record is a suspend that never finished, and doesn't count.
+    pub fn suspended(&self) -> Result<Option<SuspendInfo>, BundleError> {
+        let path = fixed(SUSPEND_INFO_FILE)?;
+        let Some(text) = self.read_text(&path, MAX_SUSPEND_INFO)? else {
+            return Ok(None);
+        };
+        if text.len() as u64 > MAX_SUSPEND_INFO {
+            return Err(BundleError::SuspendInfo("too large".into()));
+        }
+        let info: SuspendInfo =
+            serde_json::from_str(&text).map_err(|e| BundleError::SuspendInfo(e.to_string()))?;
+        if info.version != SuspendInfo::VERSION {
+            return Err(BundleError::SuspendInfo(format!(
+                "version {} is not one this vmcraft reads",
+                info.version
+            )));
+        }
+        Ok(Some(info))
+    }
+
+    /// Where QEMU writes and reads a suspended VM's memory and device state.
+    pub fn suspend_memory_path(&self) -> Option<PathBuf> {
+        fixed_path(SUSPEND_MEMORY_FILE).map(|path| self.path_of(&path))
+    }
+
+    /// Makes the `suspend` folder, and removes a memory file left by a suspend that
+    /// never finished, so QEMU can write a new one.
+    pub fn prepare_suspend(&self) -> Result<PathBuf, BundleError> {
+        if self.suspended()?.is_some() {
+            return Err(BundleError::AlreadyExists(
+                self.root.join(SUSPEND_INFO_FILE),
+            ));
+        }
+        let memory = self
+            .suspend_memory_path()
+            .ok_or_else(|| BundleError::Missing(SUSPEND_MEMORY_FILE.into()))?;
+        if let Some(folder) = memory.parent() {
+            create_private_dir(folder).map_err(|e| io_error(folder, &e))?;
+        }
+        if self.optional_file(&fixed(SUSPEND_MEMORY_FILE)?)? {
+            fs::remove_file(&memory).map_err(|e| io_error(&memory, &e))?;
+        }
+        Ok(memory)
+    }
+
+    /// Records the saved state as complete: from now on the VM is suspended.
+    pub fn save_suspended(&self, info: &SuspendInfo) -> Result<(), BundleError> {
+        self.require_file(&fixed(SUSPEND_MEMORY_FILE)?)?;
+        let text = serde_json::to_string_pretty(info)
+            .map_err(|e| BundleError::SuspendInfo(e.to_string()))?;
+        self.write_atomic(SUSPEND_INFO_FILE, SUSPEND_INFO_TEMP_FILE, &text)
+    }
+
+    /// Drops the saved state: the record first, so the VM stops counting as suspended
+    /// even if the memory file can't be removed.
+    pub fn discard_suspended(&self) -> Result<(), BundleError> {
+        for name in [SUSPEND_INFO_FILE, SUSPEND_MEMORY_FILE] {
+            let path = self.path_of(&fixed(name)?);
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(io_error(&path, &e)),
+            }
+        }
+        Ok(())
     }
 
     /// Each disk's chain of images, in spec order: the VM's own image first, then the
@@ -526,6 +626,17 @@ impl Bundle {
     }
 }
 
+/// Makes `folder` (one level) open to this user only: it will hold guest memory.
+fn create_private_dir(folder: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(folder) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+        other => other,
+    }
+}
+
 /// One of the bundle's fixed paths, as a result.
 fn fixed(path: &str) -> Result<BundlePath, BundleError> {
     fixed_path(path).ok_or_else(|| BundleError::Missing(path.to_owned()))
@@ -598,6 +709,9 @@ mod tests {
             SNAPSHOTS_FILE,
             SNAPSHOTS_TEMP_FILE,
             SNAPSHOTS_DIR,
+            SUSPEND_MEMORY_FILE,
+            SUSPEND_INFO_FILE,
+            SUSPEND_INFO_TEMP_FILE,
         ] {
             assert!(fixed_path(path).is_some(), "{path}");
         }

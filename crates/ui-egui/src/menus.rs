@@ -56,6 +56,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.shut-down",
             "vm.power-off",
             "vm.restart",
+            "vm.discard-state",
             SEPARATOR,
             "vm.connect",
             "edit.copy-ip",
