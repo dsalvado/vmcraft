@@ -14,7 +14,7 @@ plan"). This file breaks the current milestone into tasks, one task id per commi
 | M0.5 | Command registry (`engine`): id, label, shortcut, parameter docs, enabled check, implemented flag, tests | – |
 | M0.6 | CLI (`apps/cli`) over the registry, including `vmcraft-cli verify` (release-verify) | M0.5 |
 | M0.7 | Host agent (`agent`): runs VMs for the user, JSON control channel (polkit checks moved to M2, with the first privileged work) | M0.4, M0.5 |
-| M0.8 | UI shell (`ui-egui`, `apps/desktop`): Workstation-style layout, all controls bound to command ids and disabled until implemented; build-info script | M0.5 |
+| M0.8 | UI shell (`ui-egui`, `apps/desktop`): Workstation-style layout, all controls bound to command ids and disabled until implemented (build info is M0.9) | M0.5 |
 | M0.9 | Desktop build script: commit (with `-dirty`), build time, profile, target, compiler; shown in the status bar and Help › About | M0.8 |
 | M0.10 | Local REST API in the host agent, one more front end over the registry | M0.7 |
 

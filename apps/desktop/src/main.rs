@@ -1,0 +1,58 @@
+//! `vmcraft`, the desktop app: the main window over the host agent, or over an engine in this
+//! process when no agent runs.
+//!
+//! Set `VMCRAFT_PREVIEW=1` in a development build to see the items planned for later releases
+//! (disabled) and a sample VM in the library. Release builds ignore it.
+
+mod backend;
+
+use std::process::ExitCode;
+
+use craft::behavior::placement::Defaults;
+use craft::ui::runtime::frame::{FrameInput, FrameOutput};
+use craft::ui::shell::app::{AppSpec, ShellApp, run};
+use egui::Ui;
+use ui_egui::Vmcraft;
+
+const WINDOW: [f32; 2] = [1200.0, 760.0];
+const WINDOW_MIN: [f32; 2] = [720.0, 480.0];
+
+/// The window as the craft driver runs it.
+struct Desktop(Vmcraft);
+
+impl ShellApp for Desktop {
+    fn frame_input(&mut self) -> FrameInput {
+        self.0.frame_input()
+    }
+
+    fn ui(&mut self, ui: &mut Ui) {
+        self.0.ui(ui);
+    }
+
+    fn output(&mut self, output: FrameOutput) {
+        self.0.output(output);
+    }
+}
+
+/// Whether to show the preview: development builds only, when `VMCRAFT_PREVIEW` is `1`.
+fn preview() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("VMCRAFT_PREVIEW").is_some_and(|value| value == "1")
+}
+
+fn main() -> ExitCode {
+    let spec = AppSpec::new(
+        vm_core::branding::APP_ID,
+        vm_core::branding::DISPLAY_NAME,
+        Defaults::new(WINDOW, WINDOW_MIN),
+    );
+    let preview = preview();
+    match run(spec, move |_| {
+        Desktop(Vmcraft::new(backend::connect(), preview))
+    }) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{}: {error}", vm_core::branding::DISPLAY_NAME);
+            ExitCode::FAILURE
+        }
+    }
+}

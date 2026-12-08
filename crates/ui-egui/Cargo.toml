@@ -13,8 +13,14 @@ layer = "ui"
 wasm = true
 
 [dependencies]
+vm-core.workspace = true
 craft = { workspace = true, features = ["ui", "menu", "keymap"] }
+egui.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# The binding test checks every control against the engine's registry.
+engine.workspace = true
 
 [lints]
 workspace = true

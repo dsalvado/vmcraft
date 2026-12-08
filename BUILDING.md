@@ -1,14 +1,21 @@
 # Building vmcraft
 
-vmcraft is in early development: the engine and the command-line tool exist, the
-desktop app doesn't yet. Parts of this file describe how builds will work once it does.
+vmcraft is in early development: the engine, the command-line tool and the desktop app's
+window exist. Parts of this file (build information, packaging) describe how builds will
+work once they are done.
 
 ## Development build
 
 ```sh
+cargo run -p desktop            # the desktop app, `vmcraft`
 cargo run -p cli -- help        # the `vmcraft-cli` command-line tool
 cargo run -p agentd             # the host agent, `vmcraft-agent`
+VMCRAFT_PREVIEW=1 cargo run -p desktop   # also shows later milestones' items and a sample VM
 ```
+
+The interface is built on the Craft suite's shared libraries (craft-libs), pinned to one
+commit in the top-level `Cargo.toml`, with the egui and winit forks they need under
+`[patch.crates-io]`. The first build downloads and compiles them, which takes a while.
 
 Running VMs needs QEMU, qemu-img, OVMF and swtpm (on Debian and Ubuntu:
 `qemu-system-x86 qemu-utils ovmf swtpm`). The tests that start real VMs are ignored by
@@ -21,7 +28,7 @@ cargo xtask ci
 ```
 
 It runs fmt, clippy with warnings as errors, the tests, the asset check, the layering
-check and the wasm build.
+check, cargo-deny and the wasm build.
 
 ## Build information
 

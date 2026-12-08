@@ -12,12 +12,30 @@ and that nothing below the UI layer uses egui.
 | --- | --- | --- |
 | low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
-| ui | planned `ui-egui`, `mcp` | engine, low, egui |
-| app | `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), planned `apps/desktop`, `apps/web` | everything above |
+| ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
+| app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), planned `apps/web` | everything above |
 | tool | `xtask` | anything; nothing depends on it |
 
 Crates marked `wasm = true` in `[package.metadata]` are built for
 `wasm32-unknown-unknown` by `cargo xtask ci`, because the web build shares them.
+
+## The interface
+
+`ui-egui` draws the main window on craft-ui (craft-libs) and never runs the engine itself:
+every control fires a command id, and a `Backend` runs it. The desktop app's backend is the
+host agent, or an engine in its own process when no agent runs (its VMs stop when the app
+quits). `ui-egui` doesn't depend on `engine` (only its tests do), so the web build can use
+it over the REST API later.
+
+- Commands come from the backend's `describe` list plus the interface's own (`UI_COMMANDS`:
+  close tab, show library, About, and dialogs planned for later milestones).
+- A control is enabled only when its command is implemented and can run now. Otherwise its
+  tooltip says why: "Not yet implemented (planned for M1)", "Select a VM first", or, for a
+  command that needs a form the app doesn't have yet, "use `vmcraft-cli …`".
+- Release builds hide commands planned after v1.0 (M10 and later). Development builds with
+  `VMCRAFT_PREVIEW=1` show everything and add a sample VM to the library.
+- `ui-egui/tests/bindings.rs` checks that every menu, toolbar and page control is bound to a
+  known command id, and that interface ids never collide with engine ids.
 
 ## Names
 

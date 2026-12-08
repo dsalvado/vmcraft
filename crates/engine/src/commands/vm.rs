@@ -109,7 +109,7 @@ pub fn commands() -> Vec<Command> {
             id: "vm.import",
             label: "Import",
             description: "Copies a VM bundle from another folder, drive or host into a folder you choose.",
-            shortcut: Some("Ctrl+O"),
+            shortcut: None,
             params: IMPORT_PARAMS,
             enabled: always,
             implementation: Implementation::Ready(import),
@@ -136,7 +136,7 @@ pub fn commands() -> Vec<Command> {
             id: "vm.power-on",
             label: "Power On",
             description: "Starts the VM.",
-            shortcut: None,
+            shortcut: Some("Ctrl+B"),
             params: &[BUNDLE],
             enabled: when_stopped,
             implementation: Implementation::Ready(power_on),
@@ -145,7 +145,7 @@ pub fn commands() -> Vec<Command> {
             id: "vm.shut-down",
             label: "Shut Down Guest",
             description: "Asks the guest OS to shut down, as pressing the power button does.",
-            shortcut: None,
+            shortcut: Some("Ctrl+E"),
             params: &[BUNDLE],
             enabled: when_running,
             implementation: Implementation::Ready(shut_down),
@@ -168,30 +168,73 @@ pub fn commands() -> Vec<Command> {
             enabled: always,
             implementation: Implementation::Ready(status),
         },
+        Command {
+            params: &[],
+            shortcut: Some("Ctrl+O"),
+            ..planned(
+                "vm.open",
+                "Open VM Bundle",
+                "Adds a VM bundle on this host to the library, where it stays.",
+                "M0",
+            )
+        },
+        Command {
+            params: &[],
+            ..planned(
+                "vm.import-ovf",
+                "Import OVA or OVF",
+                "Makes a vmcraft VM from an OVA or OVF package, converting its disks to qcow2.",
+                "M7",
+            )
+        },
+        planned(
+            "vm.export-ovf",
+            "Export to OVA",
+            "Writes the shut-down VM as an OVA package for other VM software.",
+            "M7",
+        ),
+        planned(
+            "vm.restart",
+            "Restart Guest",
+            "Asks the guest OS to restart.",
+            "M2",
+        ),
+        planned(
+            "vm.power-on-connect",
+            "Power On and Connect",
+            "Starts the VM and connects over SSH or RDP once it has an address.",
+            "M2",
+        ),
         planned(
             "vm.suspend",
             "Suspend",
             "Saves the running VM's memory to disk and stops it, to resume later.",
             "M1",
         ),
-        planned(
-            "vm.snapshot",
-            "Take Snapshot",
-            "Saves the VM's current state as a snapshot you can return to.",
-            "M1",
-        ),
+        Command {
+            shortcut: Some("Ctrl+M"),
+            ..planned(
+                "vm.snapshot",
+                "Take Snapshot",
+                "Saves the VM's current state as a snapshot you can return to.",
+                "M1",
+            )
+        },
         planned(
             "vm.clone",
             "Clone",
             "Makes a full or linked copy of the VM.",
             "M1",
         ),
-        planned(
-            "vm.connect",
-            "Connect Now",
-            "Opens an SSH or RDP session to the running VM.",
-            "M2",
-        ),
+        Command {
+            shortcut: Some("Ctrl+Shift+C"),
+            ..planned(
+                "vm.connect",
+                "Connect Now",
+                "Opens an SSH or RDP session to the running VM.",
+                "M2",
+            )
+        },
         planned(
             "vm.console",
             "Open Console",
@@ -200,9 +243,15 @@ pub fn commands() -> Vec<Command> {
         ),
         planned(
             "vm.move",
-            "Move to Host",
+            "Move to Another Host",
             "Moves the shut-down VM to another host.",
             "M7",
+        ),
+        planned(
+            "vm.guest-tools",
+            "Install Guest Tools",
+            "Installs or updates vmcraft's guest tools in the VM.",
+            "M4",
         ),
     ]
 }

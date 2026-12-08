@@ -6,15 +6,26 @@ use super::{Command, Implementation, Output, Params, always};
 use crate::Engine;
 
 pub fn commands() -> Vec<Command> {
-    vec![Command {
-        id: "host.info",
-        label: "Host Information",
-        description: "Lists what this host offers: QEMU, swtpm, KVM and UEFI firmware.",
-        shortcut: None,
-        params: &[],
-        enabled: always,
-        implementation: Implementation::Ready(info),
-    }]
+    vec![
+        Command {
+            id: "host.info",
+            label: "Host Information",
+            description: "Lists what this host offers: QEMU, swtpm, KVM and UEFI firmware.",
+            shortcut: None,
+            params: &[],
+            enabled: always,
+            implementation: Implementation::Ready(info),
+        },
+        Command {
+            id: "host.add",
+            label: "Add a Host",
+            description: "Adds another host's agent by its address and fingerprint, to manage its VMs here.",
+            shortcut: None,
+            params: &[],
+            enabled: always,
+            implementation: Implementation::Planned("M7"),
+        },
+    ]
 }
 
 fn info(engine: &mut Engine, _params: &Params) -> Output {

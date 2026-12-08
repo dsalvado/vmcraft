@@ -1,0 +1,453 @@
+//! Every command the interface shows, and whether each can run now.
+//!
+//! Two kinds of command reach the menus, the toolbar and the buttons:
+//!
+//! - **Backend commands**, which the engine's registry defines and the backend runs. The
+//!   interface learns them from the backend's `describe` list, so their labels, shortcuts and
+//!   implemented state come from one place.
+//! - **Interface commands** ([`UI_COMMANDS`]): actions on the window itself (show the
+//!   library, close a tab, About) or dialogs that collect arguments for backend commands.
+//!
+//! Every control is bound to one command id; `tests/bindings.rs` checks each id is one of
+//! these. A command is enabled only when it is implemented and can run now; otherwise its
+//! tooltip says why ("Not yet implemented (planned for M1)", "Select a VM first").
+
+use std::collections::BTreeMap;
+
+use craft::ui::runtime::commands::{
+    AppCatalog, Binding, CommandDef, CommandState, CommandStates, Scope,
+};
+use serde_json::Value;
+
+/// One command, from the backend's `describe` list or the interface's own table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandInfo {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    /// As written in the registry, such as `Ctrl+N`.
+    pub shortcut: Option<String>,
+    /// `None` when implemented; else the milestone it is planned for, such as `M1`.
+    pub planned: Option<String>,
+    /// The parameters that must be given.
+    pub required: Vec<String>,
+    /// Defined by the interface, not the backend.
+    pub local: bool,
+}
+
+/// An interface command: `(id, label, description, shortcut, planned milestone)`.
+type UiCommand = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+/// The interface's own commands.
+pub const UI_COMMANDS: &[UiCommand] = &[
+    (
+        "file.close-tab",
+        "Close Tab",
+        "Closes the VM's tab; the VM keeps running.",
+        Some("Ctrl+W"),
+        None,
+    ),
+    (
+        "view.library",
+        "Library",
+        "Shows or hides the library of VMs.",
+        Some("F9"),
+        None,
+    ),
+    (
+        "view.home",
+        "Go to Home Tab",
+        "Shows the Home tab.",
+        None,
+        None,
+    ),
+    (
+        "view.full-screen-console",
+        "Full Screen Console",
+        "Shows the VM's screen on the whole display.",
+        Some("Ctrl+Alt+Enter"),
+        Some("M3"),
+    ),
+    (
+        "edit.copy-ip",
+        "Copy IP Address",
+        "Copies the VM's main IP address.",
+        None,
+        Some("M2"),
+    ),
+    (
+        "edit.network-editor",
+        "Virtual Network Editor",
+        "Adds and changes the named networks VMs attach to.",
+        None,
+        Some("M2"),
+    ),
+    (
+        "edit.preferences",
+        "Preferences",
+        "Changes how vmcraft looks and behaves.",
+        Some("Ctrl+,"),
+        Some("M9"),
+    ),
+    (
+        "vm.snapshot-manager",
+        "Snapshot Manager",
+        "Shows the VM's snapshots, to go back to one or delete it.",
+        Some("Ctrl+Shift+M"),
+        Some("M1"),
+    ),
+    (
+        "vm.settings",
+        "Settings",
+        "Changes the VM's hardware and options.",
+        Some("Ctrl+D"),
+        Some("M1"),
+    ),
+    (
+        "help.contents",
+        "vmcraft Help",
+        "Opens vmcraft's documentation.",
+        Some("F1"),
+        Some("M9"),
+    ),
+    (
+        "help.about",
+        "About vmcraft",
+        "Shows vmcraft's version, licence and credits.",
+        None,
+        None,
+    ),
+];
+
+/// The craft framework's own quit command, which the File menu shows.
+pub const QUIT: &str = "window.quit";
+
+/// What release this build is: items planned for a later release are hidden from release builds.
+const LAST_MILESTONE_OF_THIS_RELEASE: u32 = 9;
+
+impl CommandInfo {
+    /// The interface's own commands.
+    pub fn local() -> Vec<CommandInfo> {
+        UI_COMMANDS
+            .iter()
+            .map(|(id, label, description, shortcut, planned)| CommandInfo {
+                id: (*id).into(),
+                label: (*label).into(),
+                description: (*description).into(),
+                shortcut: shortcut.map(Into::into),
+                planned: planned.map(Into::into),
+                required: Vec::new(),
+                local: true,
+            })
+            .collect()
+    }
+
+    /// The backend's commands, from its `describe` list. Entries that can't be read are skipped.
+    pub fn from_describe(described: &Value) -> Vec<CommandInfo> {
+        let text = |entry: &Value, name: &str| {
+            entry
+                .get(name)
+                .and_then(Value::as_str)
+                .map(|t| t.chars().take(200).collect::<String>())
+        };
+        described
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let required = entry
+                    .get("params")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p.get("required").and_then(Value::as_bool) == Some(true))
+                    .filter_map(|p| text(p, "name"))
+                    .collect();
+                Some(CommandInfo {
+                    id: text(entry, "id")?,
+                    label: text(entry, "label")?,
+                    description: text(entry, "description").unwrap_or_default(),
+                    shortcut: text(entry, "shortcut"),
+                    planned: text(entry, "planned"),
+                    required,
+                    local: false,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether a release build of this version shows it: planned for this release or done.
+    pub fn in_this_release(&self) -> bool {
+        match &self.planned {
+            None => true,
+            Some(milestone) => milestone
+                .strip_prefix('M')
+                .and_then(|n| n.parse::<u32>().ok())
+                .is_some_and(|n| n <= LAST_MILESTONE_OF_THIS_RELEASE),
+        }
+    }
+}
+
+/// The registry's shortcut in the keymap's terms: `Ctrl` is the platform's command key
+/// (⌘ on macOS, Ctrl elsewhere), except beside Alt, where it stays Control.
+fn binding(shortcut: &str) -> Option<Binding> {
+    let text = if shortcut.contains("Alt") {
+        shortcut.to_owned()
+    } else {
+        shortcut.replace("Ctrl+", "Cmd+")
+    };
+    Binding::parse(&text).ok()
+}
+
+/// What the interface knows about the selected VM.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Context {
+    /// The selected VM's bundle, if a VM tab is in front.
+    pub bundle: Option<String>,
+    /// Whether that VM runs, when known.
+    pub running: Option<bool>,
+    /// The selected VM is the preview's sample, not a real VM.
+    pub sample: bool,
+    /// Library shown.
+    pub library_shown: bool,
+}
+
+/// The commands, by id, in the order the backend and the interface list them.
+#[derive(Debug, Clone, Default)]
+pub struct Commands {
+    by_id: BTreeMap<String, CommandInfo>,
+    /// Bumped whenever the set changes, for the keymap.
+    generation: u64,
+}
+
+impl Commands {
+    pub fn new(backend: Vec<CommandInfo>) -> Self {
+        let mut by_id = BTreeMap::new();
+        for info in CommandInfo::local().into_iter().chain(backend) {
+            by_id.entry(info.id.clone()).or_insert(info);
+        }
+        Self {
+            by_id,
+            generation: 1,
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&CommandInfo> {
+        self.by_id.get(id)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.by_id.keys().map(String::as_str)
+    }
+
+    /// The catalog the keymap, menus and toolbar resolve labels, icons and shortcuts from.
+    pub fn catalog(&self) -> Option<AppCatalog> {
+        let defs = self
+            .by_id
+            .values()
+            .map(|info| {
+                let mut def = CommandDef::new(info.id.as_str(), info.label.as_str(), Scope::app());
+                if let Some(icon) = icon(&info.id) {
+                    def = def.with_icon(icon);
+                }
+                if let Some(binding) = info.shortcut.as_deref().and_then(binding) {
+                    def = def.with_default(binding);
+                }
+                if info.id == "view.library" {
+                    def = def.toggle();
+                }
+                def
+            })
+            .collect();
+        AppCatalog::new(defs, self.generation).ok()
+    }
+
+    /// Whether `id` can run now, and if not, why.
+    pub fn state(&self, id: &str, context: &Context) -> Result<(), String> {
+        let Some(info) = self.get(id) else {
+            return Err("This command is not available.".into());
+        };
+        if let Some(milestone) = &info.planned {
+            return Err(format!("Not yet implemented (planned for {milestone})."));
+        }
+        if info.local {
+            return match id {
+                "file.close-tab" if context.bundle.is_none() => Err("No VM tab is open.".into()),
+                _ => Ok(()),
+            };
+        }
+        let needs_vm = info.required.iter().any(|p| p == "bundle");
+        let needs_form = info.required.iter().any(|p| p != "bundle");
+        if needs_form {
+            let cli = info.id.replace('.', " ");
+            return Err(format!("Not yet in the app; use `vmcraft-cli {cli}`."));
+        }
+        if needs_vm {
+            if context.bundle.is_none() {
+                return Err("Select a VM first.".into());
+            }
+            if context.sample {
+                return Err("This is the preview's sample VM, not a real one.".into());
+            }
+            match (id, context.running) {
+                ("vm.power-on", Some(true)) => return Err("The VM is already running.".into()),
+                ("vm.shut-down" | "vm.power-off", Some(false)) => {
+                    return Err("The VM is not running.".into());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Every command's state this frame.
+    pub fn states(&self, context: &Context) -> CommandStates {
+        let mut states = CommandStates::new();
+        for info in self.by_id.values() {
+            let state = match self.state(&info.id, context) {
+                Ok(()) => CommandState::new()
+                    .enabled(true)
+                    .hint(info.description.as_str()),
+                Err(reason) => CommandState::new().enabled(false).hint(reason),
+            };
+            let state = if info.id == "view.library" {
+                state.checked(context.library_shown)
+            } else {
+                state
+            };
+            states.set(info.id.as_str(), state);
+        }
+        states
+    }
+}
+
+/// The catalogue icon a command shows on the toolbar and the Home page.
+pub fn icon(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "vm.create" => "plus",
+        "vm.open" => "folder_open",
+        "vm.import-ovf" => "import",
+        "vm.export-ovf" => "export",
+        "host.add" => "monitor",
+        "vm.power-on" => "play",
+        "vm.suspend" => "pause",
+        "vm.shut-down" => "square",
+        "vm.power-off" => "ban",
+        "vm.restart" => "refresh",
+        "vm.snapshot" => "camera",
+        "vm.snapshot-manager" => "clock",
+        "vm.connect" | "vm.power-on-connect" => "link",
+        "vm.console" | "view.full-screen-console" => "app_window",
+        "vm.settings" | "edit.preferences" => "settings",
+        "edit.copy-ip" => "copy",
+        "edit.network-editor" => "network",
+        "view.home" => "home",
+        "help.about" | "help.contents" => "info",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn described() -> Value {
+        json!([
+            {"id": "vm.create", "label": "New Virtual Machine", "description": "Creates.", "shortcut": "Ctrl+N",
+             "planned": null, "params": [{"name": "folder", "required": true}, {"name": "name", "required": true}]},
+            {"id": "vm.power-on", "label": "Power On", "description": "Starts.", "shortcut": "Ctrl+B",
+             "planned": null, "params": [{"name": "bundle", "required": true}]},
+            {"id": "vm.suspend", "label": "Suspend", "description": "Saves.", "shortcut": null,
+             "planned": "M1", "params": [{"name": "bundle", "required": true}]},
+            {"id": "vm.later", "label": "Later", "description": "Later.", "planned": "M10", "params": []},
+            {"broken": true},
+        ])
+    }
+
+    fn commands() -> Commands {
+        Commands::new(CommandInfo::from_describe(&described()))
+    }
+
+    #[test]
+    fn backend_commands_are_read_from_describe() {
+        let infos = CommandInfo::from_describe(&described());
+        assert_eq!(infos.len(), 4, "the unreadable entry is skipped");
+        let create = &infos[0];
+        assert_eq!(create.required, ["folder", "name"]);
+        assert_eq!(create.shortcut.as_deref(), Some("Ctrl+N"));
+        assert!(!create.local);
+    }
+
+    #[test]
+    fn states_say_why_a_command_is_off() {
+        let commands = commands();
+        let none = Context::default();
+        let vm = Context {
+            bundle: Some("/vms/A.vmcraft".into()),
+            running: Some(false),
+            ..Context::default()
+        };
+        let running = Context {
+            running: Some(true),
+            ..vm.clone()
+        };
+        assert_eq!(
+            commands.state("vm.suspend", &vm),
+            Err("Not yet implemented (planned for M1).".into())
+        );
+        assert_eq!(
+            commands.state("vm.power-on", &none),
+            Err("Select a VM first.".into())
+        );
+        assert_eq!(commands.state("vm.power-on", &vm), Ok(()));
+        assert_eq!(
+            commands.state("vm.power-on", &running),
+            Err("The VM is already running.".into())
+        );
+        assert_eq!(
+            commands.state("vm.create", &none),
+            Err("Not yet in the app; use `vmcraft-cli vm create`.".into())
+        );
+        let sample = Context {
+            sample: true,
+            ..vm.clone()
+        };
+        assert!(commands.state("vm.power-on", &sample).is_err());
+        assert_eq!(commands.state("view.library", &none), Ok(()));
+        assert_eq!(
+            commands.state("file.close-tab", &none),
+            Err("No VM tab is open.".into())
+        );
+        assert_eq!(commands.state("file.close-tab", &vm), Ok(()));
+        assert!(commands.state("no.such", &none).is_err());
+    }
+
+    #[test]
+    fn later_releases_are_hidden_from_this_one() {
+        let commands = commands();
+        let shown = |id: &str| commands.get(id).is_some_and(CommandInfo::in_this_release);
+        assert!(shown("vm.power-on"));
+        assert!(shown("vm.suspend"));
+        assert!(!shown("vm.later"));
+    }
+
+    #[test]
+    fn every_command_reaches_the_keymap() {
+        let commands = commands();
+        let catalog = commands.catalog().unwrap();
+        assert_eq!(catalog.defs().len(), commands.ids().count());
+        for (_, _, _, shortcut, _) in UI_COMMANDS {
+            if let Some(shortcut) = shortcut {
+                assert!(binding(shortcut).is_some(), "{shortcut} does not parse");
+            }
+        }
+        assert!(binding("Ctrl+Shift+C").is_some());
+    }
+}
