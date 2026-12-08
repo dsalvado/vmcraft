@@ -1,0 +1,330 @@
+//! The command registry: every user-visible action, in one list.
+//!
+//! The Craft suite rule is "everything is a command". Each action the UI, CLI, JSON
+//! control channel, MCP server or REST API offers is a [`Command`] here, with an id,
+//! label, shortcut, documented parameters, an enabled check and tests. Front ends never
+//! implement actions themselves; they look commands up, show their state, and run them.
+//!
+//! Commands take a JSON object of arguments and return JSON. Arguments are checked
+//! against the parameter specs before anything runs ([`Params::check`]), because they
+//! may come from a remote client. Commands never ask questions or open dialogs: every
+//! input arrives as a parameter.
+//!
+//! A command that isn't written yet is still listed, with the milestone it is planned
+//! for, so the UI shell can show it greyed out and the CLI and MCP can list it.
+
+mod host;
+mod params;
+mod release;
+mod vm;
+
+use serde_json::{Map, Value, json};
+
+use crate::Engine;
+
+pub use params::{ParamKind, ParamSpec, Params};
+
+/// What a command returns.
+pub type Output = Result<Value, CommandError>;
+
+/// Runs a command.
+pub type RunFn = fn(&mut Engine, &Params) -> Output;
+
+/// Whether a command can run now, given the engine's state and the arguments known so
+/// far (for example the selected VM). `Err` carries the reason shown to people.
+pub type EnabledFn = fn(&Engine, &Map<String, Value>) -> Result<(), String>;
+
+/// Whether a command is written yet.
+#[derive(Clone, Copy)]
+pub enum Implementation {
+    Ready(RunFn),
+    /// Not written yet; the milestone it is planned for, such as `M1`.
+    Planned(&'static str),
+}
+
+/// One user-visible action.
+#[derive(Clone, Copy)]
+pub struct Command {
+    /// Stable id, `group.action` in lowercase with `-`, such as `vm.power-on`.
+    pub id: &'static str,
+    /// Short label for menus and buttons, such as `Power On`.
+    pub label: &'static str,
+    /// One or two sentences for tooltips, `--help` and MCP tool descriptions.
+    pub description: &'static str,
+    /// Keyboard shortcut, such as `Ctrl+N`.
+    pub shortcut: Option<&'static str>,
+    pub params: &'static [ParamSpec],
+    pub enabled: EnabledFn,
+    pub implementation: Implementation,
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Command")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Always enabled.
+pub fn always(_: &Engine, _: &Map<String, Value>) -> Result<(), String> {
+    Ok(())
+}
+
+/// Whether a command can run, for front ends to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Availability {
+    Enabled,
+    /// Written, but not possible now; the reason is shown as the tooltip.
+    Disabled(String),
+    /// Not written yet; shown as "Not yet implemented" (planned for the milestone).
+    NotImplemented {
+        planned: &'static str,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CommandError {
+    #[error("there is no command {0:?}")]
+    Unknown(String),
+    #[error("{id} is not implemented yet (planned for {planned})")]
+    NotImplemented {
+        id: &'static str,
+        planned: &'static str,
+    },
+    #[error("{0}")]
+    Disabled(String),
+    #[error("invalid arguments: {}", .0.join("; "))]
+    BadArguments(Vec<String>),
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl CommandError {
+    pub fn failed(error: impl std::fmt::Display) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+/// Every command, in menu order within each group.
+pub fn all() -> Vec<Command> {
+    let mut commands = Vec::new();
+    commands.extend(vm::commands());
+    commands.extend(host::commands());
+    commands.extend(release::commands());
+    commands
+}
+
+/// The commands, looked up by id.
+#[derive(Debug)]
+pub struct Registry {
+    commands: Vec<Command>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self { commands: all() }
+    }
+}
+
+impl Registry {
+    pub fn commands(&self) -> &[Command] {
+        &self.commands
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Command> {
+        self.commands.iter().find(|c| c.id == id)
+    }
+
+    /// Whether `id` can run now with `arguments`.
+    pub fn availability(
+        &self,
+        engine: &Engine,
+        id: &str,
+        arguments: &Map<String, Value>,
+    ) -> Availability {
+        match self.get(id) {
+            None => Availability::Disabled(format!("there is no command {id:?}")),
+            Some(Command {
+                implementation: Implementation::Planned(planned),
+                ..
+            }) => Availability::NotImplemented { planned },
+            Some(command) => match (command.enabled)(engine, arguments) {
+                Ok(()) => Availability::Enabled,
+                Err(reason) => Availability::Disabled(reason),
+            },
+        }
+    }
+
+    /// Checks the arguments, then runs the command.
+    pub fn run(&self, engine: &mut Engine, id: &str, arguments: &Map<String, Value>) -> Output {
+        let command = self
+            .get(id)
+            .ok_or_else(|| CommandError::Unknown(id.chars().take(100).collect()))?;
+        let run = match command.implementation {
+            Implementation::Ready(run) => run,
+            Implementation::Planned(planned) => {
+                return Err(CommandError::NotImplemented {
+                    id: command.id,
+                    planned,
+                });
+            }
+        };
+        let params =
+            Params::check(command.params, arguments).map_err(CommandError::BadArguments)?;
+        (command.enabled)(engine, arguments).map_err(CommandError::Disabled)?;
+        run(engine, &params)
+    }
+
+    /// Every command's description as JSON, for `--help`, MCP tool lists and the API.
+    pub fn describe(&self) -> Value {
+        Value::Array(
+            self.commands
+                .iter()
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "label": c.label,
+                        "description": c.description,
+                        "shortcut": c.shortcut,
+                        "implemented": matches!(c.implementation, Implementation::Ready(_)),
+                        "planned": match c.implementation {
+                            Implementation::Planned(m) => Some(m),
+                            Implementation::Ready(_) => None,
+                        },
+                        "params": c.params.iter().map(ParamSpec::describe).collect::<Vec<_>>(),
+                    })
+                })
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn is_kebab(text: &str) -> bool {
+        !text.is_empty()
+            && !text.starts_with('-')
+            && !text.ends_with('-')
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }
+
+    #[test]
+    fn every_command_is_well_formed() {
+        let mut ids = HashSet::new();
+        let mut shortcuts = HashSet::new();
+        for command in all() {
+            let id = command.id;
+            assert!(ids.insert(id), "{id} is listed twice");
+            let parts: Vec<&str> = id.split('.').collect();
+            assert!(
+                parts.len() == 2 && parts.iter().all(|p| is_kebab(p)),
+                "{id} must be group.action in lowercase kebab-case"
+            );
+            assert!(
+                !command.label.is_empty() && command.label.len() <= 40,
+                "{id} label"
+            );
+            assert!(
+                command.description.ends_with('.'),
+                "{id} description is a sentence"
+            );
+            if let Some(shortcut) = command.shortcut {
+                assert!(is_shortcut(shortcut), "{id} shortcut {shortcut:?}");
+                assert!(shortcuts.insert(shortcut), "{shortcut} is used twice");
+            }
+            let mut names = HashSet::new();
+            for param in command.params {
+                assert!(is_kebab(param.name), "{id} param {}", param.name);
+                assert!(names.insert(param.name), "{id} repeats {}", param.name);
+                assert!(param.doc.ends_with('.'), "{id} {} doc", param.name);
+                if let Some(default) = param.default {
+                    assert!(
+                        !param.required,
+                        "{id} {} is required but has a default",
+                        param.name
+                    );
+                    let mut arguments = Map::new();
+                    arguments.insert(param.name.into(), param.kind.parse_default(default));
+                    assert!(
+                        param
+                            .kind
+                            .check(
+                                param.name,
+                                arguments.get(param.name).unwrap_or(&Value::Null)
+                            )
+                            .is_ok(),
+                        "{id} {} default {default:?} is invalid",
+                        param.name
+                    );
+                }
+            }
+            if let Implementation::Planned(milestone) = command.implementation {
+                assert!(
+                    milestone.starts_with('M') || milestone.starts_with('v'),
+                    "{id} planned for {milestone}"
+                );
+            }
+        }
+    }
+
+    fn is_shortcut(text: &str) -> bool {
+        let mut parts: Vec<&str> = text.split('+').collect();
+        let Some(key) = parts.pop() else {
+            return false;
+        };
+        let key_ok = (key.len() == 1
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+            || matches!(key, "Enter" | "Delete" | "Escape" | "Tab" | "Space")
+            || (key.starts_with('F')
+                && key[1..].parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)));
+        key_ok && parts.iter().all(|m| matches!(*m, "Ctrl" | "Shift" | "Alt"))
+    }
+
+    #[test]
+    fn unknown_and_planned_commands_say_so() {
+        let registry = Registry::default();
+        let mut engine = Engine::for_tests();
+        assert_eq!(
+            registry.run(&mut engine, "vm.explode", &Map::new()),
+            Err(CommandError::Unknown("vm.explode".into()))
+        );
+        let planned = registry
+            .commands()
+            .iter()
+            .find(|c| matches!(c.implementation, Implementation::Planned(_)))
+            .unwrap();
+        assert!(matches!(
+            registry.availability(&engine, planned.id, &Map::new()),
+            Availability::NotImplemented { .. }
+        ));
+        assert!(matches!(
+            registry.run(&mut engine, planned.id, &Map::new()),
+            Err(CommandError::NotImplemented { .. })
+        ));
+    }
+
+    #[test]
+    fn describe_lists_every_command() {
+        let registry = Registry::default();
+        let described = registry.describe();
+        let list = described.as_array().unwrap();
+        assert_eq!(list.len(), registry.commands().len());
+        let create = list.iter().find(|c| c["id"] == "vm.create").unwrap();
+        assert_eq!(create["implemented"], true);
+        assert!(
+            create["params"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "folder")
+        );
+    }
+}

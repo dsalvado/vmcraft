@@ -1,6 +1,6 @@
 # Status
 
-**8 Dec 2026: step 0 done; M0 in progress (M0.1 to M0.4 done).**
+**8 Dec 2026: step 0 done; M0 in progress (M0.1 to M0.5 done).**
 
 | Task | State |
 | --- | --- |
@@ -14,6 +14,7 @@
 | M0.2 VM bundle format (`bundle` crate) | Done |
 | M0.3 QMP client (`qmp` crate) | Done |
 | M0.4 QEMU launcher (`engine` crate) | Done |
-| M0.5 onwards | Not started; see execution-plan.md |
+| M0.5 Command registry (`engine::commands`) | Done (16 commands: 10 ready, 6 planned) |
+| M0.6 onwards | Not started; see execution-plan.md |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

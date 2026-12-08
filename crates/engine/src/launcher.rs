@@ -180,6 +180,11 @@ impl RunningVm {
         self.swtpm.as_ref().map(Child::id)
     }
 
+    /// Whether QEMU has exited (for example because the guest shut down).
+    pub fn has_exited(&mut self) -> bool {
+        !matches!(self.qemu.try_wait(), Ok(None))
+    }
+
     pub fn runtime_dir(&self) -> &Path {
         &self.runtime_dir
     }

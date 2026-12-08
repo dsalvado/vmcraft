@@ -1,0 +1,426 @@
+//! Commands on virtual machines.
+
+use std::path::Path;
+
+use bundle::{Bundle, folder_name_for};
+use serde_json::{Map, Value, json};
+use spec::{
+    Arch, Cdrom, Cpu, Disk, DiskBus, Firmware, GuestFamily, GuestOs, Isolation, MacAddress,
+    Machine, MachineType, NetworkAttachment, Nic, NicModel, SPEC_VERSION, SsdReport, VmSpec,
+};
+use uuid::Uuid;
+
+use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params, always};
+use crate::Engine;
+use crate::disk::create_disk;
+use crate::launcher;
+
+const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
+
+const GUESTS: &[&str] = &["linux", "windows", "bsd", "other"];
+const FIRMWARE: &[&str] = &["bios", "uefi", "uefi-secure-boot"];
+const CPU_MODELS: &[&str] = &["host", "x86-64-v2", "x86-64-v3", "x86-64-v4"];
+
+const CREATE_PARAMS: &[ParamSpec] = &[
+    ParamSpec::required(
+        "folder",
+        ParamKind::Path,
+        "The folder to create the VM's bundle in.",
+    ),
+    ParamSpec::required("name", ParamKind::Text { max_len: 100 }, "The VM's name."),
+    ParamSpec::with_default(
+        "guest",
+        ParamKind::Choice(GUESTS),
+        "linux",
+        "The guest operating system family.",
+    ),
+    ParamSpec::with_default(
+        "memory-mib",
+        ParamKind::Integer {
+            min: 16,
+            max: 16 * 1024 * 1024,
+        },
+        "2048",
+        "Memory in MiB.",
+    ),
+    ParamSpec::with_default(
+        "cpus",
+        ParamKind::Integer { min: 1, max: 1024 },
+        "2",
+        "Number of virtual CPUs.",
+    ),
+    ParamSpec::with_default(
+        "cpu-model",
+        ParamKind::Choice(CPU_MODELS),
+        "host",
+        "host is fastest; an x86-64 level keeps the VM movable between different hosts.",
+    ),
+    ParamSpec::with_default(
+        "disk-gib",
+        ParamKind::Integer { min: 0, max: 65536 },
+        "64",
+        "Size of the first disk in GiB; 0 creates the VM without a disk.",
+    ),
+    ParamSpec::with_default(
+        "firmware",
+        ParamKind::Choice(FIRMWARE),
+        "uefi",
+        "The firmware the VM boots with.",
+    ),
+    ParamSpec::with_default(
+        "tpm",
+        ParamKind::Bool,
+        "false",
+        "Give the VM a TPM 2.0 (Windows 11 needs one).",
+    ),
+    ParamSpec::optional(
+        "iso",
+        ParamKind::Path,
+        "An installer image to insert in the CD/DVD drive.",
+    ),
+];
+
+const IMPORT_PARAMS: &[ParamSpec] = &[
+    ParamSpec::required("source", ParamKind::Path, "The bundle folder to copy."),
+    ParamSpec::required(
+        "destination",
+        ParamKind::Path,
+        "The folder to copy it into.",
+    ),
+    ParamSpec::optional(
+        "folder-name",
+        ParamKind::Text { max_len: 255 },
+        "The new bundle's folder name; by default the source's.",
+    ),
+];
+
+pub fn commands() -> Vec<Command> {
+    vec![
+        Command {
+            id: "vm.create",
+            label: "New Virtual Machine",
+            description: "Creates a VM bundle with a new disk and installs nothing yet.",
+            shortcut: Some("Ctrl+N"),
+            params: CREATE_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(create),
+        },
+        Command {
+            id: "vm.import",
+            label: "Import",
+            description: "Copies a VM bundle from another folder, drive or host into a folder you choose.",
+            shortcut: Some("Ctrl+O"),
+            params: IMPORT_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(import),
+        },
+        Command {
+            id: "vm.info",
+            label: "Details",
+            description: "Shows the VM's spec and whether it is running.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: always,
+            implementation: Implementation::Ready(info),
+        },
+        Command {
+            id: "vm.verify",
+            label: "Check Files",
+            description: "Checks every file the VM uses, as is done before it starts.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: always,
+            implementation: Implementation::Ready(verify),
+        },
+        Command {
+            id: "vm.power-on",
+            label: "Power On",
+            description: "Starts the VM.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_stopped,
+            implementation: Implementation::Ready(power_on),
+        },
+        Command {
+            id: "vm.shut-down",
+            label: "Shut Down Guest",
+            description: "Asks the guest OS to shut down, as pressing the power button does.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_running,
+            implementation: Implementation::Ready(shut_down),
+        },
+        Command {
+            id: "vm.power-off",
+            label: "Power Off",
+            description: "Turns the VM off at once, like pulling the plug; unsaved work in the guest is lost.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_running,
+            implementation: Implementation::Ready(power_off),
+        },
+        Command {
+            id: "vm.status",
+            label: "Status",
+            description: "Reports whether the VM is running, paused or stopped.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: always,
+            implementation: Implementation::Ready(status),
+        },
+        planned(
+            "vm.suspend",
+            "Suspend",
+            "Saves the running VM's memory to disk and stops it, to resume later.",
+            "M1",
+        ),
+        planned(
+            "vm.snapshot",
+            "Take Snapshot",
+            "Saves the VM's current state as a snapshot you can return to.",
+            "M1",
+        ),
+        planned(
+            "vm.clone",
+            "Clone",
+            "Makes a full or linked copy of the VM.",
+            "M1",
+        ),
+        planned(
+            "vm.connect",
+            "Connect Now",
+            "Opens an SSH or RDP session to the running VM.",
+            "M2",
+        ),
+        planned(
+            "vm.console",
+            "Open Console",
+            "Shows the VM's screen and takes its keyboard and mouse.",
+            "M3",
+        ),
+        planned(
+            "vm.move",
+            "Move to Host",
+            "Moves the shut-down VM to another host.",
+            "M7",
+        ),
+    ]
+}
+
+fn planned(
+    id: &'static str,
+    label: &'static str,
+    description: &'static str,
+    milestone: &'static str,
+) -> Command {
+    Command {
+        id,
+        label,
+        description,
+        shortcut: None,
+        params: &[BUNDLE],
+        enabled: always,
+        implementation: Implementation::Planned(milestone),
+    }
+}
+
+/// The VM id named by the `bundle` argument, if it names a readable bundle.
+fn vm_id(arguments: &Map<String, Value>) -> Option<Uuid> {
+    let path = arguments.get("bundle")?.as_str()?;
+    Bundle::open(Path::new(path)).ok().map(|b| b.spec().id)
+}
+
+fn when_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+    match vm_id(arguments) {
+        Some(id) if engine.is_running(&id) => Err("The VM is already running.".into()),
+        _ => Ok(()),
+    }
+}
+
+fn when_running(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+    match vm_id(arguments) {
+        Some(id) if !engine.is_running(&id) => Err("The VM is not running.".into()),
+        _ => Ok(()),
+    }
+}
+
+fn open(params: &Params) -> Result<Bundle, CommandError> {
+    let path = params
+        .path("bundle")
+        .ok_or_else(|| CommandError::Failed("bundle is required".into()))?;
+    Bundle::open(&path).map_err(CommandError::failed)
+}
+
+fn create(engine: &mut Engine, params: &Params) -> Output {
+    let missing = |name: &str| CommandError::Failed(format!("{name} is missing"));
+    let folder = params.path("folder").ok_or_else(|| missing("folder"))?;
+    let name = params
+        .text("name")
+        .ok_or_else(|| missing("name"))?
+        .to_owned();
+    let guest = match params.text("guest") {
+        Some("windows") => GuestFamily::Windows,
+        Some("bsd") => GuestFamily::Bsd,
+        Some("other") => GuestFamily::Other,
+        _ => GuestFamily::Linux,
+    };
+    let (major, minor) = engine
+        .host
+        .qemu_version
+        .ok_or_else(|| CommandError::Failed("QEMU is not installed".into()))?;
+    let firmware = match params.text("firmware") {
+        Some("bios") => Firmware::Bios {},
+        Some("uefi-secure-boot") => Firmware::Uefi { secure_boot: true },
+        _ => Firmware::Uefi { secure_boot: false },
+    };
+    let disk_gib = params.integer("disk-gib").unwrap_or(0);
+    let id = Uuid::new_v4();
+
+    let mut disks = Vec::new();
+    if disk_gib > 0 {
+        disks.push(Disk {
+            id: "disk0".into(),
+            file: spec::BundlePath::new("disks/disk0.qcow2").map_err(CommandError::failed)?,
+            bus: DiskBus::VirtioScsi,
+            report_ssd: SsdReport::Automatic,
+            discard: true,
+            boot_order: Some(1),
+        });
+    }
+    let spec = VmSpec {
+        spec_version: SPEC_VERSION,
+        id,
+        name: name.clone(),
+        guest: GuestOs {
+            family: guest,
+            variant: None,
+        },
+        arch: Arch::X86_64,
+        machine: Machine {
+            kind: MachineType::Q35,
+            version: format!("{major}.{minor}"),
+        },
+        cpu: Cpu {
+            count: u32::try_from(params.integer("cpus").unwrap_or(2))
+                .map_err(CommandError::failed)?,
+            model: params.text("cpu-model").unwrap_or("host").to_owned(),
+        },
+        memory_mib: params.integer("memory-mib").unwrap_or(2048),
+        firmware,
+        tpm: params.flag("tpm").unwrap_or(false),
+        disks,
+        cdroms: vec![Cdrom {
+            id: "cd0".into(),
+            image: params.text("iso").map(str::to_owned),
+            boot_order: Some(2),
+        }],
+        nics: vec![Nic {
+            id: "net0".into(),
+            // Windows has no virtio drivers until the guest tools are installed.
+            model: if guest == GuestFamily::Windows {
+                NicModel::E1000e
+            } else {
+                NicModel::VirtioNet
+            },
+            mac: new_mac(&id)?,
+            network: NetworkAttachment::Nat {},
+        }],
+        isolation: Isolation::Regular,
+    };
+
+    let root = folder.join(folder_name_for(&name));
+    let bundle = Bundle::create(&root, spec).map_err(CommandError::failed)?;
+    if let Some(disk) = bundle.spec().disks.first() {
+        let result = match &engine.host.qemu_img {
+            Some(qemu_img) => create_disk(qemu_img, &bundle.path_of(&disk.file), disk_gib << 30)
+                .map_err(CommandError::failed),
+            None => Err(CommandError::Failed("qemu-img is not installed".into())),
+        };
+        if let Err(e) = result {
+            // The folder was made by this command a moment ago.
+            let _ = std::fs::remove_dir_all(&root);
+            return Err(e);
+        }
+    }
+    Ok(json!({"bundle": root, "id": id}))
+}
+
+/// A locally administered MAC in QEMU's 52:54:00 range, from the VM's random id.
+fn new_mac(id: &Uuid) -> Result<MacAddress, CommandError> {
+    let [a, b, c, ..] = *id.as_bytes();
+    MacAddress::new([0x52, 0x54, 0x00, a, b, c]).map_err(CommandError::failed)
+}
+
+fn import(_engine: &mut Engine, params: &Params) -> Output {
+    let source = params
+        .path("source")
+        .ok_or_else(|| CommandError::Failed("source is missing".into()))?;
+    let destination = params
+        .path("destination")
+        .ok_or_else(|| CommandError::Failed("destination is missing".into()))?;
+    let folder_name = match params.text("folder-name") {
+        Some(name) => name.to_owned(),
+        None => source
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| CommandError::Failed("the source has no folder name".into()))?,
+    };
+    let bundle =
+        bundle::import(&source, &destination, &folder_name).map_err(CommandError::failed)?;
+    Ok(json!({"bundle": bundle.root(), "id": bundle.spec().id}))
+}
+
+fn info(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let spec = serde_json::to_value(bundle.spec()).map_err(CommandError::failed)?;
+    Ok(json!({"spec": spec, "running": engine.is_running(&bundle.spec().id)}))
+}
+
+fn verify(_engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let files = bundle.verify_files().map_err(CommandError::failed)?;
+    Ok(json!({"files": files.iter().map(|f| f.as_str()).collect::<Vec<_>>()}))
+}
+
+fn power_on(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let id = bundle.spec().id;
+    if engine.is_running(&id) {
+        return Err(CommandError::Disabled("The VM is already running.".into()));
+    }
+    let vm = launcher::start(&bundle, &engine.host).map_err(CommandError::failed)?;
+    let pid = vm.pid();
+    engine.insert_running(id, vm);
+    Ok(json!({"id": id, "pid": pid}))
+}
+
+fn shut_down(engine: &mut Engine, params: &Params) -> Output {
+    let id = open(params)?.spec().id;
+    let vm = engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
+    vm.request_shutdown().map_err(CommandError::failed)?;
+    Ok(json!({"requested": true}))
+}
+
+fn power_off(engine: &mut Engine, params: &Params) -> Output {
+    let id = open(params)?.spec().id;
+    let vm = engine
+        .take_running(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
+    let exit = vm.power_off().map_err(CommandError::failed)?;
+    Ok(json!({"exit_code": exit.code()}))
+}
+
+fn status(engine: &mut Engine, params: &Params) -> Output {
+    let id = open(params)?.spec().id;
+    engine.reap_exited();
+    match engine.running_mut(&id) {
+        None => Ok(json!({"state": "stopped", "running": false})),
+        Some(vm) => {
+            let status = vm.status().map_err(CommandError::failed)?;
+            let state = serde_json::to_value(status.status).map_err(CommandError::failed)?;
+            Ok(json!({"state": state, "running": status.running}))
+        }
+    }
+}

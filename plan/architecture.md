@@ -11,7 +11,7 @@ and that nothing below the UI layer uses egui.
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
 | low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client) | std and small libraries |
-| engine | `engine` (QEMU launcher; command registry next), planned `agent` | low |
+| engine | `engine` (QEMU launcher, command registry), planned `agent` | low |
 | ui | planned `ui-egui`, `mcp` | engine, low, egui |
 | app | planned `apps/desktop`, `apps/cli`, `apps/web` | everything above |
 | tool | `xtask` | anything; nothing depends on it |
@@ -95,3 +95,23 @@ with those features. Per-VM sockets and logs live in `$XDG_RUNTIME_DIR/vmcraft/<
 (mode 0700); a second start of a running VM is refused. Dropping a `RunningVm` kills
 QEMU and swtpm, so vmcraft never leaves processes behind. Minimum QEMU: 6.2 (JSON
 `-device`); tested with 8.2.
+
+## Commands
+
+`engine::commands` holds every user-visible action. A `Command` has an id
+(`vm.power-on`), a label, a one-sentence description, an optional shortcut, typed
+parameters (`ParamSpec`: text, absolute path, integer range, flag or choice, each with
+its own description and optional default), an enabled check that returns the reason
+when it is off, and either an implementation or the milestone it is planned for.
+`Registry::run` checks arguments first (every problem at once: unknown names, missing
+required ones, wrong types or ranges), then the enabled check, then runs the command
+against the `Engine` (this host plus the VMs it is running). Planned commands answer
+"Not yet implemented" with their milestone. `Registry::describe` gives the whole set as
+JSON, for the CLI's help, the MCP tool list and the UI's binding check. Commands never
+open dialogs; the UI collects arguments and then runs the same command.
+
+Ready in M0: `vm.create`, `vm.import`, `vm.info`, `vm.verify`, `vm.power-on`,
+`vm.shut-down`, `vm.power-off`, `vm.status`, `host.info`, `release.verify`. Planned:
+`vm.suspend`, `vm.snapshot`, `vm.clone` (M1), `vm.connect` (M2), `vm.console` (M3),
+`vm.move` (M7). Until the host agent (M0.7) exists, running VMs live in the process that
+started them.

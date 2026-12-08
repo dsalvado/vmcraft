@@ -13,12 +13,14 @@ layer = "engine"
 
 [dependencies]
 bundle.workspace = true
+release-verify.workspace = true
 qmp.workspace = true
 spec.workspace = true
 vm-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 tempfile.workspace = true

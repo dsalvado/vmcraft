@@ -15,6 +15,8 @@ pub struct Host {
     pub qemu_x86_64: Option<PathBuf>,
     pub qemu_aarch64: Option<PathBuf>,
     pub qemu_img: Option<PathBuf>,
+    /// The installed QEMU's version, used to pin new VMs' machine version.
+    pub qemu_version: Option<(u32, u32)>,
     pub swtpm: Option<PathBuf>,
     pub firmware: Vec<Firmware>,
     /// Whether `/dev/kvm` can be opened by this user.
@@ -28,8 +30,10 @@ pub struct Host {
 impl Host {
     /// Looks at this host.
     pub fn detect() -> Self {
+        let qemu_x86_64 = find_program("qemu-system-x86_64");
         Self {
-            qemu_x86_64: find_program("qemu-system-x86_64"),
+            qemu_version: qemu_x86_64.as_deref().and_then(qemu_version),
+            qemu_x86_64,
             qemu_aarch64: find_program("qemu-system-aarch64"),
             qemu_img: find_program("qemu-img"),
             swtpm: find_program("swtpm"),
@@ -41,6 +45,22 @@ impl Host {
                 .is_ok(),
             sandbox: true,
             runtime_root: default_runtime_root(),
+        }
+    }
+
+    /// A host with nothing installed, for tests and for front ends that only list
+    /// commands.
+    pub fn empty(runtime_root: PathBuf) -> Self {
+        Self {
+            qemu_x86_64: None,
+            qemu_aarch64: None,
+            qemu_img: None,
+            qemu_version: None,
+            swtpm: None,
+            firmware: Vec::new(),
+            kvm: false,
+            sandbox: true,
+            runtime_root,
         }
     }
 
