@@ -17,7 +17,7 @@ use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec,
 use crate::Engine;
 use crate::disk::create_disk;
 use crate::launcher;
-use crate::snapshot::memory_blocker;
+use crate::snapshot::{Repaired, memory_blocker, repair};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
@@ -375,6 +375,25 @@ fn when_running(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), S
     }
 }
 
+/// Opens the bundle and, when an operation on it was interrupted, repairs it first, as
+/// its journal says. A VM running in another process is left to that process.
+pub(super) fn open_repaired(
+    engine: &Engine,
+    params: &Params,
+) -> Result<(Bundle, Option<Repaired>), CommandError> {
+    let mut bundle = open(params)?;
+    if bundle.journal().map_err(CommandError::failed)?.is_none()
+        || engine.is_running_elsewhere(&bundle.spec().id)
+    {
+        return Ok((bundle, None));
+    }
+    let repaired =
+        repair(&mut bundle, engine.host.qemu_img.as_deref()).map_err(CommandError::failed)?;
+    // The repair may have put back an older spec.
+    let bundle = open(params)?;
+    Ok((bundle, repaired))
+}
+
 pub(super) fn open(params: &Params) -> Result<Bundle, CommandError> {
     let path = params
         .path("bundle")
@@ -533,22 +552,30 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
     }))
 }
 
-fn verify(_engine: &mut Engine, params: &Params) -> Output {
-    let bundle = open(params)?;
+fn verify(engine: &mut Engine, params: &Params) -> Output {
+    let (bundle, repaired) = open_repaired(engine, params)?;
     let files = bundle.verify_files().map_err(CommandError::failed)?;
     let snapshots = bundle
         .snapshots()
         .map_err(CommandError::failed)?
         .snapshots()
         .len();
-    Ok(json!({
+    let mut result = json!({
         "files": files.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
         "snapshots": snapshots,
-    }))
+    });
+    if let (Some(repaired), Some(object)) = (repaired, result.as_object_mut()) {
+        let what = match repaired {
+            Repaired::Undone => "An interrupted operation was undone.",
+            Repaired::Finished => "An interrupted snapshot deletion was finished.",
+        };
+        object.insert("repaired".into(), json!(what));
+    }
+    Ok(result)
 }
 
 fn power_on(engine: &mut Engine, params: &Params) -> Output {
-    let bundle = open(params)?;
+    let (bundle, _) = open_repaired(engine, params)?;
     let id = bundle.spec().id;
     if engine.is_running(&id) {
         return Err(CommandError::Disabled("The VM is already running.".into()));

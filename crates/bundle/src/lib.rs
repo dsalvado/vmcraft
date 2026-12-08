@@ -19,6 +19,7 @@
 //! anywhere else.
 
 mod import;
+mod journal;
 mod qcow2;
 pub mod snapshots;
 
@@ -32,6 +33,7 @@ use uuid::Uuid;
 use vm_core::branding::BUNDLE_EXTENSION;
 
 pub use import::import;
+pub use journal::{BundleLock, JOURNAL_DIR, JOURNAL_FILE, Journal, LOCK_FILE, is_overlay_name};
 pub use qcow2::{Header, Qcow2Error, parse_header, read_header};
 pub use snapshots::{
     MEMORY_FILE, SNAPSHOTS_DIR, SNAPSHOTS_FILE, Snapshot, SnapshotTree, TreeError, snapshot_folder,
@@ -96,6 +98,12 @@ pub enum BundleError {
     ForeignSnapshot(Uuid),
     #[error("{SUSPEND_INFO_FILE}: {0}")]
     SuspendInfo(String),
+    #[error("another vmcraft process is changing this VM; try again when it has finished")]
+    Busy,
+    #[error("{JOURNAL_FILE}: {0}")]
+    Journal(String),
+    #[error("an operation on this VM was interrupted; Check Files repairs it")]
+    Interrupted,
     #[error("{0}: holds more than {MAX_TPM_FILES} files")]
     TooManyTpmFiles(String),
     #[error("{0:?} can't be used as a bundle folder name")]
@@ -249,6 +257,9 @@ impl Bundle {
     /// the tree says it is based on. So the backing chains QEMU follows are exactly the
     /// tree's, inside the bundle, finite and without loops.
     pub fn verify_files(&self) -> Result<Vec<BundlePath>, BundleError> {
+        if self.optional_file(&fixed(JOURNAL_FILE)?)? {
+            return Err(BundleError::Interrupted);
+        }
         let mut files = Vec::new();
         let spec_file = fixed(SPEC_FILE)?;
         self.require_file(&spec_file)?;

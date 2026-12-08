@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::vm::{ELSEWHERE, open, vm_id};
+use super::vm::{ELSEWHERE, open, open_repaired, vm_id};
 use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params};
 use crate::Engine;
 use crate::snapshot::{NewSnapshot, memory_blocker, take_offline, take_running};
@@ -62,7 +62,7 @@ fn here_or_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<()
 }
 
 fn take(engine: &mut Engine, params: &Params) -> Output {
-    let mut bundle = open(params)?;
+    let (mut bundle, _) = open_repaired(engine, params)?;
     let new = NewSnapshot {
         name: params.text("name").map(str::to_owned),
         description: params.text("description").unwrap_or_default().to_owned(),

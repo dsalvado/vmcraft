@@ -131,9 +131,8 @@ check the bundle, make `snapshots/<id>/` with the spec and copies of the UEFI va
 and TPM state, put an overlay on each disk (`<disk id>-<8 hex of the snapshot id>.qcow2`
 next to the frozen image, made with `qemu-img create -u` and the size vmcraft read from
 the header, so `qemu-img` opens no backing file), save the tree, then switch the spec to
-the overlays. A failure removes everything made and restores the tree. Only a crash
-between the last two writes leaves the bundle inconsistent (`vm.verify` reports the
-shared image); repair comes with M1.6.
+the overlays. A failure removes everything made and restores the tree. A crash part-way
+is undone by the journal (see Interrupted operations).
 
 A running VM (`take_running`) gets its overlays made while it runs, then is paused.
 While paused: its UEFI variables and TPM state are copied; with memory, its RAM and
@@ -148,6 +147,23 @@ switch is undone, records included. `RunningVm` tracks each disk's top node.
 `memory_blocker` says why memory can't be saved (old QEMU; later, passthrough devices
 whose drivers can't save state); `vm.snapshot` then skips memory and says so, or refuses
 when memory was asked for.
+
+### Interrupted operations
+
+Taking, reverting and deleting snapshots change several files. Each holds the bundle's
+lock (`.lock`, an advisory file lock, so two vmcraft processes never change one VM at
+once) and writes `journal.json` before its first change (`bundle::journal`). The journal
+says how to recover: `undo` keeps the spec and tree as they were (and, for a revert,
+copies of the UEFI variables and TPM state in `journal/`) plus the files the operation
+will make; `delete` names the snapshot whose deletion must be finished, because by then
+images may have changed in place. The journal goes when the operation completes (for a
+running snapshot, straight after the QMP transaction, since from then on QEMU writes to
+the overlays). A bundle with a journal fails `verify_files`, so it can't be started,
+snapshotted or imported; Check Files, Power On and Take Snapshot repair it first
+(`engine::snapshot::repair`), unless another process runs the VM. The journal is hostile
+input too: what it restores is validated like any spec or tree, and it only removes
+overlays (`<disk id>-<8 hex>.qcow2`) and snapshot folders that the restored records
+don't use. This replaces M1.3's crash window between saving the tree and the spec.
 
 ### Suspend
 

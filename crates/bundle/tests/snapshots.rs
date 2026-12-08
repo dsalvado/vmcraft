@@ -355,3 +355,98 @@ fn a_vm_without_snapshots_has_one_image_per_disk() {
     .unwrap();
     assert_eq!(chain_names(&bundle), [["disks/disk0.qcow2"]]);
 }
+
+#[test]
+fn an_undo_puts_records_and_state_back() {
+    let (_dir, mut bundle) = line();
+    let root = bundle.root().to_owned();
+    let spec_before = fs::read(root.join("vm.json")).unwrap();
+    let tree_before = fs::read(root.join("snapshots.json")).unwrap();
+    fs::create_dir_all(root.join("tpm")).unwrap();
+    fs::write(root.join("tpm/tpm2-00.permall"), b"tpm before").unwrap();
+
+    let lock = bundle.lock().unwrap();
+    assert_eq!(bundle.lock().unwrap_err(), BundleError::Busy);
+    let overlay = BundlePath::new("disks/disk0-0a0b0c0d.qcow2").unwrap();
+    let folder = bundle::snapshot_folder(id(9)).unwrap();
+    bundle
+        .begin_undoable(&lock, vec![overlay.clone(), folder.clone()], true)
+        .unwrap();
+    assert!(matches!(
+        bundle.begin_undoable(&lock, Vec::new(), false),
+        Err(BundleError::Interrupted)
+    ));
+    // The operation gets some way...
+    fs::write(bundle.path_of(&overlay), PLAIN).unwrap();
+    fs::create_dir_all(bundle.path_of(&folder)).unwrap();
+    fs::write(root.join("nvram/uefi-vars.fd"), b"vars after").unwrap();
+    fs::write(root.join("tpm/tpm2-00.permall"), b"tpm after").unwrap();
+    fs::write(root.join("tpm/tpm2-01.volatilestate"), b"new").unwrap();
+    let mut tree = bundle.snapshots().unwrap();
+    tree.set_current(Some(id(1))).unwrap();
+    bundle.save_snapshots(&tree).unwrap();
+    let moved = with_disk(bundle.spec(), "disks/disk0-0a0b0c0d.qcow2");
+    bundle.save_spec(moved).unwrap();
+    assert_eq!(bundle.verify_files(), Err(BundleError::Interrupted));
+
+    // ...and is undone.
+    bundle.undo(&lock).unwrap();
+    assert_eq!(fs::read(root.join("vm.json")).unwrap(), spec_before);
+    assert_eq!(fs::read(root.join("snapshots.json")).unwrap(), tree_before);
+    assert_eq!(
+        fs::read(root.join("nvram/uefi-vars.fd")).unwrap(),
+        b"vars now"
+    );
+    assert_eq!(
+        fs::read(root.join("tpm/tpm2-00.permall")).unwrap(),
+        b"tpm before"
+    );
+    assert!(!root.join("tpm/tpm2-01.volatilestate").exists());
+    assert!(!bundle.path_of(&overlay).exists());
+    assert!(!bundle.path_of(&folder).exists());
+    assert!(!root.join("journal.json").exists());
+    assert!(!root.join("journal").exists());
+    assert_eq!(bundle.spec(), Bundle::open(&root).unwrap().spec());
+    bundle.verify_files().unwrap();
+}
+
+#[test]
+fn a_hostile_journal_never_removes_the_vms_files() {
+    let (_dir, mut bundle) = line();
+    let root = bundle.root().to_owned();
+    for target in [
+        "disks/disk0-2.qcow2",
+        "disks/disk0.qcow2",
+        "vm.json",
+        &folder(1),
+    ] {
+        let lock = bundle.lock().unwrap();
+        bundle
+            .begin_undoable(&lock, vec![BundlePath::new(target).unwrap()], false)
+            .unwrap();
+        assert!(
+            matches!(bundle.undo(&lock), Err(BundleError::Journal(_))),
+            "{target}"
+        );
+        assert!(root.join(target).exists(), "{target} is still there");
+        bundle.end_operation(&lock).unwrap();
+    }
+    // An overlay name the restored records use is kept too.
+    let lock = bundle.lock().unwrap();
+    fs::rename(
+        root.join("disks/disk0-2.qcow2"),
+        root.join("disks/disk0-0a0b0c0d.qcow2"),
+    )
+    .unwrap();
+    let renamed = with_disk(bundle.spec(), "disks/disk0-0a0b0c0d.qcow2");
+    bundle.save_spec(renamed).unwrap();
+    bundle
+        .begin_undoable(
+            &lock,
+            vec![BundlePath::new("disks/disk0-0a0b0c0d.qcow2").unwrap()],
+            false,
+        )
+        .unwrap();
+    assert!(matches!(bundle.undo(&lock), Err(BundleError::Journal(_))));
+    assert!(root.join("disks/disk0-0a0b0c0d.qcow2").exists());
+}

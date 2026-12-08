@@ -70,6 +70,8 @@ fn tree_of(root: &Path) -> Vec<String> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 folders.push(path);
+            } else if path.file_name().is_some_and(|name| name == ".lock") {
+                // The operations lock: made on first use, never part of the VM.
             } else {
                 found.push(
                     path.strip_prefix(root)
@@ -387,4 +389,78 @@ fn a_shut_down_vm_has_no_memory_to_save() {
             "The VM is shut down, so there is no memory to save.".into()
         ))
     );
+}
+
+#[test]
+#[ignore = "needs qemu-img; run with --ignored"]
+fn an_interrupted_snapshot_is_undone_by_check_files() {
+    use bundle::snapshot_folder;
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, Some(real_qemu_img()));
+    let root = vm(&registry, &mut engine, &dir);
+    let before = tree_of(&root);
+    let spec_before = fs::read(root.join("vm.json")).unwrap();
+
+    // A snapshot that stopped after recording itself, as a crash would leave it: the
+    // journal, the folder and overlay made, the tree and spec already switched.
+    let mut bundle = Bundle::open(&root).unwrap();
+    let lock = bundle.lock().unwrap();
+    let id = uuid::Uuid::from_u128(0xabcd_ef01_0000_0000_0000_0000_0000_0001);
+    let overlay = spec::BundlePath::new("disks/disk0-abcdef01.qcow2").unwrap();
+    let folder = snapshot_folder(id).unwrap();
+    bundle
+        .begin_undoable(&lock, vec![folder.clone(), overlay.clone()], false)
+        .unwrap();
+    fs::create_dir_all(bundle.path_of(&folder)).unwrap();
+    fs::write(
+        bundle.path_of(&folder).join("vm.json"),
+        bundle.spec().to_json().unwrap(),
+    )
+    .unwrap();
+    fs::write(bundle.path_of(&overlay), PLAIN).unwrap();
+    let mut tree = bundle::SnapshotTree::default();
+    tree.take(bundle::Snapshot {
+        id,
+        parent: None,
+        name: "Interrupted".into(),
+        description: String::new(),
+        created: 0,
+        memory: false,
+    })
+    .unwrap();
+    bundle.save_snapshots(&tree).unwrap();
+    let mut spec = bundle.spec().clone();
+    spec.disks[0].file = overlay;
+    bundle.save_spec(spec).unwrap();
+    drop(lock);
+
+    // Nothing runs on it until it is repaired...
+    assert!(matches!(
+        Bundle::open(&root).unwrap().verify_files(),
+        Err(bundle::BundleError::Interrupted)
+    ));
+    // ...which Check Files (and Power On, and Take Snapshot) do first.
+    let checked = registry
+        .run(&mut engine, "vm.verify", &args(json!({"bundle": root})))
+        .unwrap();
+    assert_eq!(checked["repaired"], "An interrupted operation was undone.");
+    assert_eq!(checked["snapshots"], 0);
+    assert_eq!(tree_of(&root), before);
+    assert_eq!(fs::read(root.join("vm.json")).unwrap(), spec_before);
+}
+
+#[test]
+fn a_bundle_being_changed_elsewhere_is_left_alone() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, Some(PathBuf::from("/nonexistent/qemu-img")));
+    let root = vm(&registry, &mut engine, &dir);
+    let held = Bundle::open(&root).unwrap().lock().unwrap();
+    let refused = registry.run(&mut engine, "vm.snapshot", &args(json!({"bundle": root})));
+    assert!(
+        matches!(&refused, Err(CommandError::Failed(m)) if m.contains("another vmcraft process")),
+        "{refused:?}"
+    );
+    drop(held);
 }

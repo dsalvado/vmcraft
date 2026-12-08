@@ -11,6 +11,7 @@
 pub mod cmdline;
 #[cfg(unix)]
 pub mod commands;
+mod delete;
 pub mod disk;
 pub mod firmware;
 pub mod host;

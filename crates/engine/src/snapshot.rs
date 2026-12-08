@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bundle::{
-    Bundle, BundleError, MEMORY_FILE, SPEC_FILE, Snapshot, SnapshotTree, TreeError, read_header,
+    Bundle, BundleError, BundleLock, Journal, MEMORY_FILE, SPEC_FILE, Snapshot, SnapshotTree,
+    TreeError, read_header, snapshot_folder,
 };
 use serde_json::{Value, json};
 use spec::{BundlePath, VmSpec};
@@ -84,15 +85,15 @@ pub fn take_offline(
 ) -> Result<Taken, SnapshotError> {
     let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
     let plan = Plan::new(bundle, new, false)?;
-    let mut made = Made::default();
     let result = (|| {
-        let folder = make_folder(bundle, &plan.snapshot, &mut made)?;
+        let folder = make_folder(bundle, &plan.snapshot)?;
         copy_state(bundle, &folder, &plan.files)?;
-        let (spec, images) = make_overlays(bundle, qemu_img, &plan.snapshot, &mut made)?;
-        record(bundle, &plan, spec)?;
-        Ok(images)
+        create_overlays(bundle, qemu_img, &plan.overlays)?;
+        record(bundle, &plan)?;
+        bundle.end_operation(&plan.lock)?;
+        Ok(())
     })();
-    plan.finish(result, made)
+    plan.finish(bundle, result.map(|()| None))
 }
 
 /// Takes a snapshot of the VM in `bundle`, running as `vm`: every disk at the same
@@ -103,7 +104,8 @@ pub fn take_offline(
 /// snapshot is recorded in the bundle; one QMP transaction moves every disk onto its
 /// overlay; and the VM resumes. Recording comes before the switch so that a crash in
 /// between never loses the VM's data: QEMU keeps writing to the image the spec's new
-/// overlay is based on. A failed switch is undone, records included.
+/// overlay is based on, and the journal undoes the records. A failed switch is undone
+/// the same way.
 pub fn take_running(
     bundle: &mut Bundle,
     vm: &mut RunningVm,
@@ -113,13 +115,12 @@ pub fn take_running(
 ) -> Result<Taken, SnapshotError> {
     let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
     let plan = Plan::new(bundle, new, memory)?;
-    let mut made = Made::default();
     let result = (|| {
-        let folder = make_folder(bundle, &plan.snapshot, &mut made)?;
-        let (spec, images) = make_overlays(bundle, qemu_img, &plan.snapshot, &mut made)?;
+        let folder = make_folder(bundle, &plan.snapshot)?;
+        create_overlays(bundle, qemu_img, &plan.overlays)?;
         let was_running = vm.status().map_err(qmp_error)?.running;
         vm.pause().map_err(qmp_error)?;
-        let result = switch_paused(bundle, vm, &plan, &folder, spec);
+        let result = switch_paused(bundle, vm, &plan, &folder);
         // Resumed whatever happened. Once the disks have moved the snapshot is taken
         // and its files are in use, so a VM that won't resume is only a warning.
         let resumed = if was_running {
@@ -131,17 +132,36 @@ pub fn take_running(
         Ok(resumed
             .err()
             .map(|error| format!("The snapshot was taken, but the VM stayed paused: {error}")))
-        .map(|warning| (images, warning))
     })();
-    match result {
-        Ok((images, warning)) => Ok(Taken {
-            snapshot: plan.snapshot,
-            images,
-            warning,
-        }),
-        Err(error) => {
-            made.undo();
-            Err(error)
+    plan.finish(bundle, result)
+}
+
+/// What a repair did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repaired {
+    /// An interrupted operation was undone: the VM is as it was before it.
+    Undone,
+    /// An interrupted snapshot deletion was carried through.
+    Finished,
+}
+
+/// Recovers from an operation that stopped part-way, as its journal says. `None` when
+/// there was nothing to recover. The caller makes sure no process runs the VM.
+pub fn repair(
+    bundle: &mut Bundle,
+    qemu_img: Option<&Path>,
+) -> Result<Option<Repaired>, SnapshotError> {
+    let lock = bundle.lock()?;
+    match bundle.journal()? {
+        None => Ok(None),
+        Some(Journal::Undo { .. }) => {
+            bundle.undo(&lock)?;
+            Ok(Some(Repaired::Undone))
+        }
+        Some(Journal::Delete { snapshot }) => {
+            let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
+            crate::delete::finish(bundle, &lock, qemu_img, snapshot)?;
+            Ok(Some(Repaired::Finished))
         }
     }
 }
@@ -164,7 +184,6 @@ fn switch_paused(
     vm: &mut RunningVm,
     plan: &Plan,
     folder: &Path,
-    spec: VmSpec,
 ) -> Result<(), SnapshotError> {
     copy_state(bundle, folder, &plan.files)?;
     if plan.snapshot.memory {
@@ -177,7 +196,7 @@ fn switch_paused(
     let mut actions = Vec::new();
     let mut tops = Vec::new();
     let short = short_id(plan.snapshot.id);
-    for (index, disk) in spec.disks.iter().enumerate() {
+    for (index, disk) in plan.spec.disks.iter().enumerate() {
         let Some(top) = vm.top_node(&disk.id).map(str::to_owned) else {
             remove_nodes(vm, &added);
             return Err(SnapshotError::Internal("a disk has no QEMU node"));
@@ -206,21 +225,22 @@ fn switch_paused(
         tops.push((disk.id.clone(), node));
     }
 
-    let previous = bundle.spec().clone();
-    if let Err(error) = record(bundle, plan, spec) {
+    if let Err(error) = record(bundle, plan) {
         remove_nodes(vm, &added);
         return Err(error);
     }
     if let Err(error) = qmp(vm, "transaction", json!({"actions": actions})) {
-        // Nothing moved: the VM still writes to its old images, so the records go back.
-        let _ = bundle.save_spec(previous);
-        let _ = bundle.save_snapshots(&plan.before);
+        // Nothing moved: the VM still writes to its old images. The journal puts the
+        // records back.
         remove_nodes(vm, &added);
         return Err(error);
     }
+    // Committed: the VM writes to the overlays now, so the journal must never undo
+    // this. It goes at once.
     for (disk, node) in tops {
         vm.set_top_node(&disk, node);
     }
+    bundle.end_operation(&plan.lock)?;
     Ok(())
 }
 
@@ -248,18 +268,23 @@ fn utf8(path: &Path) -> Result<&str, SnapshotError> {
     })
 }
 
-/// A snapshot about to be taken: checked against the tree before anything is written.
+/// A snapshot about to be taken: checked against the tree, the bundle locked and the
+/// journal begun before anything is written.
 struct Plan {
     snapshot: Snapshot,
-    /// The tree as it is, and with the snapshot added.
-    before: SnapshotTree,
+    /// The tree with the snapshot added.
     after: SnapshotTree,
     /// Every file the VM uses, from `verify_files`.
     files: Vec<BundlePath>,
+    /// The overlays to make, and the spec that uses them.
+    overlays: Vec<Overlay>,
+    spec: VmSpec,
+    lock: BundleLock,
 }
 
 impl Plan {
     fn new(bundle: &Bundle, new: NewSnapshot, memory: bool) -> Result<Self, SnapshotError> {
+        let lock = bundle.lock()?;
         if bundle.suspended()?.is_some() {
             return Err(SnapshotError::Suspended);
         }
@@ -275,74 +300,55 @@ impl Plan {
                 .map_or(0, |d| d.as_secs()),
             memory,
         };
-        let mut after = before.clone();
+        let mut after = before;
         after.take(snapshot.clone())?;
+        let (spec, overlays) = overlays_on(bundle.spec(), snapshot.id)?;
+        let folder =
+            snapshot_folder(snapshot.id).ok_or(SnapshotError::Internal("snapshot folder"))?;
+        let mut created = vec![folder];
+        created.extend(overlays.iter().map(|o| o.image.clone()));
+        bundle.begin_undoable(&lock, created, false)?;
         Ok(Self {
             snapshot,
-            before,
             after,
             files,
+            overlays,
+            spec,
+            lock,
         })
     }
 
-    /// The snapshot taken, or the error after removing what was made.
+    /// The snapshot taken, or the error after the journal has undone what was done.
     fn finish(
         self,
-        result: Result<Vec<BundlePath>, SnapshotError>,
-        made: Made,
+        bundle: &mut Bundle,
+        result: Result<Option<String>, SnapshotError>,
     ) -> Result<Taken, SnapshotError> {
         match result {
-            Ok(images) => Ok(Taken {
+            Ok(warning) => Ok(Taken {
+                images: self.overlays.into_iter().map(|o| o.image).collect(),
                 snapshot: self.snapshot,
-                images,
-                warning: None,
+                warning,
             }),
             Err(error) => {
-                made.undo();
+                // If this fails too, the journal stays and the next check repairs it.
+                let _ = bundle.undo(&self.lock);
                 Err(error)
             }
         }
     }
 }
 
-/// Saves the tree with the snapshot, then the VM's spec on its overlays. If the spec
-/// can't be saved, the tree goes back.
-fn record(bundle: &mut Bundle, plan: &Plan, spec: VmSpec) -> Result<(), SnapshotError> {
+/// Saves the tree with the snapshot, then the VM's spec on its overlays.
+fn record(bundle: &mut Bundle, plan: &Plan) -> Result<(), SnapshotError> {
     bundle.save_snapshots(&plan.after)?;
-    if let Err(error) = bundle.save_spec(spec) {
-        // Best effort: the tree goes back to what it was.
-        let _ = bundle.save_snapshots(&plan.before);
-        return Err(error.into());
-    }
+    bundle.save_spec(plan.spec.clone())?;
     Ok(())
-}
-
-/// Files and folders made so far, removed again if the snapshot fails.
-#[derive(Default)]
-struct Made {
-    files: Vec<PathBuf>,
-    folder: Option<PathBuf>,
-}
-
-impl Made {
-    fn undo(self) {
-        // Best effort: each of these was created by this snapshot.
-        for file in self.files {
-            let _ = fs::remove_file(file);
-        }
-        if let Some(folder) = self.folder {
-            let _ = fs::remove_dir_all(folder);
-        }
-    }
 }
 
 /// Makes the snapshot's folder with the spec as it is now, whose disks name the images
 /// this snapshot freezes.
-fn make_folder(
-    bundle: &Bundle,
-    snapshot: &Snapshot,
-    made: &mut Made,
-) -> Result<PathBuf, SnapshotError> {
+fn make_folder(bundle: &Bundle, snapshot: &Snapshot) -> Result<PathBuf, SnapshotError> {
     let folder = bundle
         .snapshot_dir(snapshot.id)
         .ok_or(SnapshotError::Internal("no folder name for the snapshot"))?;
@@ -350,7 +356,6 @@ fn make_folder(
         fs::create_dir_all(parent).map_err(|e| io(parent, &e))?;
     }
     fs::create_dir(&folder).map_err(|e| io(&folder, &e))?;
-    made.folder = Some(folder.clone());
     let text = bundle.spec().to_json().map_err(BundleError::from)?;
     write_new(&folder.join(SPEC_FILE), text.as_bytes())?;
     Ok(folder)
@@ -374,38 +379,54 @@ fn copy_state(bundle: &Bundle, folder: &Path, files: &[BundlePath]) -> Result<()
     Ok(())
 }
 
-/// Puts an empty overlay on each disk's current image; returns the VM's spec switched
-/// to the overlays, and the overlays.
-fn make_overlays(
-    bundle: &Bundle,
-    qemu_img: &Path,
-    snapshot: &Snapshot,
-    made: &mut Made,
-) -> Result<(VmSpec, Vec<BundlePath>), SnapshotError> {
-    let mut spec = bundle.spec().clone();
-    let mut images = Vec::new();
+/// A new overlay: `image`, on `base`, in the same folder.
+#[derive(Debug, Clone)]
+pub(crate) struct Overlay {
+    pub image: BundlePath,
+    pub base: BundlePath,
+}
+
+/// The overlays that put each disk of `spec` on a new empty layer, named after `tag`,
+/// and `spec` with its disks moved onto them. Nothing is written.
+pub(crate) fn overlays_on(
+    spec: &VmSpec,
+    tag: Uuid,
+) -> Result<(VmSpec, Vec<Overlay>), SnapshotError> {
+    let mut spec = spec.clone();
+    let mut overlays = Vec::new();
     for disk in &mut spec.disks {
-        let frozen = disk.file.clone();
-        let (dir, backing) = match frozen.as_str().rsplit_once('/') {
-            Some((dir, name)) => (Some(dir), name),
-            None => (None, frozen.as_str()),
-        };
-        let name = overlay_name(&disk.id, snapshot.id);
-        let overlay = BundlePath::new(&match dir {
-            Some(dir) => format!("{dir}/{name}"),
+        let base = disk.file.clone();
+        let name = overlay_name(&disk.id, tag);
+        let image = BundlePath::new(&match base.as_str().rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/{name}"),
             None => name,
         })
         .map_err(|_| SnapshotError::Internal("overlay name"))?;
-        let size = read_header(&bundle.path_of(&frozen))
-            .map_err(|e| SnapshotError::Image(frozen.to_string(), e.to_string()))?
-            .size;
-        let on_disk = bundle.path_of(&overlay);
-        create_overlay(qemu_img, &on_disk, backing, size)?;
-        made.files.push(on_disk);
-        disk.file = overlay.clone();
-        images.push(overlay);
+        disk.file = image.clone();
+        overlays.push(Overlay { image, base });
     }
-    Ok((spec, images))
+    Ok((spec, overlays))
+}
+
+/// Makes the overlays with `qemu-img`, each based on its image by file name.
+pub(crate) fn create_overlays(
+    bundle: &Bundle,
+    qemu_img: &Path,
+    overlays: &[Overlay],
+) -> Result<(), SnapshotError> {
+    for overlay in overlays {
+        let backing = overlay
+            .base
+            .as_str()
+            .rsplit('/')
+            .next()
+            .ok_or(SnapshotError::Internal("overlay base"))?;
+        let size = read_header(&bundle.path_of(&overlay.base))
+            .map_err(|e| SnapshotError::Image(overlay.base.to_string(), e.to_string()))?
+            .size;
+        create_overlay(qemu_img, &bundle.path_of(&overlay.image), backing, size)?;
+    }
+    Ok(())
 }
 
 /// The first 8 hex digits of a snapshot id.
