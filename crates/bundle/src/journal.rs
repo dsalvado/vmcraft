@@ -277,21 +277,20 @@ impl Bundle {
 
     /// Puts the state copied by [`Self::copy_state_aside`] back in place of the VM's.
     fn restore_state_aside(&self) -> Result<(), BundleError> {
-        let journal_dir = fixed(JOURNAL_DIR)?;
+        self.replace_state_with(&fixed(JOURNAL_DIR)?)
+    }
+
+    /// Replaces the VM's UEFI variables and TPM state with the copies in `folder` (a
+    /// snapshot's folder, or the journal's). A copy that isn't there leaves none: the
+    /// VM's own goes either way, so nothing newer stays mixed in.
+    pub fn replace_state_with(&self, folder: &BundlePath) -> Result<(), BundleError> {
         // The copies, checked like any bundle file: no links, regular files only.
         let mut copies = Vec::new();
-        if let Ok(vars) = BundlePath::new(&format!("{JOURNAL_DIR}/{UEFI_VARS_FILE}"))
-            && self.optional_file(&vars)?
-        {
+        let vars = fixed(&format!("{folder}/{UEFI_VARS_FILE}"))?;
+        if self.optional_file(&vars)? {
             copies.push(vars);
         }
-        copies.extend(
-            self.tpm_files(
-                &BundlePath::new(&format!("{JOURNAL_DIR}/{TPM_DIR}"))
-                    .map_err(|_| BundleError::Missing(TPM_DIR.into()))?,
-            )?,
-        );
-        // The VM's current state goes first, so nothing newer is left mixed in.
+        copies.extend(self.tpm_files(&fixed(&format!("{folder}/{TPM_DIR}"))?)?);
         for file in self.state_files_now()? {
             let path = self.path_of(&file);
             fs::remove_file(&path).map_err(|e| io_error(&path, &e))?;
@@ -299,7 +298,7 @@ impl Bundle {
         for copy in copies {
             let inside = copy
                 .as_str()
-                .strip_prefix(&format!("{journal_dir}/"))
+                .strip_prefix(&format!("{folder}/"))
                 .ok_or_else(|| BundleError::Journal("odd state copy".into()))?;
             let target = self.path_of(&fixed(inside)?);
             copy_new(&self.path_of(&copy), &target)?;

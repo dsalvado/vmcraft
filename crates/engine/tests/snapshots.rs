@@ -464,3 +464,161 @@ fn a_bundle_being_changed_elsewhere_is_left_alone() {
     );
     drop(held);
 }
+
+fn snapshot_ids(registry: &Registry, engine: &mut Engine, root: &Path) -> (Value, Vec<String>) {
+    let listed = registry
+        .run(engine, "snapshot.list", &args(json!({"bundle": root})))
+        .unwrap();
+    let ids = listed["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect();
+    (listed["current"].clone(), ids)
+}
+
+#[test]
+#[ignore = "needs qemu-img; run with --ignored"]
+fn reverting_returns_disks_settings_and_firmware_state() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, Some(real_qemu_img()));
+    let root = vm(&registry, &mut engine, &dir);
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": root}));
+        a.extend(args(extra));
+        a
+    };
+
+    let first = registry
+        .run(&mut engine, "vm.snapshot", &on(json!({})))
+        .unwrap();
+    let first_id = first["snapshot"]["id"].as_str().unwrap().to_owned();
+    // Changes after the first snapshot: firmware state and a setting.
+    fs::write(root.join("nvram/uefi-vars.fd"), b"vars later").unwrap();
+    let mut bundle = Bundle::open(&root).unwrap();
+    let mut spec = bundle.spec().clone();
+    spec.memory_mib = 4096;
+    bundle.save_spec(spec).unwrap();
+    let second = registry
+        .run(&mut engine, "vm.snapshot", &on(json!({})))
+        .unwrap();
+    let left_behind = second["images"][0].as_str().unwrap().to_owned();
+
+    let reverted = registry
+        .run(
+            &mut engine,
+            "snapshot.revert",
+            &on(json!({"snapshot": first_id})),
+        )
+        .unwrap();
+    assert_eq!(reverted["running"], false);
+    let bundle = Bundle::open(&root).unwrap();
+    assert_eq!(
+        bundle.spec().memory_mib,
+        2048,
+        "the settings are the snapshot's"
+    );
+    assert_eq!(
+        fs::read(root.join("nvram/uefi-vars.fd")).unwrap(),
+        b"vars before"
+    );
+    let image = reverted["images"][0].as_str().unwrap();
+    assert_eq!(bundle.spec().disks[0].file.as_str(), image);
+    assert_eq!(
+        read_header(&root.join(image))
+            .unwrap()
+            .backing_file
+            .as_deref(),
+        Some("disk0.qcow2"),
+        "a new empty layer on the snapshot's image"
+    );
+    assert!(
+        !root.join(&left_behind).exists(),
+        "what the VM had since is gone"
+    );
+    let (current, ids) = snapshot_ids(&registry, &mut engine, &root);
+    assert_eq!(current, json!(first_id));
+    assert_eq!(ids.len(), 2, "every snapshot stays");
+    bundle.verify_files().unwrap();
+
+    // A snapshot now starts a branch beside the second.
+    let third = registry
+        .run(&mut engine, "vm.snapshot", &on(json!({})))
+        .unwrap();
+    assert_eq!(third["snapshot"]["parent"], json!(first_id));
+    // And the second can be returned to, across branches.
+    let second_id = second["snapshot"]["id"].as_str().unwrap();
+    registry
+        .run(
+            &mut engine,
+            "snapshot.revert",
+            &on(json!({"snapshot": second_id})),
+        )
+        .unwrap();
+    let bundle = Bundle::open(&root).unwrap();
+    assert_eq!(bundle.spec().memory_mib, 4096);
+    assert_eq!(bundle.disk_chains().unwrap()[0].len(), 3);
+    bundle.verify_files().unwrap();
+    assert!(!root.join("journal.json").exists());
+}
+
+#[test]
+#[ignore = "needs qemu-img; run with --ignored"]
+fn reverting_a_suspended_vm_drops_its_saved_state() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, Some(real_qemu_img()));
+    let root = vm(&registry, &mut engine, &dir);
+    let taken = registry
+        .run(&mut engine, "vm.snapshot", &args(json!({"bundle": root})))
+        .unwrap();
+    // Suspended as `vm.suspend` leaves it.
+    let bundle = Bundle::open(&root).unwrap();
+    let memory = bundle.prepare_suspend().unwrap();
+    fs::write(&memory, b"ram").unwrap();
+    bundle
+        .save_suspended(&bundle::SuspendInfo {
+            version: bundle::SuspendInfo::VERSION,
+            saved: 0,
+            qemu: (8, 2),
+        })
+        .unwrap();
+    registry
+        .run(
+            &mut engine,
+            "snapshot.revert",
+            &args(json!({"bundle": root, "snapshot": taken["snapshot"]["id"]})),
+        )
+        .unwrap();
+    assert_eq!(Bundle::open(&root).unwrap().suspended(), Ok(None));
+    assert!(!memory.exists());
+}
+
+#[test]
+fn reverting_needs_a_snapshot_the_vm_has() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, None);
+    let root = vm(&registry, &mut engine, &dir);
+    assert!(matches!(
+        registry.run(
+            &mut engine,
+            "snapshot.revert",
+            &args(json!({"bundle": root, "snapshot": "not-an-id"})),
+        ),
+        Err(CommandError::BadArguments(_))
+    ));
+    let unknown = uuid::Uuid::from_u128(7);
+    assert_eq!(
+        registry.run(
+            &mut engine,
+            "snapshot.revert",
+            &args(json!({"bundle": root, "snapshot": unknown.to_string()})),
+        ),
+        Err(CommandError::Failed(format!(
+            "The VM has no snapshot {unknown}."
+        )))
+    );
+}

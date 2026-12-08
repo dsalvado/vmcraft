@@ -165,3 +165,23 @@ fn suspend_says_why_it_cant() {
     assert_eq!(state(&registry, &mut engine, &on), "running");
     registry.run(&mut engine, "vm.power-off", &on).unwrap();
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn reverting_a_running_vm_to_a_memory_snapshot_keeps_it_running() {
+    let dir = TempDir::new().unwrap();
+    let (registry, mut engine, on) = running(&dir, None);
+    let taken = registry.run(&mut engine, "vm.snapshot", &on).unwrap();
+    assert_eq!(taken["snapshot"]["memory"], true);
+    let pid_before = engine.running_count();
+    let mut revert = on.clone();
+    revert.insert("snapshot".into(), taken["snapshot"]["id"].clone());
+    let reverted = registry
+        .run(&mut engine, "snapshot.revert", &revert)
+        .unwrap();
+    assert_eq!(reverted["running"], true, "{reverted}");
+    assert!(reverted.get("warning").is_none(), "{reverted}");
+    assert_eq!(engine.running_count(), pid_before);
+    assert_eq!(state(&registry, &mut engine, &on), "running");
+    registry.run(&mut engine, "vm.power-off", &on).unwrap();
+}

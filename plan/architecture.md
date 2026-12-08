@@ -148,6 +148,20 @@ switch is undone, records included. `RunningVm` tracks each disk's top node.
 whose drivers can't save state); `vm.snapshot` then skips memory and says so, or refuses
 when memory was asked for.
 
+### Reverting
+
+`snapshot.revert` (`engine::snapshot::revert`) powers a running VM off, drops a
+suspended state (it belongs to the disks being left), and under the journal: puts a new
+empty overlay on each of the snapshot's images, replaces the UEFI variables and TPM
+state with the snapshot's copies, makes the snapshot current, and switches the spec to
+the snapshot's settings on the new overlays. Then the overlays the VM used until now are
+removed (only operation-made overlays nothing names). Every snapshot stays, so the next
+snapshot starts a branch. When the snapshot saved memory, the VM is started from it
+(`launcher::start_from_state`) and runs again where it was; the memory file stays for
+later reverts, which is safe because each revert starts from an empty overlay on the
+same images. If loading fails, the revert stands and the VM is left shut down, with a
+warning.
+
 ### Interrupted operations
 
 Taking, reverting and deleting snapshots change several files. Each holds the bundle's

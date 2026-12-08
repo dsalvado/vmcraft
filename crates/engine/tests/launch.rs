@@ -408,3 +408,61 @@ fn a_resumed_vm_has_the_memory_it_was_suspended_with() {
     );
     vm.power_off().unwrap();
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn reverting_to_a_snapshot_with_memory_brings_the_memory_back() {
+    let dir = TempDir::new().unwrap();
+    let (mut bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+        }),
+    );
+    let dump = |vm: &mut launcher::RunningVm, name: &str| {
+        let file = dir.path().join(name);
+        vm.qmp()
+            .execute_raw(
+                "pmemsave",
+                json!({"val": 0, "size": 1 << 20, "filename": file.to_str().unwrap()}),
+            )
+            .unwrap();
+        std::fs::read(file).unwrap()
+    };
+    let qemu_img = host.qemu_img.as_deref();
+
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    vm.pause().unwrap();
+    let at_snapshot = dump(&mut vm, "snapshot.bin");
+    // Paused when taken, so it stays paused and the memory saved is the dump's.
+    let taken = engine::snapshot::take_running(
+        &mut bundle,
+        &mut vm,
+        qemu_img,
+        engine::snapshot::NewSnapshot::default(),
+        true,
+    )
+    .unwrap();
+    vm.cont().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    vm.power_off().unwrap();
+
+    let reverted = engine::snapshot::revert(&mut bundle, qemu_img, taken.snapshot.id).unwrap();
+    let memory = reverted.memory.expect("the snapshot saved memory");
+    let mut vm = launcher::start_from_state(&bundle, &host, &memory).unwrap();
+    assert!(dump(&mut vm, "reverted.bin") == at_snapshot);
+    vm.cont().unwrap();
+    assert!(vm.status().unwrap().running);
+    vm.power_off().unwrap();
+
+    // The snapshot's memory stays, for the next revert.
+    assert!(memory.exists());
+    let reverted = engine::snapshot::revert(&mut bundle, qemu_img, taken.snapshot.id).unwrap();
+    let mut vm = launcher::start_from_state(&bundle, &host, &reverted.memory.unwrap()).unwrap();
+    assert!(dump(&mut vm, "again.bin") == at_snapshot);
+    vm.power_off().unwrap();
+    bundle.verify_files().unwrap();
+}

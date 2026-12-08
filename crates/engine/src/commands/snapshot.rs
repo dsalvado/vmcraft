@@ -5,7 +5,10 @@ use serde_json::{Map, Value, json};
 use super::vm::{ELSEWHERE, open, open_repaired, vm_id};
 use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params};
 use crate::Engine;
-use crate::snapshot::{NewSnapshot, memory_blocker, take_offline, take_running};
+use uuid::Uuid;
+
+use crate::launcher;
+use crate::snapshot::{NewSnapshot, memory_blocker, revert, take_offline, take_running};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
@@ -28,8 +31,26 @@ const TAKE_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const SNAPSHOT_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "snapshot",
+        ParamKind::Text { max_len: 36 },
+        "The snapshot's id, as snapshot.list gives it.",
+    ),
+];
+
 pub fn commands() -> Vec<Command> {
     vec![
+        Command {
+            id: "snapshot.revert",
+            label: "Revert to Snapshot",
+            description: "Returns the VM to the snapshot: its disks, settings and firmware state as they were then, and its memory too if the snapshot saved it. What the VM had since is lost; a running VM is powered off first.",
+            shortcut: None,
+            params: SNAPSHOT_PARAMS,
+            enabled: here_or_stopped,
+            implementation: Implementation::Ready(revert_to),
+        },
         Command {
             id: "vm.snapshot",
             label: "Take Snapshot",
@@ -105,6 +126,67 @@ fn take(engine: &mut Engine, params: &Params) -> Output {
         }
         if let Some(warning) = taken.warning {
             object.insert("warning".into(), json!(warning));
+        }
+    }
+    Ok(result)
+}
+
+/// The snapshot id in `params`.
+fn snapshot_id(params: &Params) -> Result<Uuid, CommandError> {
+    params
+        .text("snapshot")
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| CommandError::BadArguments(vec!["snapshot must be a snapshot id".into()]))
+}
+
+fn revert_to(engine: &mut Engine, params: &Params) -> Output {
+    let target = snapshot_id(params)?;
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let id = bundle.spec().id;
+    if bundle
+        .snapshots()
+        .map_err(CommandError::failed)?
+        .get(target)
+        .is_none()
+    {
+        return Err(CommandError::Failed(format!(
+            "The VM has no snapshot {target}."
+        )));
+    }
+    // Its current state is being thrown away, so a running VM stops at once.
+    if let Some(vm) = engine.take_running(&id) {
+        vm.power_off().map_err(CommandError::failed)?;
+    }
+    let reverted = revert(&mut bundle, engine.host.qemu_img.as_deref(), target)
+        .map_err(CommandError::failed)?;
+    let mut result = json!({
+        "snapshot": describe(&reverted.snapshot),
+        "images": reverted.images.iter().map(|i| i.as_str()).collect::<Vec<_>>(),
+        "running": false,
+    });
+    if let Some(memory) = reverted.memory {
+        let started =
+            launcher::start_from_state(&bundle, &engine.host, &memory).and_then(|mut vm| {
+                vm.cont()?;
+                Ok(vm)
+            });
+        match started {
+            Ok(vm) => {
+                engine.insert_running(id, vm);
+                if let Some(object) = result.as_object_mut() {
+                    object.insert("running".into(), json!(true));
+                }
+            }
+            Err(error) => {
+                if let Some(object) = result.as_object_mut() {
+                    object.insert(
+                        "warning".into(),
+                        json!(format!(
+                            "Reverted, but the snapshot's memory could not be loaded, so the VM is shut down: {error}"
+                        )),
+                    );
+                }
+            }
         }
     }
     Ok(result)

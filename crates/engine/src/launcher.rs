@@ -112,8 +112,19 @@ pub fn resume(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
     let memory = bundle
         .suspend_memory_path()
         .ok_or(LaunchError::NotSuspended)?;
+    start_from_state(bundle, host, &memory)
+}
+
+/// Starts the VM in `bundle` from the saved state in `file` (a suspend's, or a
+/// snapshot's memory) and leaves it paused; [`RunningVm::cont`] lets it run. The disks
+/// must be as they were when the state was saved.
+pub fn start_from_state(
+    bundle: &Bundle,
+    host: &Host,
+    file: &Path,
+) -> Result<RunningVm, LaunchError> {
     let mut vm = launch(bundle, host, true)?;
-    vm.load_state(&memory, bundle.spec().memory_mib)?;
+    vm.load_state(file, bundle.spec().memory_mib)?;
     Ok(vm)
 }
 

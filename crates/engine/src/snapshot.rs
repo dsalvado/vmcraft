@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bundle::{
     Bundle, BundleError, BundleLock, Journal, MEMORY_FILE, SPEC_FILE, Snapshot, SnapshotTree,
-    TreeError, read_header, snapshot_folder,
+    TreeError, is_overlay_name, read_header, snapshot_folder,
 };
 use serde_json::{Value, json};
 use spec::{BundlePath, VmSpec};
@@ -44,6 +44,8 @@ pub enum SnapshotError {
     NoQemuImg,
     #[error("the VM is suspended: resume it, or discard its saved state, first")]
     Suspended,
+    #[error("the VM has no snapshot {0}")]
+    Unknown(Uuid),
     #[error("QEMU: {0}")]
     Qmp(String),
     #[error("the VM's memory could not be saved: {0}")]
@@ -162,6 +164,99 @@ pub fn repair(
             let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
             crate::delete::finish(bundle, &lock, qemu_img, snapshot)?;
             Ok(Some(Repaired::Finished))
+        }
+    }
+}
+
+/// A revert done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reverted {
+    pub snapshot: Snapshot,
+    /// The images the VM writes to now, in spec order.
+    pub images: Vec<BundlePath>,
+    /// The snapshot's saved memory, to start the VM from, when it has one.
+    pub memory: Option<PathBuf>,
+}
+
+/// Returns the shut-down VM in `bundle` to snapshot `target`: its disks get new empty
+/// overlays on the snapshot's images, its settings, UEFI variables and TPM state become
+/// the snapshot's, and the snapshot becomes the current one. What the VM had since is
+/// gone: its images are removed, and so is a suspended state. When the snapshot saved
+/// memory, [`Reverted::memory`] says where, for the caller to start the VM from. The
+/// caller makes sure the VM isn't running.
+pub fn revert(
+    bundle: &mut Bundle,
+    qemu_img: Option<&Path>,
+    target: Uuid,
+) -> Result<Reverted, SnapshotError> {
+    let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
+    let lock = bundle.lock()?;
+    let mut tree = bundle.snapshots()?;
+    let snapshot = tree
+        .get(target)
+        .cloned()
+        .ok_or(SnapshotError::Unknown(target))?;
+    // A suspended state belongs to the disks being left behind, so it goes first. If the
+    // revert is then undone, the VM is as after a power cut: safe.
+    bundle.discard_suspended()?;
+    bundle.verify_files()?;
+    let spec = bundle.snapshot_spec(target)?;
+    let folder = snapshot_folder(target).ok_or(SnapshotError::Internal("snapshot folder"))?;
+    let (spec, overlays) = overlays_on(&spec, Uuid::new_v4())?;
+    let left: Vec<BundlePath> = bundle.spec().disks.iter().map(|d| d.file.clone()).collect();
+    let created = overlays.iter().map(|o| o.image.clone()).collect();
+    bundle.begin_undoable(&lock, created, true)?;
+    let result = (|| {
+        create_overlays(bundle, qemu_img, &overlays)?;
+        bundle.replace_state_with(&folder)?;
+        tree.set_current(Some(target))?;
+        bundle.save_snapshots(&tree)?;
+        bundle.save_spec(spec)?;
+        bundle.end_operation(&lock)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        // If this fails too, the journal stays and the next check repairs it.
+        let _ = bundle.undo(&lock);
+        return Err(error);
+    }
+    remove_unused(bundle, &left);
+    let memory = snapshot
+        .memory
+        .then(|| bundle.snapshot_dir(target).map(|dir| dir.join(MEMORY_FILE)))
+        .flatten();
+    Ok(Reverted {
+        snapshot,
+        images: overlays.into_iter().map(|o| o.image).collect(),
+        memory,
+    })
+}
+
+/// Removes images the VM no longer uses: overlays an operation made that neither the
+/// spec nor any snapshot names. Best effort: a leftover file takes space, nothing more.
+pub(crate) fn remove_unused(bundle: &Bundle, images: &[BundlePath]) {
+    let Ok(tree) = bundle.snapshots() else {
+        return;
+    };
+    let mut used: Vec<String> = bundle
+        .spec()
+        .disks
+        .iter()
+        .map(|d| d.file.as_str().to_ascii_lowercase())
+        .collect();
+    for snapshot in tree.snapshots() {
+        let Ok(spec) = bundle.snapshot_spec(snapshot.id) else {
+            return;
+        };
+        used.extend(
+            spec.disks
+                .iter()
+                .map(|d| d.file.as_str().to_ascii_lowercase()),
+        );
+    }
+    for image in images {
+        if is_overlay_name(image) && !used.contains(&image.as_str().to_ascii_lowercase()) {
+            let _ = fs::remove_file(bundle.path_of(image));
         }
     }
 }
