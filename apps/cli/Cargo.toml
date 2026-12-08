@@ -1,0 +1,29 @@
+[package]
+name = "cli"
+description = "The command-line front end: every engine command as `<group> <action>`."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+layer = "app"
+
+# Published binaries carry the product name; the crate keeps a generic one.
+[[bin]]
+name = "vmcraft"
+path = "src/main.rs"
+
+[dependencies]
+engine.workspace = true
+vm-core.workspace = true
+serde_json.workspace = true
+ctrlc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

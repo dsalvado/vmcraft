@@ -1,13 +1,17 @@
 # Building vmcraft
 
-vmcraft is in early development: the workspace skeleton and the quality gate exist, the
-app itself doesn't yet. Parts of this file describe how builds will work once it does.
+vmcraft is in early development: the engine and the command-line tool exist, the
+desktop app doesn't yet. Parts of this file describe how builds will work once it does.
 
 ## Development build
 
 ```sh
-cargo run
+cargo run -p cli -- help        # the `vmcraft` command-line tool
 ```
+
+Running VMs needs QEMU, qemu-img, OVMF and swtpm (on Debian and Ubuntu:
+`qemu-system-x86 qemu-utils ovmf swtpm`). The tests that start real VMs are ignored by
+default; run them with `cargo test --workspace -- --ignored`, as the CI `qemu` job does.
 
 Before every commit, run the quality gate:
 

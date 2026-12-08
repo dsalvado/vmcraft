@@ -230,17 +230,22 @@ fn vm_id(arguments: &Map<String, Value>) -> Option<Uuid> {
     Bundle::open(Path::new(path)).ok().map(|b| b.spec().id)
 }
 
+const ELSEWHERE: &str = "The VM is running in another vmcraft process; control it from there.";
+
 fn when_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
     match vm_id(arguments) {
         Some(id) if engine.is_running(&id) => Err("The VM is already running.".into()),
+        Some(id) if engine.is_running_elsewhere(&id) => Err(ELSEWHERE.into()),
         _ => Ok(()),
     }
 }
 
 fn when_running(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
     match vm_id(arguments) {
-        Some(id) if !engine.is_running(&id) => Err("The VM is not running.".into()),
-        _ => Ok(()),
+        Some(id) if engine.is_running(&id) => Ok(()),
+        Some(id) if engine.is_running_elsewhere(&id) => Err(ELSEWHERE.into()),
+        Some(_) => Err("The VM is not running.".into()),
+        None => Ok(()),
     }
 }
 
@@ -373,7 +378,13 @@ fn import(_engine: &mut Engine, params: &Params) -> Output {
 fn info(engine: &mut Engine, params: &Params) -> Output {
     let bundle = open(params)?;
     let spec = serde_json::to_value(bundle.spec()).map_err(CommandError::failed)?;
-    Ok(json!({"spec": spec, "running": engine.is_running(&bundle.spec().id)}))
+    let id = bundle.spec().id;
+    let elsewhere = engine.is_running_elsewhere(&id);
+    Ok(json!({
+        "spec": spec,
+        "running": engine.is_running(&id) || elsewhere,
+        "elsewhere": elsewhere,
+    }))
 }
 
 fn verify(_engine: &mut Engine, params: &Params) -> Output {
@@ -415,6 +426,9 @@ fn power_off(engine: &mut Engine, params: &Params) -> Output {
 fn status(engine: &mut Engine, params: &Params) -> Output {
     let id = open(params)?.spec().id;
     engine.reap_exited();
+    if engine.is_running_elsewhere(&id) {
+        return Ok(json!({"state": "elsewhere", "running": true}));
+    }
     match engine.running_mut(&id) {
         None => Ok(json!({"state": "stopped", "running": false})),
         Some(vm) => {

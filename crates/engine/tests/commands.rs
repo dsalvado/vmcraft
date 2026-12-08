@@ -266,6 +266,20 @@ fn a_vm_runs_from_creation_to_power_off_through_commands() {
     );
     let status = registry.run(&mut engine, "vm.status", &arguments).unwrap();
     assert_eq!(status, json!({"state": "running", "running": true}));
+
+    // Another process (here, another engine) sees it running but can't control it.
+    let mut other = Engine::new(Host::empty(dir.path().join("run")));
+    assert_eq!(
+        registry.run(&mut other, "vm.status", &arguments).unwrap(),
+        json!({"state": "elsewhere", "running": true})
+    );
+    for id in ["vm.power-on", "vm.power-off"] {
+        assert!(matches!(
+            registry.availability(&other, id, &arguments),
+            Availability::Disabled(reason) if reason.contains("another vmcraft process")
+        ));
+    }
+
     registry
         .run(&mut engine, "vm.shut-down", &arguments)
         .unwrap();

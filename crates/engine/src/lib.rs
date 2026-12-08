@@ -54,6 +54,12 @@ mod engine_state {
             self.running.contains_key(id)
         }
 
+        /// Whether another process (another `vmcraft` command) runs this VM. This engine
+        /// can't control it: QMP serves one client, the process that started the VM.
+        pub fn is_running_elsewhere(&self, id: &Uuid) -> bool {
+            !self.is_running(id) && crate::launcher::is_owned_elsewhere(&self.host.runtime_root, id)
+        }
+
         /// How many VMs this engine is running.
         pub fn running_count(&self) -> usize {
             self.running.len()

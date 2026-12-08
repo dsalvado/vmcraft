@@ -7,9 +7,15 @@ planned as an app in the ArtCraft Craft suite, alongside
 [gridcraft](https://github.com/storytold/gridcraft), installed through
 [craft-launcher](https://github.com/storytold/craft-launcher).
 
-**Status: early development.** The workspace skeleton, the quality gate and release
-signing are in place; the VM manager itself is not written yet. See
-[ROADMAP.md](ROADMAP.md).
+**Status: early development.** There is no desktop app yet. A command-line tool,
+`vmcraft`, can create, check and run VMs headless (no screen yet) on Linux with QEMU, and
+check release downloads. See [ROADMAP.md](ROADMAP.md).
+
+```sh
+vmcraft vm create ~/VMs "Test" --memory-mib 4096 --iso ~/Downloads/debian.iso
+vmcraft vm power-on ~/VMs/Test.vmcraft    # runs until the guest shuts down or Ctrl+C
+vmcraft help                              # every command; `vmcraft help vm create` for one
+```
 
 ## What it will do
 

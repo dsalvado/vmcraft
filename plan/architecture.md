@@ -13,7 +13,7 @@ and that nothing below the UI layer uses egui.
 | low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), planned `agent` | low |
 | ui | planned `ui-egui`, `mcp` | engine, low, egui |
-| app | planned `apps/desktop`, `apps/cli`, `apps/web` | everything above |
+| app | `apps/cli` (binary `vmcraft`), planned `apps/desktop`, `apps/web` | everything above |
 | tool | `xtask` | anything; nothing depends on it |
 
 Crates marked `wasm = true` in `[package.metadata]` are built for
@@ -115,3 +115,23 @@ Ready in M0: `vm.create`, `vm.import`, `vm.info`, `vm.verify`, `vm.power-on`,
 `vm.suspend`, `vm.snapshot`, `vm.clone` (M1), `vm.connect` (M2), `vm.console` (M3),
 `vm.move` (M7). Until the host agent (M0.7) exists, running VMs live in the process that
 started them.
+
+The process that starts a VM holds an exclusive lock on `<runtime>/<id>/lock` for as long
+as it owns it; taking that lock is also what stops two starts racing. Other processes
+try the lock without waiting: if they can't get it, the VM is running elsewhere, and
+they report that instead of "stopped" and refuse to control it (QMP serves one client).
+They never probe the QMP socket: QEMU accepts nothing while its client is connected, so
+probes fill the listen queue and a later `connect` blocks.
+
+## Command line
+
+`apps/cli` (binary `vmcraft`) has no actions of its own. `<group> <action>` names a
+registry command, each parameter is an `--option` (required ones may also be given in
+order), relative paths are made absolute, and help text is written from the registry.
+Results print as indented `key: value` lines, or as JSON with `--json`. `verify <file>`
+is short for `release verify`, with `SHA256SUMS` and its signature found beside the
+file. Exit codes: 0 done, 1 failed, 2 wrong command line, 3 can't run now (disabled or
+not implemented). Until the host agent, `vm power-on` stays in the foreground: the
+first Ctrl+C (or SIGTERM or SIGHUP) asks the guest to shut down, and a second one, or
+two minutes without a shutdown, powers it off. QEMU and swtpm run in their own process
+group so a terminal's Ctrl+C reaches vmcraft rather than killing QEMU outright.

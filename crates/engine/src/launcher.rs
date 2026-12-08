@@ -1,8 +1,9 @@
 //! Starting and stopping a VM: swtpm, QEMU and the QMP connection.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -71,6 +72,9 @@ pub struct RunningVm {
     swtpm: Option<Child>,
     qmp: Client<UnixStream>,
     runtime_dir: PathBuf,
+    /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
+    /// `Drop` has removed the runtime folder.
+    _lock: File,
 }
 
 /// Starts the VM in `bundle`.
@@ -100,7 +104,7 @@ pub fn start(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
         create_vars_file(&firmware.vars_template, vars)?;
     }
 
-    let runtime_dir = prepare_runtime_dir(&host.runtime_root, spec)?;
+    let (runtime_dir, lock) = prepare_runtime_dir(&host.runtime_root, spec)?;
     let qmp_socket = runtime_dir.join("qmp.sock");
     let tpm_socket = runtime_dir.join("swtpm.sock");
 
@@ -139,6 +143,9 @@ pub fn start(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
     let log = File::create(&qemu_log).map_err(|e| io(&qemu_log, &e))?;
     let mut qemu = Command::new(qemu_program)
         .args(&args)
+        // Own process group: Ctrl+C in a terminal must reach vmcraft, which shuts the
+        // guest down, not kill QEMU outright. Dropping the RunningVm still kills it.
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log)
@@ -161,6 +168,7 @@ pub fn start(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
         swtpm: guard.0.take(),
         qmp,
         runtime_dir,
+        _lock: lock,
     })
 }
 
@@ -315,10 +323,23 @@ fn create_vars_file(template: &Path, vars: &Path) -> Result<(), LaunchError> {
     Ok(())
 }
 
-/// A private folder for this VM's sockets and logs. Stale sockets from a crash are
-/// removed, but not if a QEMU still answers on them.
-fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<PathBuf, LaunchError> {
-    use std::os::unix::fs::DirBuilderExt;
+/// Whether a process owns the VM `id` under `runtime_root`: it holds the VM's lock
+/// file. QMP serves one client at a time, so only that process can control the VM.
+///
+/// Probing the QMP socket instead would hang: QEMU accepts nothing while its client is
+/// connected, so probes fill the listen queue and the next `connect` blocks.
+pub fn is_owned_elsewhere(runtime_root: &Path, id: &uuid::Uuid) -> bool {
+    let path = runtime_root.join(id.to_string()).join(LOCK_FILE);
+    File::open(path).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
+const LOCK_FILE: &str = "lock";
+
+/// A private folder for this VM's sockets and logs, and its lock, taken here so two
+/// starts can't race. Stale sockets from a crash are removed, but not if a QEMU still
+/// answers on them (its vmcraft process died, so nothing holds the lock).
+fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<(PathBuf, File), LaunchError> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = root.join(spec.id.to_string());
     for folder in [root, dir.as_path()] {
         if let Some(text) = folder.to_str()
@@ -339,6 +360,19 @@ fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<PathBuf, LaunchErro
             return Err(LaunchError::BadPath(folder.to_path_buf(), "not a folder"));
         }
     }
+    let lock_path = dir.join(LOCK_FILE);
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock_path)
+        .map_err(|e| io(&lock_path, &e))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(LaunchError::AlreadyRunning),
+        Err(TryLockError::Error(e)) => return Err(io(&lock_path, &e)),
+    }
     let qmp_socket = dir.join("qmp.sock");
     if UnixStream::connect(&qmp_socket).is_ok() {
         return Err(LaunchError::AlreadyRunning);
@@ -351,7 +385,7 @@ fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<PathBuf, LaunchErro
             Err(e) => return Err(io(&path, &e)),
         }
     }
-    Ok(dir)
+    Ok((dir, lock))
 }
 
 fn start_swtpm(
@@ -384,6 +418,7 @@ fn start_swtpm(
         ])
         .arg("--ctrl")
         .arg(format!("type=unixio,path={socket_text},mode=0600"))
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log)

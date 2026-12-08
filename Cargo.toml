@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*", "apps/*", "xtask"]
 
 [workspace.package]
 # The one version number for every crate and platform. Keep it purely numeric.
@@ -20,6 +20,7 @@ qmp = { path = "crates/qmp" }
 engine = { path = "crates/engine" }
 
 qapi = { version = "0.15", default-features = false, features = ["qmp"] }
+ctrlc = { version = "3", features = ["termination"] }
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 sha2 = "0.11"

@@ -1,0 +1,222 @@
+//! The command-line front end. It has no actions of its own: it parses the command
+//! line, runs the engine command, and prints the result.
+//!
+//! Exit codes: 0 done, 1 the command failed, 2 the command line is wrong, 3 the command
+//! can't run now (disabled, or not implemented yet).
+
+#[cfg(unix)]
+mod args;
+#[cfg(unix)]
+mod help;
+#[cfg(unix)]
+mod render;
+
+use std::process::ExitCode;
+
+#[cfg(unix)]
+fn main() -> ExitCode {
+    app::main()
+}
+
+#[cfg(not(unix))]
+fn main() -> ExitCode {
+    eprintln!("This version runs on Linux only; Windows and macOS hosts come in v1.1 and v1.2.");
+    ExitCode::FAILURE
+}
+
+#[cfg(unix)]
+mod app {
+    use std::process::ExitCode;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use engine::Engine;
+    use engine::commands::{CommandError, Implementation, Registry};
+    use engine::host::Host;
+    use serde_json::{Map, Value};
+
+    use crate::args::{self, Invocation};
+    use crate::help::{self, PROGRAM};
+    use crate::render;
+
+    const FAILED: u8 = 1;
+    const USAGE: u8 = 2;
+    const UNAVAILABLE: u8 = 3;
+
+    /// How often a foreground VM is checked.
+    const POLL: Duration = Duration::from_millis(200);
+    /// How long a guest gets to shut down after Ctrl+C before it is powered off.
+    const SHUTDOWN_GRACE: Duration = Duration::from_secs(120);
+
+    pub fn main() -> ExitCode {
+        let mut words = Vec::new();
+        for arg in std::env::args_os().skip(1) {
+            match arg.into_string() {
+                Ok(word) => words.push(word),
+                Err(_) => return usage_error("arguments must be valid UTF-8"),
+            }
+        }
+        let cwd = match std::env::current_dir() {
+            Ok(cwd) => cwd,
+            Err(e) => return usage_error(&format!("can't read the current folder: {e}")),
+        };
+        let registry = Registry::default();
+        let line = match args::parse(&registry, &words, &cwd) {
+            Ok(line) => line,
+            Err(problem) => return usage_error(&problem),
+        };
+        match line.invocation {
+            Invocation::Help(None) => print!("{}", help::overview(&registry)),
+            Invocation::Help(Some(id)) => {
+                if let Some(command) = registry.get(id) {
+                    print!("{}", help::command(command));
+                }
+            }
+            Invocation::Version => println!("{PROGRAM} {}", env!("CARGO_PKG_VERSION")),
+            Invocation::Commands if line.json => print_json(&registry.describe()),
+            Invocation::Commands => list(&registry),
+            Invocation::Run { id, arguments } => return run(&registry, id, &arguments, line.json),
+        }
+        ExitCode::SUCCESS
+    }
+
+    fn usage_error(problem: &str) -> ExitCode {
+        eprintln!("{PROGRAM}: {problem}\nRun `{PROGRAM} help` for usage.");
+        ExitCode::from(USAGE)
+    }
+
+    fn print_json(value: &Value) {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+        );
+    }
+
+    fn print_result(value: &Value, json: bool) {
+        if json {
+            print_json(value);
+        } else {
+            print!("{}", render::human(value));
+        }
+    }
+
+    fn list(registry: &Registry) {
+        let width = registry
+            .commands()
+            .iter()
+            .map(|c| c.id.len())
+            .max()
+            .unwrap_or(0);
+        for command in registry.commands() {
+            let planned = match command.implementation {
+                Implementation::Planned(m) => format!(" (planned for {m})"),
+                Implementation::Ready(_) => String::new(),
+            };
+            println!("{:width$}  {}{planned}", command.id, command.label);
+        }
+    }
+
+    fn exit_code(error: &CommandError) -> ExitCode {
+        ExitCode::from(match error {
+            CommandError::Unknown(_) | CommandError::BadArguments(_) => USAGE,
+            CommandError::Disabled(_) | CommandError::NotImplemented { .. } => UNAVAILABLE,
+            CommandError::Failed(_) => FAILED,
+        })
+    }
+
+    fn run(registry: &Registry, id: &str, arguments: &Map<String, Value>, json: bool) -> ExitCode {
+        let mut engine = Engine::new(Host::detect());
+        // Until the background service (M0.7), a VM lives as long as this process, so
+        // `vm power-on` stays in the foreground. Signals are watched from before the
+        // start, so an early Ctrl+C is not lost.
+        let signals = (id == "vm.power-on").then(watch_signals);
+        match registry.run(&mut engine, id, arguments) {
+            Ok(value) => {
+                print_result(&value, json);
+                match signals {
+                    Some(signals) => foreground(registry, &mut engine, arguments, &signals),
+                    None => ExitCode::SUCCESS,
+                }
+            }
+            Err(error) => {
+                eprintln!("{PROGRAM}: {error}");
+                exit_code(&error)
+            }
+        }
+    }
+
+    /// Counts Ctrl+C, SIGTERM and SIGHUP.
+    fn watch_signals() -> Arc<AtomicUsize> {
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        if let Err(e) = ctrlc::set_handler(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }) {
+            eprintln!(
+                "{PROGRAM}: can't watch for Ctrl+C ({e}); the VM stops when the guest shuts down"
+            );
+        }
+        count
+    }
+
+    /// Waits for the guest to stop. The first signal asks it to shut down; a second
+    /// one, or the guest still running after [`SHUTDOWN_GRACE`], powers it off.
+    fn foreground(
+        registry: &Registry,
+        engine: &mut Engine,
+        arguments: &Map<String, Value>,
+        signals: &AtomicUsize,
+    ) -> ExitCode {
+        eprintln!(
+            "The VM is running. Press Ctrl+C to shut it down; press it again to power it off."
+        );
+        let mut handled = 0;
+        let mut shutdown_asked: Option<Instant> = None;
+        loop {
+            std::thread::sleep(POLL);
+            engine.reap_exited();
+            if engine.running_count() == 0 {
+                eprintln!("The VM has stopped.");
+                return ExitCode::SUCCESS;
+            }
+            let seen = signals.load(Ordering::SeqCst);
+            let overdue = shutdown_asked.is_some_and(|t| t.elapsed() >= SHUTDOWN_GRACE);
+            if seen == handled && !overdue {
+                continue;
+            }
+            handled = seen;
+            if shutdown_asked.is_none() {
+                match registry.run(engine, "vm.shut-down", arguments) {
+                    Ok(_) => {
+                        eprintln!(
+                            "Asked the guest to shut down. It is powered off if still running in {} s; press Ctrl+C again to power it off now.",
+                            SHUTDOWN_GRACE.as_secs()
+                        );
+                        shutdown_asked = Some(Instant::now());
+                        continue;
+                    }
+                    Err(e) => eprintln!("{PROGRAM}: couldn't ask the guest to shut down ({e})"),
+                }
+            }
+            return power_off(registry, engine, arguments);
+        }
+    }
+
+    fn power_off(
+        registry: &Registry,
+        engine: &mut Engine,
+        arguments: &Map<String, Value>,
+    ) -> ExitCode {
+        eprintln!("Powering the VM off.");
+        match registry.run(engine, "vm.power-off", arguments) {
+            Ok(_) => ExitCode::SUCCESS,
+            // It stopped by itself in the meantime.
+            Err(CommandError::Disabled(_)) if engine.running_count() == 0 => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{PROGRAM}: {error}");
+                exit_code(&error)
+            }
+        }
+    }
+}
