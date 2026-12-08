@@ -1,5 +1,5 @@
 //! The host agent: owns the user's running VMs and serves the JSON control channel on
-//! `$XDG_RUNTIME_DIR/vmcraft/agent.sock`. One runs per user; SIGTERM or Ctrl+C asks
+//! `$XDG_RUNTIME_DIR/vmcraft/agent.sock` and the REST API on `api.sock` beside it. One runs per user; SIGTERM or Ctrl+C asks
 //! every guest to shut down, then powers off any still running.
 
 use std::process::ExitCode;
@@ -53,9 +53,11 @@ mod app {
                 println!(
                     "{PROGRAM}: runs your virtual machines in the background.\n\n\
                      Usage: {PROGRAM}\n\n\
-                     Serves the control channel that `vmcraft` and the desktop app use, on\n\
-                     $XDG_RUNTIME_DIR/vmcraft/agent.sock. SIGTERM or Ctrl+C asks every guest\n\
-                     to shut down, and powers off any still running after {} s.",
+                     Serves the control channel that vmcraft-cli and the desktop app use, on\n\
+                     $XDG_RUNTIME_DIR/vmcraft/agent.sock, and a local REST API on api.sock\n\
+                     beside it (try: curl --unix-socket .../api.sock http://localhost/v1).\n\n\
+                     SIGTERM or Ctrl+C asks every guest to shut down, and powers off any\n\
+                     still running after {} s.",
                     SHUTDOWN_GRACE.as_secs()
                 );
                 return ExitCode::SUCCESS;
@@ -82,15 +84,9 @@ mod app {
         let _lock = take_lock(&root)?;
 
         let socket = agent::socket_path(&root);
-        match std::fs::remove_file(&socket) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", socket.display())),
-        }
-        let listener =
-            UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("{}: {e}", socket.display()))?;
+        let listener = bind(&socket)?;
+        let api_socket = agent::api_socket_path(&root);
+        let api_listener = bind(&api_socket)?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
@@ -101,8 +97,17 @@ mod app {
             eprintln!("{PROGRAM}: QEMU is not installed; VMs can't start until it is");
         }
         eprintln!("{PROGRAM}: listening on {}", socket.display());
+        eprintln!("{PROGRAM}: REST API on {}", api_socket.display());
         let server = Server::new(Engine::new(host));
+        let api = {
+            let (server, stop) = (Arc::clone(&server), Arc::clone(&stop));
+            std::thread::Builder::new()
+                .name("agent-api".into())
+                .spawn(move || server.serve_api(&api_listener, &stop))
+                .map_err(|e| format!("can't start the REST API: {e}"))?
+        };
         server.serve(&listener, &stop);
+        let _ = api.join();
 
         let running = server.engine().running_count();
         if running > 0 {
@@ -110,8 +115,23 @@ mod app {
         }
         server.engine().shut_down_all(SHUTDOWN_GRACE);
         let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_file(&api_socket);
         eprintln!("{PROGRAM}: stopped");
         Ok(())
+    }
+
+    /// Listens on `socket`, replacing a stale one, open to this user only.
+    fn bind(socket: &std::path::Path) -> Result<UnixListener, String> {
+        match std::fs::remove_file(socket) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", socket.display())),
+        }
+        let listener =
+            UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", socket.display()))?;
+        Ok(listener)
     }
 
     fn take_lock(root: &std::path::Path) -> Result<File, String> {

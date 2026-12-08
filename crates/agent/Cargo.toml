@@ -16,6 +16,7 @@ engine.workspace = true
 vm-core.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+httparse.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

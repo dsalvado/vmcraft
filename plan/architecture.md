@@ -179,6 +179,32 @@ line each way, methods `hello` (versions and protocol number), `describe`,
 - `vmcraft-cli` sends commands to the agent when one is running, and runs them itself
   otherwise (with `vm power-on` in the foreground).
 
+### REST API
+
+The agent also serves the commands as HTTP/1.1 on `api.sock` beside `agent.sock`
+(`agent::rest`), so scripts and tools can use `curl --unix-socket`:
+
+| Request | Answer |
+| --- | --- |
+| `GET /v1` | agent name, version, protocol number |
+| `GET /v1/commands` | every command, as `describe` gives them |
+| `GET /v1/commands/{id}` | one command |
+| `POST /v1/commands/{id}` | runs it; the body is a JSON object of arguments, or empty |
+| `POST /v1/commands/{id}/availability` | whether it can run with those arguments now |
+
+Errors are `{"error": {...}}` with the JSON channel's codes and a matching status:
+`unknown` 404, `not-implemented` 501, `disabled` 409, `bad-arguments` and `bad-request`
+400, `failed` 500; unknown paths 404 and wrong methods 405 with `Allow`.
+
+- **Local only.** It listens on the Unix socket (mode 0600, in the same private folder)
+  and nowhere else. A TCP listener for the web build and remote hosts comes later, with
+  TLS and API tokens kept in the OS keyring; until then nothing is reachable over the
+  network, and there is no unencrypted or unauthenticated fallback.
+- Requests are hostile: heads capped at 16 KiB and 32 headers, bodies at 1 MiB with a
+  required `Content-Length` (no chunked bodies) and `Content-Type: application/json`,
+  30 s to send a request, one request per connection. Parsing is `httparse`; the
+  connection limit is shared with the JSON channel.
+
 **polkit is not used yet.** polkit decides what a user may do through a privileged
 service; this agent runs as the user and does nothing the user couldn't do directly, so
 there is nothing to ask it. The first privileged work (bridges, taps, nftables NAT,

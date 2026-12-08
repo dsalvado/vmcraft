@@ -17,6 +17,7 @@ vmcraft-cli vm create ~/VMs "Test" --memory-mib 4096 --iso ~/Downloads/debian.is
 vmcraft-agent &                           # the host agent keeps VMs running in the background
 vmcraft-cli vm power-on ~/VMs/Test.vmcraft    # without the agent, runs in the foreground until Ctrl+C
 vmcraft-cli help                          # every command; `vmcraft-cli help vm create` for one
+curl --unix-socket $XDG_RUNTIME_DIR/vmcraft/api.sock http://localhost/v1/commands   # the agent's REST API
 ```
 
 ## What it will do

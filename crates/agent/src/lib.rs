@@ -10,6 +10,9 @@
 //! (one command). Replies carry the request's `id` and either `result` or `error`
 //! (`{"code": "disabled", "message": "..."}`); see [`protocol`].
 //!
+//! The same commands are also served as a local REST API on `api.sock` beside it; see
+//! [`rest`].
+//!
 //! Only this user can reach the socket: its folder is checked to be theirs and closed
 //! to others ([`engine::host::ensure_private_dir`]). Requests are still treated as
 //! hostile: size-capped, checked, and answered with an error rather than a crash.
@@ -18,11 +21,13 @@
 
 pub mod client;
 pub mod protocol;
+pub mod rest;
 pub mod server;
 
 use std::path::{Path, PathBuf};
 
 pub use client::{Client, ClientError};
+pub use rest::api_socket_path;
 pub use server::Server;
 
 /// The agent's socket in a runtime folder such as `$XDG_RUNTIME_DIR/vmcraft`.

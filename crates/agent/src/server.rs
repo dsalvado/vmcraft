@@ -7,18 +7,29 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use engine::Engine;
-use engine::commands::Registry;
+use engine::commands::{Availability, CommandError, Registry};
 use serde_json::{Map, Value, json};
 
 use crate::protocol::{
     MAX_REQUEST, PROTOCOL, availability_to_json, code, error_to_json, read_line,
 };
+use crate::rest;
+
+/// Which protocol a socket speaks.
+#[derive(Debug, Clone, Copy)]
+enum Channel {
+    Json,
+    Rest,
+}
 
 /// Connections served at once; more are told to try later and closed.
 pub const MAX_CONNECTIONS: usize = 64;
 
 /// A connection idle this long is closed.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// How long a REST client may take to send its request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a reply may take to write before the client is given up on.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,20 +64,52 @@ impl Server {
         self.engine.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Accepts connections until `stop` is set.
+    /// Every command, as the registry describes them.
+    pub fn describe(&self) -> Value {
+        self.registry.describe()
+    }
+
+    /// Runs command `id` in the shared engine.
+    pub fn run(&self, id: &str, arguments: &Map<String, Value>) -> Result<Value, CommandError> {
+        let mut engine = self.engine();
+        self.registry.run(&mut engine, id, arguments)
+    }
+
+    /// Whether command `id` can run with `arguments` now.
+    pub fn availability(&self, id: &str, arguments: &Map<String, Value>) -> Availability {
+        let engine = self.engine();
+        self.registry.availability(&engine, id, arguments)
+    }
+
+    /// Accepts JSON-channel connections until `stop` is set, and reaps exited VMs.
     pub fn serve(self: &Arc<Self>, listener: &UnixListener, stop: &AtomicBool) {
+        self.accept_loop(listener, stop, Channel::Json, true);
+    }
+
+    /// Accepts REST connections ([`crate::rest`]) until `stop` is set.
+    pub fn serve_api(self: &Arc<Self>, listener: &UnixListener, stop: &AtomicBool) {
+        self.accept_loop(listener, stop, Channel::Rest, false);
+    }
+
+    fn accept_loop(
+        self: &Arc<Self>,
+        listener: &UnixListener,
+        stop: &AtomicBool,
+        channel: Channel,
+        reap: bool,
+    ) {
         if let Err(e) = listener.set_nonblocking(true) {
             eprintln!("host agent: can't poll the socket ({e}); stopping needs a connection");
         }
         let mut last_reap = Instant::now();
         while !stop.load(Ordering::SeqCst) {
             match listener.accept() {
-                Ok((stream, _)) => self.accept(stream),
+                Ok((stream, _)) => self.accept(stream, channel),
                 // WouldBlock: nothing waiting. Anything else (out of file handles, a
                 // client gone before accept) is passing; keep serving.
                 Err(_) => std::thread::sleep(TICK),
             }
-            if last_reap.elapsed() >= REAP_EVERY {
+            if reap && last_reap.elapsed() >= REAP_EVERY {
                 last_reap = Instant::now();
                 // Never wait for a busy engine here: that would stall accepting.
                 if let Ok(mut engine) = self.engine.try_lock() {
@@ -76,21 +119,28 @@ impl Server {
         }
     }
 
-    fn accept(self: &Arc<Self>, mut stream: UnixStream) {
+    fn accept(self: &Arc<Self>, mut stream: UnixStream, channel: Channel) {
         if self.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             self.connections.fetch_sub(1, Ordering::SeqCst);
+            let _ = stream.set_nonblocking(false);
             let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-            let _ = send(
-                &mut stream,
-                &bad_request(Value::Null, "too many connections; try again later"),
-            );
+            let _ = match channel {
+                Channel::Json => send(
+                    &mut stream,
+                    &bad_request(Value::Null, "too many connections; try again later"),
+                ),
+                Channel::Rest => rest::write_response(&mut stream, &rest::busy()),
+            };
             return;
         }
         let server = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("agent-connection".into())
             .spawn(move || {
-                server.connection(stream);
+                match channel {
+                    Channel::Json => server.connection(stream),
+                    Channel::Rest => server.rest_connection(stream),
+                }
                 server.connections.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
@@ -131,6 +181,22 @@ impl Server {
         }
     }
 
+    /// Serves one REST request, then closes.
+    fn rest_connection(&self, mut stream: UnixStream) {
+        if stream.set_nonblocking(false).is_err()
+            || stream.set_read_timeout(Some(REQUEST_TIMEOUT)).is_err()
+            || stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err()
+        {
+            return;
+        }
+        let response = match rest::read_request(&mut stream) {
+            Ok(request) => self.answer(&request),
+            Err(rest::ReadError::Refuse(response)) => response,
+            Err(rest::ReadError::Gone) => return,
+        };
+        let _ = rest::write_response(&mut stream, &response);
+    }
+
     /// Answers one request line.
     pub fn handle(&self, line: &[u8]) -> Value {
         let Ok(request) = serde_json::from_slice::<Value>(line) else {
@@ -168,15 +234,13 @@ impl Server {
                     "protocol": PROTOCOL,
                 })),
             ),
-            (Some("describe"), _) => reply(id, Ok(self.registry.describe())),
+            (Some("describe"), _) => reply(id, Ok(self.describe())),
             (Some("availability"), Some(command)) => {
-                let engine = self.engine();
-                let availability = self.registry.availability(&engine, command, arguments);
+                let availability = self.availability(command, arguments);
                 reply(id, Ok(availability_to_json(&availability)))
             }
             (Some("run"), Some(command)) => {
-                let mut engine = self.engine();
-                let result = self.registry.run(&mut engine, command, arguments);
+                let result = self.run(command, arguments);
                 reply(id, result.map_err(|e| error_to_json(&e)))
             }
             (Some("availability" | "run"), None) => bad_request(id, "command is required"),
