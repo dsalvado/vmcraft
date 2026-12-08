@@ -63,8 +63,11 @@ fn main() -> ExitCode {
         Defaults::new(WINDOW, WINDOW_MIN),
     );
     let preview = preview();
-    match run(spec, move |_| {
-        Desktop(Vmcraft::new(backend::connect(), BUILD, preview))
+    match run(spec, move |ctx| {
+        Desktop(
+            Vmcraft::new(backend::connect(), BUILD, preview)
+                .with_picker(Box::new(backend::NativePicker::new(ctx))),
+        )
     }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

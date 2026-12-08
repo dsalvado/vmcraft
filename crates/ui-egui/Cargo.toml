@@ -21,6 +21,7 @@ serde_json.workspace = true
 [dev-dependencies]
 # The binding test checks every control against the engine's registry.
 engine.workspace = true
+tempfile.workspace = true
 craft = { workspace = true, features = ["ui", "menu", "keymap", "ui-testing"] }
 
 [lints]

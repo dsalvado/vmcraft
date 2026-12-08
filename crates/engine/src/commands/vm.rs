@@ -10,6 +10,7 @@ use spec::{
 };
 use uuid::Uuid;
 
+use super::library;
 use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params, always};
 use crate::Engine;
 use crate::disk::create_disk;
@@ -169,14 +170,13 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(status),
         },
         Command {
-            params: &[],
+            id: "vm.open",
+            label: "Open VM Bundle",
+            description: "Adds a VM bundle on this host to the library, where it stays.",
             shortcut: Some("Ctrl+O"),
-            ..planned(
-                "vm.open",
-                "Open VM Bundle",
-                "Adds a VM bundle on this host to the library, where it stays.",
-                "M0",
-            )
+            params: &[BUNDLE],
+            enabled: always,
+            implementation: Implementation::Ready(open_bundle),
         },
         Command {
             params: &[],
@@ -396,7 +396,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             return Err(e);
         }
     }
-    Ok(json!({"bundle": root, "id": id}))
+    Ok(library::add_made(engine, &bundle, made(&root, id)))
 }
 
 /// A locally administered MAC in QEMU's 52:54:00 range, from the VM's random id.
@@ -405,7 +405,7 @@ fn new_mac(id: &Uuid) -> Result<MacAddress, CommandError> {
     MacAddress::new([0x52, 0x54, 0x00, a, b, c]).map_err(CommandError::failed)
 }
 
-fn import(_engine: &mut Engine, params: &Params) -> Output {
+fn import(engine: &mut Engine, params: &Params) -> Output {
     let source = params
         .path("source")
         .ok_or_else(|| CommandError::Failed("source is missing".into()))?;
@@ -421,7 +421,27 @@ fn import(_engine: &mut Engine, params: &Params) -> Output {
     };
     let bundle =
         bundle::import(&source, &destination, &folder_name).map_err(CommandError::failed)?;
-    Ok(json!({"bundle": bundle.root(), "id": bundle.spec().id}))
+    let result = made(bundle.root(), bundle.spec().id);
+    Ok(library::add_made(engine, &bundle, result))
+}
+
+/// The result of a command that made a VM.
+fn made(bundle: &Path, id: Uuid) -> Map<String, Value> {
+    let mut result = Map::new();
+    result.insert("bundle".into(), json!(bundle));
+    result.insert("id".into(), json!(id));
+    result
+}
+
+fn open_bundle(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let added = library::add(engine, &bundle)?;
+    Ok(json!({
+        "bundle": library::canonical(bundle.root()),
+        "id": bundle.spec().id,
+        "name": bundle.spec().name,
+        "added": added,
+    }))
 }
 
 fn info(engine: &mut Engine, params: &Params) -> Output {

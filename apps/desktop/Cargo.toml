@@ -19,8 +19,10 @@ path = "src/main.rs"
 [dependencies]
 ui-egui.workspace = true
 vm-core.workspace = true
-craft = { workspace = true, features = ["ui-app", "menu", "keymap"] }
+craft = { workspace = true, features = ["ui-app", "menu", "keymap", "dialogs"] }
 egui.workspace = true
+# Only for the type of "no parent window" in the folder dialog.
+eframe = { version = "0.37", default-features = false }
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]

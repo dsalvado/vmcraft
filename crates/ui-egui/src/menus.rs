@@ -69,6 +69,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.guest-tools",
             SEPARATOR,
             "vm.settings",
+            SEPARATOR,
+            "library.remove",
         ],
     ),
     ("Help", &["help.contents", "help.about"]),

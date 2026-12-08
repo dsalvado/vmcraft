@@ -25,14 +25,14 @@ use egui::Ui;
 use serde_json::{Map, Value};
 
 use crate::about::{About, BuildInfo};
-use crate::backend::Backend;
+use crate::backend::{Backend, FolderPicker};
 use crate::commands::{CommandInfo, Commands, Context};
 use crate::menus;
 
 /// The library's least width, in points.
 const LIBRARY_WIDTH: f32 = 220.0;
 
-/// One VM tab.
+/// One VM, in the library or in a tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmTab {
     /// The VM's bundle folder.
@@ -41,8 +41,42 @@ pub struct VmTab {
     pub name: String,
     /// Running, when known.
     pub running: Option<bool>,
+    /// The bundle was there when the library was last read.
+    pub present: bool,
     /// The preview's sample, not a real VM.
     pub sample: bool,
+}
+
+impl VmTab {
+    fn sample() -> Self {
+        Self {
+            bundle: "Sample.vmcraft".into(),
+            name: "Sample VM".into(),
+            running: Some(false),
+            present: true,
+            sample: true,
+        }
+    }
+
+    /// One entry of `library.list`, if it can be read.
+    fn from_list(entry: &Value) -> Option<Self> {
+        let text = |name: &str| {
+            entry
+                .get(name)
+                .and_then(Value::as_str)
+                .map(|t| t.chars().take(4096).collect::<String>())
+        };
+        Some(Self {
+            bundle: text("bundle")?,
+            name: text("name")?,
+            running: entry.get("running").and_then(Value::as_bool),
+            present: entry
+                .get("present")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            sample: false,
+        })
+    }
 }
 
 /// The main window's state.
@@ -59,6 +93,11 @@ pub struct Vmcraft {
     /// The context the states were built for.
     states_for: Option<Context>,
     library_shown: bool,
+    /// The VMs in the library, as the backend last listed them.
+    library: Vec<VmTab>,
+    /// Why the library couldn't be listed, if it couldn't.
+    library_error: Option<String>,
+    picker: Option<Box<dyn FolderPicker>>,
     /// The open VM tabs; the Home tab is always first and is not in the list.
     tabs: Vec<VmTab>,
     /// 0 for Home, else the VM tab at `selected - 1`.
@@ -81,17 +120,7 @@ impl Vmcraft {
         };
         let commands = Commands::new(described);
         let menu = Tracked::new(menus::menu_bar(&commands, preview));
-        let tabs = if preview {
-            vec![VmTab {
-                bundle: "Sample.vmcraft".into(),
-                name: "Sample VM".into(),
-                running: Some(false),
-                sample: true,
-            }]
-        } else {
-            Vec::new()
-        };
-        Self {
+        let mut app = Self {
             backend,
             commands,
             preview,
@@ -101,13 +130,51 @@ impl Vmcraft {
             states: Tracked::default(),
             states_for: None,
             library_shown: true,
-            tabs,
+            library: Vec::new(),
+            library_error: None,
+            picker: None,
+            tabs: Vec::new(),
             selected: 0,
             notes: Vec::new(),
             backend_error,
             about: About::new(build),
             about_open: false,
+        };
+        app.refresh_library();
+        app
+    }
+
+    /// Lets Open VM Bundle ask for a folder through `picker`.
+    pub fn with_picker(mut self, picker: Box<dyn FolderPicker>) -> Self {
+        self.picker = Some(picker);
+        self.states_for = None;
+        self
+    }
+
+    /// Reads the library from the backend again; the preview adds its sample.
+    fn refresh_library(&mut self) {
+        let mut library = Vec::new();
+        self.library_error = None;
+        if self.commands.get("library.list").is_some() {
+            match self.backend.run("library.list", &Map::new()) {
+                Ok(listed) => {
+                    let vms = listed.get("vms").and_then(Value::as_array);
+                    library.extend(vms.into_iter().flatten().filter_map(VmTab::from_list));
+                }
+                Err(error) => self.library_error = Some(error),
+            }
         }
+        if self.preview {
+            library.push(VmTab::sample());
+        }
+        // Open tabs follow their VM's newer name and state.
+        for tab in &mut self.tabs {
+            if let Some(listed) = library.iter().find(|vm| vm.bundle == tab.bundle) {
+                *tab = listed.clone();
+            }
+        }
+        self.library = library;
+        self.states_for = None;
     }
 
     pub fn commands(&self) -> &Commands {
@@ -128,6 +195,7 @@ impl Vmcraft {
             running: current.and_then(|tab| tab.running),
             sample: current.is_some_and(|tab| tab.sample),
             library_shown: self.library_shown,
+            can_pick: self.picker.is_some(),
         }
     }
 
@@ -170,6 +238,11 @@ impl Vmcraft {
             "view.home" => self.selected = 0,
             "file.close-tab" => self.close_tab(self.selected),
             "help.about" => self.about_open = true,
+            "vm.open" => {
+                if let Some(picker) = &mut self.picker {
+                    picker.ask("Open VM Bundle");
+                }
+            }
             _ if self.commands.get(id).is_some_and(|info| !info.local) => {
                 self.run_backend(id, &context)
             }
@@ -187,9 +260,53 @@ impl Vmcraft {
             Ok(_) => {
                 let label = self.commands.get(id).map_or(id, |info| info.label.as_str());
                 self.notes.push(format!("{label}: done."));
+                if id == "library.remove" {
+                    self.close_tab(self.selected);
+                }
+                self.refresh_library();
                 self.refresh_status();
             }
             Err(error) => self.notes.push(error),
+        }
+    }
+
+    /// Adds the bundle at `folder` to the library and shows its tab.
+    fn open_bundle(&mut self, folder: &str) {
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(folder.to_owned()));
+        match self.backend.run("vm.open", &arguments) {
+            Ok(opened) => {
+                self.refresh_library();
+                let bundle = opened
+                    .get("bundle")
+                    .and_then(Value::as_str)
+                    .unwrap_or(folder);
+                match self.library.iter().position(|vm| vm.bundle == bundle) {
+                    Some(at) => self.show_vm(at),
+                    None => self
+                        .notes
+                        .push("The VM was opened, but the library doesn't list it.".into()),
+                }
+            }
+            Err(error) => self.notes.push(error),
+        }
+    }
+
+    /// Takes the folder dialog's answers.
+    fn poll_picker(&mut self) {
+        let answers = self
+            .picker
+            .as_mut()
+            .map(|picker| picker.poll())
+            .unwrap_or_default();
+        for answer in answers {
+            match answer {
+                Ok(Some(folder)) => self.open_bundle(&folder),
+                Ok(None) => {}
+                Err(why) => self
+                    .notes
+                    .push(format!("The folder dialog couldn't be shown: {why}")),
+            }
         }
     }
 
@@ -228,14 +345,31 @@ impl Vmcraft {
         }
     }
 
-    /// Opens a tab for the VM at `index` in the library, or shows its tab.
+    /// Shows the tab of the VM at `index` in the library, opening one if needed.
     fn show_vm(&mut self, index: usize) {
-        self.selected = (index + 1).min(self.tabs.len());
+        let Some(vm) = self.library.get(index).cloned() else {
+            return;
+        };
+        if !vm.present {
+            self.notes.push(format!(
+                "{} is no longer at {}. Remove it from the library, or move it back.",
+                vm.name, vm.bundle
+            ));
+        }
+        let at = match self.tabs.iter().position(|tab| tab.bundle == vm.bundle) {
+            Some(at) => at,
+            None => {
+                self.tabs.push(vm);
+                self.tabs.len() - 1
+            }
+        };
+        self.selected = at + 1;
         self.refresh_status();
     }
 
     /// Shows the window.
     pub fn ui(&mut self, ui: &mut Ui) {
+        self.poll_picker();
         for note in std::mem::take(&mut self.notes) {
             toast::post(ui.ctx(), &WindowKey::main(), Toast::new(note));
         }
@@ -298,11 +432,18 @@ impl Vmcraft {
         ui.set_min_width(LIBRARY_WIDTH);
         Stack::new().pad(Pad::Regular).show(ui, |ui, _| {
             Text::new("Library").role(TypeRole::Title).show(ui);
-            if self.tabs.is_empty() {
+            if let Some(error) = &self.library_error {
+                Text::new(error.clone()).shade(Shade::Muted).show(ui);
+            } else if self.library.is_empty() {
                 Text::new("No VMs yet").shade(Shade::Muted).show(ui);
             }
-            for (at, tab) in self.tabs.iter().enumerate() {
-                if Button::new(tab.name.clone()).show(ui).clicked() {
+            for (at, vm) in self.library.iter().enumerate() {
+                let label = match (vm.present, vm.running) {
+                    (false, _) => format!("{} (missing)", vm.name),
+                    (true, Some(true)) => format!("{} (running)", vm.name),
+                    _ => vm.name.clone(),
+                };
+                if Button::new(label).show(ui).clicked() {
                     opened = Some(at);
                 }
             }

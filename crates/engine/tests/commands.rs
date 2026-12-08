@@ -247,6 +247,7 @@ fn a_vm_runs_from_creation_to_power_off_through_commands() {
     let registry = Registry::default();
     let mut host = Host::detect();
     host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
     let mut engine = Engine::new(host);
     let bundle = create(
         &registry,
@@ -290,5 +291,120 @@ fn a_vm_runs_from_creation_to_power_off_through_commands() {
     assert_eq!(
         registry.run(&mut engine, "vm.status", &arguments).unwrap()["state"],
         "stopped"
+    );
+}
+
+#[test]
+fn the_library_keeps_the_vms_made_and_opened() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let list = |engine: &mut Engine| {
+        registry.run(engine, "library.list", &Map::new()).unwrap()["vms"].clone()
+    };
+    assert_eq!(list(&mut engine), json!([]));
+
+    // Made VMs join the library.
+    let a = create(&registry, &mut engine, &dir, json!({"name": "A"}));
+    let vms = list(&mut engine);
+    assert_eq!(vms.as_array().unwrap().len(), 1);
+    assert_eq!(vms[0]["name"], "A");
+    assert_eq!(
+        (vms[0]["present"].as_bool(), vms[0]["running"].as_bool()),
+        (Some(true), Some(false))
+    );
+
+    // Opening it again, by another spelling of its path, adds nothing.
+    let other_spelling = dir.path().join(".").join("A.vmcraft");
+    let opened = registry
+        .run(
+            &mut engine,
+            "vm.open",
+            &args(json!({"bundle": other_spelling})),
+        )
+        .unwrap();
+    assert_eq!(opened["added"], false);
+    assert_eq!(opened["name"], "A");
+    assert_eq!(list(&mut engine).as_array().unwrap().len(), 1);
+
+    // Removed, it can be opened back; the files never move.
+    registry
+        .run(&mut engine, "library.remove", &args(json!({"bundle": a})))
+        .unwrap();
+    assert_eq!(list(&mut engine), json!([]));
+    assert!(a.is_dir(), "the bundle is still there");
+    assert_eq!(
+        registry.run(&mut engine, "library.remove", &args(json!({"bundle": a}))),
+        Err(CommandError::Disabled(
+            "That VM is not in the library.".into()
+        ))
+    );
+    let opened = registry
+        .run(&mut engine, "vm.open", &args(json!({"bundle": a})))
+        .unwrap();
+    assert_eq!(opened["added"], true);
+
+    // A bundle that went away stays listed, marked missing.
+    std::fs::remove_dir_all(&a).unwrap();
+    let vms = list(&mut engine);
+    assert_eq!(vms[0]["present"], false);
+    assert_eq!(vms[0]["name"], "A", "the name kept in the library");
+}
+
+#[test]
+fn only_real_bundles_can_be_opened() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let empty = dir.path().join("Empty.vmcraft");
+    std::fs::create_dir(&empty).unwrap();
+    for bundle in [empty, dir.path().join("Missing.vmcraft")] {
+        let result = registry.run(&mut engine, "vm.open", &args(json!({"bundle": bundle})));
+        assert!(matches!(result, Err(CommandError::Failed(_))), "{result:?}");
+    }
+    let relative = registry.run(
+        &mut engine,
+        "vm.open",
+        &args(json!({"bundle": "A.vmcraft"})),
+    );
+    assert!(matches!(relative, Err(CommandError::BadArguments(_))));
+    assert_eq!(
+        registry
+            .run(&mut engine, "library.list", &Map::new())
+            .unwrap()["vms"],
+        json!([])
+    );
+}
+
+#[test]
+fn an_unreadable_library_fails_open_but_not_create() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    std::fs::create_dir_all(dir.path().join("run")).unwrap();
+    std::fs::write(&engine.host.library, "not json").unwrap();
+    let created = registry
+        .run(
+            &mut engine,
+            "vm.create",
+            &args(json!({"folder": dir.path(), "name": "A", "disk-gib": 0})),
+        )
+        .unwrap();
+    assert_eq!(created["in_library"], false, "the VM is made anyway");
+    assert!(
+        created["library_error"]
+            .as_str()
+            .unwrap()
+            .contains("left as it is")
+    );
+    let opened = registry.run(
+        &mut engine,
+        "vm.open",
+        &args(json!({"bundle": created["bundle"]})),
+    );
+    assert!(matches!(opened, Err(CommandError::Failed(_))));
+    assert_eq!(
+        std::fs::read_to_string(&engine.host.library).unwrap(),
+        "not json"
     );
 }

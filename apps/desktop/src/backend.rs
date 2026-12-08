@@ -91,3 +91,52 @@ mod unix {
         }
     }
 }
+
+/// The native folder dialog (the XDG portal on Linux), through craft's non-blocking queue.
+pub struct NativePicker {
+    dialogs: craft::dialogs::Dialogs<()>,
+}
+
+impl NativePicker {
+    /// A picker that wakes `ctx` when an answer comes in.
+    pub fn new(ctx: &egui::Context) -> Self {
+        let ctx = ctx.clone();
+        let wake = craft::dialogs::Wake::new(move || ctx.request_repaint());
+        Self {
+            dialogs: craft::dialogs::Dialogs::new(wake),
+        }
+    }
+}
+
+impl ui_egui::backend::FolderPicker for NativePicker {
+    fn ask(&mut self, title: &str) {
+        self.dialogs
+            .ask(craft::dialogs::FileDialog::folder().title(title), ());
+    }
+
+    fn poll(&mut self) -> Vec<Result<Option<String>, String>> {
+        // No parent: Linux shows the portal's dialog on its own; macOS (v1.2) will want the window.
+        self.dialogs.show_pending(None::<&eframe::Frame>);
+        self.dialogs
+            .take_answers()
+            .into_iter()
+            .map(|((), answer)| match answer {
+                craft::dialogs::Answer::Paths(paths) => {
+                    match paths.first() {
+                        None => Ok(None),
+                        Some(path) => path.to_str().map(|path| Some(path.to_owned())).ok_or_else(
+                            || {
+                                format!(
+                                    "{} is not valid UTF-8, which vmcraft needs for bundle paths",
+                                    path.display()
+                                )
+                            },
+                        ),
+                    }
+                }
+                craft::dialogs::Answer::Unavailable(why) => Err(why),
+                _ => Ok(None),
+            })
+            .collect()
+    }
+}

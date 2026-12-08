@@ -17,6 +17,7 @@ plan"). This file breaks the current milestone into tasks, one task id per commi
 | M0.8 | UI shell (`ui-egui`, `apps/desktop`): Workstation-style layout, all controls bound to command ids and disabled until implemented (build info is M0.9) | M0.5 |
 | M0.9 | Desktop build script: commit (with `-dirty`), build time, profile, target, compiler; shown in the status bar and Help › About | M0.8 |
 | M0.10 | Local REST API in the host agent, one more front end over the registry | M0.7 |
+| M0.11 | Library: `vm.open`, `library.list`, `library.remove`; created and imported VMs join it; the desktop library panel and File › Open with a folder dialog | M0.8 |
 
 Order: M0.1, M0.3 and M0.5 can go in any order; the registry comes before the UI shell
 because the shell's controls bind to its command ids.

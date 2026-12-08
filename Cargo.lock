@@ -1995,6 +1995,7 @@ version = "0.1.0"
 dependencies = [
  "agent",
  "craft",
+ "eframe",
  "egui",
  "engine",
  "serde_json",
@@ -6331,6 +6332,7 @@ dependencies = [
  "egui",
  "engine",
  "serde_json",
+ "tempfile",
  "vm-core",
 ]
 

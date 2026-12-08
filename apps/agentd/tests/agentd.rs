@@ -20,6 +20,8 @@ fn agent(xdg: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vmcraft-agent"));
     command
         .env("XDG_RUNTIME_DIR", xdg)
+        // The library goes in the test's folder, never the user's.
+        .env("XDG_DATA_HOME", xdg.join("data"))
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     command

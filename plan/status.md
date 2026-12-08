@@ -1,6 +1,6 @@
 # Status
 
-**8 Dec 2026: step 0 done; M0 in progress (M0.1 to M0.10 done).**
+**8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 is next.**
 
 | Task | State |
 | --- | --- |
@@ -14,12 +14,12 @@
 | M0.2 VM bundle format (`bundle` crate) | Done |
 | M0.3 QMP client (`qmp` crate) | Done |
 | M0.4 QEMU launcher (`engine` crate) | Done |
-| M0.5 Command registry (`engine::commands`) | Done (23 commands since M0.8: 10 ready, 13 planned) |
+| M0.5 Command registry (`engine::commands`) | Done (25 commands since M0.11: 13 ready, 12 planned) |
 | M0.6 CLI (`apps/cli`, binary `vmcraft-cli` since M0.8) | Done; VMs run in the foreground until M0.7 |
 | M0.7 Host agent (`agent` crate, `vmcraft-agent` binary) | Done; polkit checks moved to M2 (see architecture.md) |
 | M0.8 UI shell (`ui-egui`, `apps/desktop`, binary `vmcraft`) on craft-ui | Done: menus, toolbar, library, Home and VM tabs, summary page, status bar; every control bound to a command id (checked by `ui-egui/tests/bindings.rs`). Build info moved to M0.9 |
 | M0.9 Desktop build info (`apps/desktop/build.rs`) | Done: commit (`-dirty`, `unknown` without git), build time (`SOURCE_DATE_EPOCH`), profile, target, compiler; in the status bar, Help › About (System tab) and `vmcraft --version` |
 | M0.10 Local REST API (`agent::rest`, `api.sock`) | Done: local Unix socket only; TCP with TLS and API tokens comes with the web build |
-| `vm.open` (library) | Planned for M0 in the registry but no task yet; to be scheduled |
+| M0.11 Library (`engine::library`, `vm.open`, `library.list`, `library.remove`) | Done: `library.json` in the user's data folder; the desktop library panel and File › Open (native folder dialog) |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

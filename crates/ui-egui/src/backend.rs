@@ -36,3 +36,15 @@ impl Backend for Offline {
         "Not connected".into()
     }
 }
+
+/// Asks the user for a folder, without blocking the window: the desktop app's native
+/// dialog. The web build has none, and Open VM Bundle is disabled there.
+pub trait FolderPicker {
+    /// Asks for a folder; the answer comes from [`poll`](Self::poll) on a later frame.
+    fn ask(&mut self, title: &str);
+
+    /// Shows a dialog asked for, and returns the answers that came in: `Ok(Some(path))`
+    /// for a folder, `Ok(None)` when the user cancelled, `Err(why)` when no dialog could
+    /// be shown. Called every frame.
+    fn poll(&mut self) -> Vec<Result<Option<String>, String>>;
+}

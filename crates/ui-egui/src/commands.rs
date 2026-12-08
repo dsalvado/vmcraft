@@ -216,6 +216,8 @@ pub struct Context {
     pub sample: bool,
     /// Library shown.
     pub library_shown: bool,
+    /// The app can ask for a folder (Open VM Bundle).
+    pub can_pick: bool,
 }
 
 /// The commands, by id, in the order the backend and the interface list them.
@@ -275,6 +277,14 @@ impl Commands {
         };
         if let Some(milestone) = &info.planned {
             return Err(format!("Not yet implemented (planned for {milestone})."));
+        }
+        if id == "vm.open" {
+            // The app asks for the folder itself, so the bundle parameter needs no VM.
+            return if context.can_pick {
+                Ok(())
+            } else {
+                Err("Not in this app yet; use `vmcraft-cli vm open <folder>`.".into())
+            };
         }
         if info.local {
             return match id {

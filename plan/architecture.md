@@ -37,6 +37,30 @@ it over the REST API later.
 - `ui-egui/tests/bindings.rs` checks that every menu, toolbar and page control is bound to a
   known command id, and that interface ids never collide with engine ids.
 
+## Library
+
+The library (`engine::library`) is the list of VMs the user has opened or made, kept in
+`$XDG_DATA_HOME/vmcraft/library.json` (else `~/.local/share/vmcraft/library.json`). Bundles
+stay where they are; the library only remembers their folders, ids and names.
+
+- `vm.open` adds a bundle (it must open as one); `vm.create` and `vm.import` add the VM
+  they make, and report a library problem in their result rather than failing, since the
+  VM exists either way. `library.list` lists the VMs, with whether each bundle is still
+  there (`present`) and running; `library.remove` takes one off and never touches files.
+- Paths are canonicalised, so one bundle has one entry however it was named.
+- Every front end shares the file: it is read again before each change and replaced
+  atomically (a temporary file in the same folder, synced, then renamed), mode 0600 in a
+  0700 folder.
+- It is read as hostile: capped at 4 MiB and 10,000 VMs, versioned, unknown fields
+  refused, relative paths dropped. A file that can't be read, or is from a newer
+  vmcraft, is reported and left alone, never replaced by an empty library.
+- Tests that run the binaries set `XDG_DATA_HOME` to their temporary folder, so they never
+  write the developer's own library.
+
+The desktop app's File › Open asks for the bundle folder with the native dialog
+(`craft::dialogs`, the XDG portal on Linux) through `ui_egui::backend::FolderPicker`; the
+web build has no picker, so Open is disabled there and points to `vmcraft-cli vm open`.
+
 ## Names
 
 Crates have generic names so the product can be renamed cheaply; the product's name,

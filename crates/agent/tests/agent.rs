@@ -217,6 +217,7 @@ fn vms_outlive_the_connection_that_started_them() {
     let agent = start(|dir| {
         let mut host = Host::detect();
         host.runtime_root = dir.path().join("run");
+        host.library = dir.path().join("library.json");
         host
     });
     let folder = agent.dir.path().to_str().unwrap().to_owned();

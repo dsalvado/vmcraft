@@ -14,6 +14,7 @@
 //! for, so the UI shell can show it greyed out and the CLI and MCP can list it.
 
 mod host;
+mod library;
 mod params;
 mod release;
 mod vm;
@@ -107,6 +108,7 @@ impl CommandError {
 pub fn all() -> Vec<Command> {
     let mut commands = Vec::new();
     commands.extend(vm::commands());
+    commands.extend(library::commands());
     commands.extend(host::commands());
     commands.extend(release::commands());
     commands

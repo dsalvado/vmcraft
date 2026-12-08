@@ -6,6 +6,7 @@
 //! - [`cmdline`]: a VM spec turned into QEMU's command line.
 //! - [`launcher`]: starting and stopping a VM.
 //! - [`disk`]: creating disk images.
+//! - [`library`]: the VMs the user has opened or made.
 
 pub mod cmdline;
 #[cfg(unix)]
@@ -15,6 +16,7 @@ pub mod firmware;
 pub mod host;
 #[cfg(unix)]
 pub mod launcher;
+pub mod library;
 
 #[cfg(unix)]
 pub use engine_state::Engine;

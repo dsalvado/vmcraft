@@ -25,6 +25,8 @@ pub struct Host {
     pub sandbox: bool,
     /// Where per-VM sockets and logs go while a VM runs (private to this user).
     pub runtime_root: PathBuf,
+    /// The library file ([`crate::library`]).
+    pub library: PathBuf,
 }
 
 impl Host {
@@ -45,11 +47,14 @@ impl Host {
                 .is_ok(),
             sandbox: true,
             runtime_root: default_runtime_root(),
+            // Without a home folder the library lasts as long as the runtime folder.
+            library: crate::library::default_library_path()
+                .unwrap_or_else(|| default_runtime_root().join("library.json")),
         }
     }
 
     /// A host with nothing installed, for tests and for front ends that only list
-    /// commands.
+    /// commands. Its library is `library.json` in `runtime_root`.
     pub fn empty(runtime_root: PathBuf) -> Self {
         Self {
             qemu_x86_64: None,
@@ -60,6 +65,7 @@ impl Host {
             firmware: Vec::new(),
             kvm: false,
             sandbox: true,
+            library: runtime_root.join("library.json"),
             runtime_root,
         }
     }
