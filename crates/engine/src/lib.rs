@@ -8,6 +8,7 @@
 //! - [`disk`]: creating disk images.
 //! - [`library`]: the VMs the user has opened or made.
 
+pub mod clone;
 pub mod cmdline;
 #[cfg(unix)]
 pub mod commands;

@@ -213,6 +213,18 @@ snapshot folders are removed, best effort. `template.to-vm` clears the flag; wit
 linked clones (M1.8) it will be refused, since their overlays are built on the
 template's images. `template.list` and `library.list` read the flag from each bundle.
 
+### Clones
+
+`vm.clone` (`engine::clone`) makes a new VM from a shut-down VM's or template's
+current state, in a new bundle (next to the source unless a folder is given; named
+"Clone of <name>" unless a name is given). A full clone copies each disk's chain into
+one standalone image, `disks/<disk id>.qcow2` (`qemu-img convert`, which also keeps
+QEMU from starting the source meanwhile; the source's lock keeps vmcraft operations
+out). The clone gets a new id, name and MAC addresses, a copy of the UEFI variables
+and a fresh TPM (so it never holds the source's TPM-sealed secrets); snapshots and a
+suspended state stay with the source, which is refused while suspended. A failure
+removes the clone's folder, which the command made.
+
 ### Suspend
 
 `vm.suspend` pauses the VM, saves its state with the same `file:` migration to

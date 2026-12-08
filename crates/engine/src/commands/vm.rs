@@ -226,12 +226,6 @@ pub fn commands() -> Vec<Command> {
             enabled: when_stopped,
             implementation: Implementation::Ready(discard_state),
         },
-        planned(
-            "vm.clone",
-            "Clone",
-            "Makes a full or linked copy of the VM.",
-            "M1",
-        ),
         Command {
             shortcut: Some("Ctrl+Shift+C"),
             ..planned(
