@@ -128,10 +128,20 @@ Commands: `network.list` (with the library VMs using each), `network.create` (a 
 192.168.N.0/24 from N = 100 when NAT or host-only has none), `network.edit` (subnet,
 DHCP, adapter; not the mode), `network.delete` (refused while a library VM uses it), and
 `vm.network`, which connects a shut-down, unsuspended, non-template VM's adapter to
-`nat`, `disconnected` or a network by name, its mode taken from the registry. Only the
+`nat`, `disconnected` or a network by name, its mode taken from the registry.
+
+A VM's own NAT is QEMU's user networking (`-netdev user`, slirp) inside the QEMU
+process, so there is no extra process to start or stop. Its port forwards become
+`hostfwd` rules; QEMU binds them when it starts and exits naming the port if one is
+taken, which the launcher reports. IPv6 host addresses are refused (`vm.forward-add`,
+and the command line for specs from elsewhere), since QEMU 8.2's `hostfwd` takes IPv4
+only. `vm.forward-add` also refuses host ports below
+`net.ipv4.ip_unprivileged_port_start` (usually 1024), which a user can't bind, and a
+second forward on the same protocol, address and port. `vm.forward-remove` asks for
+the address when two forwards share a port. Only the
 library's current specs count as users: a snapshot whose spec names a deleted network
-fails clearly when reverted and started. Launching anything but the VM's own NAT
-without forwards, or disconnected, is still refused as coming later (M2.3 to M2.8).
+fails clearly when reverted and started. Launching an adapter on a named network is
+still refused as coming later (M2.5 to M2.8).
 
 ## VM bundles
 

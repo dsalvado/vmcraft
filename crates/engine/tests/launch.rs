@@ -519,3 +519,58 @@ fn a_state_saved_with_other_devices_is_not_loaded() {
         Err(LaunchError::OtherDevices)
     ));
 }
+
+/// A TCP port on 127.0.0.1 that nothing listens on right now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn bound(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_err()
+}
+
+/// A BIOS Linux VM whose NAT adapter forwards `port` on 127.0.0.1 to 22.
+fn forwarding_spec(port: u16) -> VmSpec {
+    small_spec(|v| {
+        v["firmware"] = json!({"type": "bios"});
+        v["tpm"] = json!(false);
+        v["guest"] = json!({"family": "linux"});
+        v["nics"][0]["network"] = json!({"mode": "nat", "forwards": [
+            {"protocol": "tcp", "host_port": port, "guest_port": 22}
+        ]});
+    })
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn nat_forwards_listen_while_the_vm_runs() {
+    let dir = TempDir::new().unwrap();
+    let port = free_port();
+    let (bundle, host) = setup(&dir, forwarding_spec(port));
+    let vm = launcher::start(&bundle, &host).unwrap();
+    assert!(bound(port), "QEMU listens on the forwarded port");
+    vm.power_off().unwrap();
+    assert!(!bound(port), "and lets it go with the VM");
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_busy_forwarded_port_is_reported_and_nothing_is_left_running() {
+    let dir = TempDir::new().unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let (bundle, host) = setup(&dir, forwarding_spec(port));
+    let error = launcher::start(&bundle, &host).unwrap_err();
+    assert!(
+        error.to_string().contains(&port.to_string()),
+        "the error names the port: {error}"
+    );
+    // Nothing stays behind: the VM starts once the port is free.
+    drop(taken);
+    let vm = launcher::start(&bundle, &host).unwrap();
+    vm.power_off().unwrap();
+}

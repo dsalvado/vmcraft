@@ -5,12 +5,13 @@
 //! a VM in the library uses it. Changes reach a running VM's network the next time the
 //! VM starts.
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use bundle::Bundle;
 use net::{Mode, Network, NetworkError, Networks, Subnet};
 use serde_json::{Map, Value, json};
-use spec::NetworkAttachment;
+use spec::{NetworkAttachment, PortForward, Protocol};
 
 use super::vm::{ELSEWHERE, not_template, open_repaired, vm_id};
 use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params, always};
@@ -113,8 +114,73 @@ pub fn commands() -> Vec<Command> {
             enabled: when_changeable,
             implementation: Implementation::Ready(attach),
         },
+        Command {
+            id: "vm.forward-add",
+            label: "Add Port Forward",
+            description: "Forwards a port on this computer to a port in the shut-down VM, through one of its NAT adapters. It listens on 127.0.0.1 (this computer only) unless another host address is given.",
+            shortcut: None,
+            params: FORWARD_ADD_PARAMS,
+            enabled: when_changeable,
+            implementation: Implementation::Ready(forward_add),
+        },
+        Command {
+            id: "vm.forward-remove",
+            label: "Remove Port Forward",
+            description: "Removes a port forward from one of the shut-down VM's NAT adapters.",
+            shortcut: None,
+            params: FORWARD_REMOVE_PARAMS,
+            enabled: when_changeable,
+            implementation: Implementation::Ready(forward_remove),
+        },
     ]
 }
+
+const FORWARD_BUNDLE: ParamSpec =
+    ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
+const FORWARD_ADAPTER: ParamSpec = ParamSpec::optional(
+    "adapter",
+    ParamKind::Text { max_len: 32 },
+    "The VM's NAT adapter, by id (such as net0). The first NAT adapter when not given.",
+);
+const PROTOCOL: ParamSpec = ParamSpec::with_default(
+    "protocol",
+    ParamKind::Choice(&["tcp", "udp"]),
+    "tcp",
+    "The protocol forwarded.",
+);
+const HOST_PORT: ParamSpec = ParamSpec::required(
+    "host-port",
+    ParamKind::Integer { min: 1, max: 65535 },
+    "The port on this computer.",
+);
+const HOST_ADDRESS: ParamSpec = ParamSpec::optional(
+    "host-address",
+    ParamKind::Text { max_len: 45 },
+    "The address on this computer it listens on: 127.0.0.1 by default (this computer only); 0.0.0.0 lets other computers in too.",
+);
+const FORWARD_ADD_PARAMS: &[ParamSpec] = &[
+    FORWARD_BUNDLE,
+    HOST_PORT,
+    ParamSpec::required(
+        "guest-port",
+        ParamKind::Integer { min: 1, max: 65535 },
+        "The port in the VM.",
+    ),
+    PROTOCOL,
+    HOST_ADDRESS,
+    FORWARD_ADAPTER,
+];
+const FORWARD_REMOVE_PARAMS: &[ParamSpec] = &[
+    FORWARD_BUNDLE,
+    HOST_PORT,
+    PROTOCOL,
+    ParamSpec::optional(
+        "host-address",
+        ParamKind::Text { max_len: 45 },
+        "The forward's host address, when two forwards use the same port on different addresses.",
+    ),
+    FORWARD_ADAPTER,
+];
 
 /// Shut down (not suspended, not running anywhere) and not a template.
 fn when_changeable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
@@ -338,4 +404,149 @@ fn attach(engine: &mut Engine, params: &Params) -> Output {
     let attached = nic.network.clone();
     bundle.save_spec(spec).map_err(CommandError::failed)?;
     Ok(json!({"adapter": adapter, "network": attached}))
+}
+
+/// The forwards of the VM's NAT adapter `adapter` (or its first NAT adapter), with the
+/// adapter's id, for `change` to edit; the spec is saved when `change` succeeds.
+fn change_forwards(
+    engine: &Engine,
+    params: &Params,
+    change: impl FnOnce(&mut Vec<PortForward>) -> Result<Value, CommandError>,
+) -> Output {
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let mut spec = bundle.spec().clone();
+    let wanted = params.text("adapter");
+    let nic = spec
+        .nics
+        .iter_mut()
+        .find(|nic| match wanted {
+            Some(id) => nic.id == id,
+            None => matches!(nic.network, NetworkAttachment::Nat { .. }),
+        })
+        .ok_or_else(|| match wanted {
+            Some(id) => CommandError::Disabled(format!("The VM has no network adapter {id}.")),
+            None => CommandError::Disabled(
+                "The VM has no NAT adapter; port forwards belong to its own NAT.".into(),
+            ),
+        })?;
+    let adapter = nic.id.clone();
+    let NetworkAttachment::Nat { forwards } = &mut nic.network else {
+        return Err(CommandError::Disabled(format!(
+            "The adapter {adapter} isn't on the VM's own NAT; port forwards belong to NAT adapters."
+        )));
+    };
+    let mut result = change(forwards)?;
+    let after = forwards.clone();
+    bundle.save_spec(spec).map_err(CommandError::failed)?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("adapter".into(), json!(adapter));
+        object.insert("forwards".into(), json!(after));
+    }
+    Ok(result)
+}
+
+fn protocol(params: &Params) -> Protocol {
+    match params.text("protocol") {
+        Some("udp") => Protocol::Udp,
+        _ => Protocol::Tcp,
+    }
+}
+
+fn port(params: &Params, name: &str) -> Result<u16, CommandError> {
+    params
+        .integer(name)
+        .and_then(|n| u16::try_from(n).ok())
+        .ok_or_else(|| CommandError::Failed(format!("{name} is required")))
+}
+
+fn host_address(params: &Params) -> Result<Option<IpAddr>, CommandError> {
+    params
+        .text("host-address")
+        .map(|text| {
+            text.parse()
+                .map_err(|_| CommandError::Disabled(format!("{text:?} is not an IP address.")))
+        })
+        .transpose()
+}
+
+/// The lowest port a user may listen on (`net.ipv4.ip_unprivileged_port_start`);
+/// 1024 when it can't be read.
+fn first_unprivileged_port() -> u16 {
+    std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(1024)
+}
+
+fn forward_add(engine: &mut Engine, params: &Params) -> Output {
+    let forward = PortForward {
+        protocol: protocol(params),
+        host_address: host_address(params)?.unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+        host_port: port(params, "host-port")?,
+        guest_port: port(params, "guest-port")?,
+    };
+    if forward.host_address.is_ipv6() {
+        return Err(CommandError::Disabled(
+            "Port forwards listen on IPv4 addresses for now, such as 127.0.0.1 or 0.0.0.0.".into(),
+        ));
+    }
+    let lowest = first_unprivileged_port();
+    if forward.host_port < lowest {
+        return Err(CommandError::Disabled(format!(
+            "Ports below {lowest} need root on this host; pick {lowest} or above."
+        )));
+    }
+    change_forwards(engine, params, |forwards| {
+        let clash = forwards.iter().any(|f| {
+            f.protocol == forward.protocol
+                && f.host_port == forward.host_port
+                && f.host_address == forward.host_address
+        });
+        if clash {
+            return Err(CommandError::Disabled(format!(
+                "The adapter already forwards {} port {}.",
+                params.text("protocol").unwrap_or("tcp"),
+                forward.host_port
+            )));
+        }
+        if forwards.len() >= spec::MAX_FORWARDS {
+            return Err(CommandError::Disabled(format!(
+                "An adapter has at most {} port forwards.",
+                spec::MAX_FORWARDS
+            )));
+        }
+        forwards.push(forward);
+        Ok(json!({"added": forward}))
+    })
+}
+
+fn forward_remove(engine: &mut Engine, params: &Params) -> Output {
+    let protocol = protocol(params);
+    let host_port = port(params, "host-port")?;
+    let address = host_address(params)?;
+    change_forwards(engine, params, |forwards| {
+        let matching: Vec<PortForward> = forwards
+            .iter()
+            .filter(|f| {
+                f.protocol == protocol
+                    && f.host_port == host_port
+                    && address.is_none_or(|a| f.host_address == a)
+            })
+            .copied()
+            .collect();
+        match matching.as_slice() {
+            [] => Err(CommandError::Disabled(format!(
+                "The adapter has no {} forward on port {host_port}.",
+                params.text("protocol").unwrap_or("tcp")
+            ))),
+            [one] => {
+                forwards.retain(|f| f != one);
+                Ok(json!({"removed": one}))
+            }
+            _ => Err(CommandError::Disabled(format!(
+                "More than one forward uses port {host_port}; give host-address too."
+            ))),
+        }
+    })
 }

@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 pub use mac::{MacAddress, MacError};
 pub use path::{BundlePath, BundlePathError};
-pub use validate::Problem;
+pub use validate::{MAX_FORWARDS, Problem};
 
 /// The spec version this build writes, and the newest it can read.
 pub const SPEC_VERSION: u32 = 2;

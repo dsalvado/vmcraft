@@ -149,6 +149,29 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     Ok(args.0)
 }
 
+/// QEMU's own NAT (slirp) for adapter `id`, with its port forwards. QEMU binds each
+/// forward when it starts and exits with a clear message if a port is taken. passt,
+/// through QEMU's own `-netdev passt` (QEMU 10.1 and later), may replace it later.
+fn slirp(id: &str, forwards: &[spec::PortForward]) -> Result<String, CmdlineError> {
+    let mut netdev = format!("user,id={id}");
+    for forward in forwards {
+        let std::net::IpAddr::V4(address) = forward.host_address else {
+            return Err(CmdlineError::Unsupported(
+                "port forwards listen on IPv4 host addresses only for now".into(),
+            ));
+        };
+        let protocol = match forward.protocol {
+            spec::Protocol::Tcp => "tcp",
+            spec::Protocol::Udp => "udp",
+        };
+        netdev.push_str(&format!(
+            ",hostfwd={protocol}:{address}:{}-:{}",
+            forward.host_port, forward.guest_port
+        ));
+    }
+    Ok(netdev)
+}
+
 /// The guest agent's port: a virtio-serial controller with one port, whose host end is a
 /// socket vmcraft connects to when it needs the agent.
 fn guest_agent(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
@@ -411,13 +434,9 @@ fn network(args: &mut Args, spec: &VmSpec) -> Result<(), CmdlineError> {
         };
         let mut device = json!({"driver": driver, "id": id, "mac": nic.mac.to_string()});
         match &nic.network {
-            NetworkAttachment::Nat { forwards } if !forwards.is_empty() => {
-                return Err(CmdlineError::NotYet("Port forwarding"));
-            }
-            NetworkAttachment::Nat { .. } => {
-                // QEMU's user-mode networking for now; passt comes in M2.3.
+            NetworkAttachment::Nat { forwards } => {
                 args.push("-netdev");
-                args.push(format!("user,id={id}"));
+                args.push(slirp(id, forwards)?);
                 if let Some(object) = device.as_object_mut() {
                     object.insert("netdev".into(), json!(id));
                 }
@@ -502,7 +521,14 @@ mod tests {
         firmware: &Firmware,
         accel: Accel,
     ) -> Result<Vec<String>, CmdlineError> {
-        let launch = Launch {
+        let mut launch = launch_for(spec, firmware);
+        launch.accel = accel;
+        qemu_args(&launch).map(|a| a.into_iter().map(|s| s.into_string().unwrap()).collect())
+    }
+
+    /// The launch `args_for` uses, with KVM, for tests that change more of it.
+    fn launch_for<'a>(spec: &'a VmSpec, firmware: &'a Firmware) -> Launch<'a> {
+        Launch {
             spec,
             disk_chains: spec
                 .disks
@@ -515,11 +541,10 @@ mod tests {
             tpm_socket: Some("/run/vm,1/swtpm.sock".into()),
             qmp_socket: "/run/vm,1/qmp.sock".into(),
             agent_socket: "/run/vm,1/agent.sock".into(),
-            accel,
+            accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
-        };
-        qemu_args(&launch).map(|a| a.into_iter().map(|s| s.into_string().unwrap()).collect())
+        }
     }
 
     /// The value after each occurrence of `flag`.
@@ -584,6 +609,34 @@ mod tests {
         assert_eq!(devices[2]["bootindex"], 2);
         assert_eq!(devices[3]["mac"], "52:54:00:3a:9c:01");
         assert_eq!(values(&args, "-netdev"), ["user,id=net0"]);
+    }
+
+    #[test]
+    fn nat_forwards_become_hostfwd_rules() {
+        let spec = spec_with(|v| {
+            v["nics"][0]["network"] = json!({"mode": "nat", "forwards": [
+                {"protocol": "tcp", "host_port": 2222, "guest_port": 22},
+                {"protocol": "udp", "host_address": "0.0.0.0", "host_port": 5353, "guest_port": 53}
+            ]});
+        });
+        let args = args_for(&spec, &firmware(false), Accel::Kvm).unwrap();
+        assert_eq!(
+            values(&args, "-netdev"),
+            ["user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=udp:0.0.0.0:5353-:53"]
+        );
+    }
+
+    #[test]
+    fn ipv6_host_addresses_are_refused_clearly() {
+        let spec = spec_with(|v| {
+            v["nics"][0]["network"] = json!({"mode": "nat", "forwards": [
+                {"protocol": "tcp", "host_address": "::1", "host_port": 2222, "guest_port": 22}
+            ]});
+        });
+        assert!(matches!(
+            args_for(&spec, &firmware(false), Accel::Kvm),
+            Err(CmdlineError::Unsupported(why)) if why.contains("IPv4")
+        ));
     }
 
     #[test]
@@ -799,12 +852,6 @@ mod tests {
             (
                 json!({"mode": "nat-network", "network": "lab"}),
                 "Shared NAT networking",
-            ),
-            (
-                json!({"mode": "nat", "forwards": [
-                    {"protocol": "tcp", "host_port": 2222, "guest_port": 22}
-                ]}),
-                "Port forwarding",
             ),
             (
                 json!({"mode": "host-only", "network": "lab"}),

@@ -327,3 +327,112 @@ fn templates_and_suspended_vms_keep_their_adapters() {
     );
     assert!(why.contains("template"), "{why}");
 }
+
+#[test]
+fn port_forwards_are_added_and_removed_on_nat_adapters() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine(&dir);
+    let bundle = vm(&registry, &mut engine, &dir, "Web");
+
+    let added = run(
+        &registry,
+        &mut engine,
+        "vm.forward-add",
+        json!({"bundle": bundle, "host-port": 2222, "guest-port": 22}),
+    );
+    assert_eq!(added["adapter"], "net0");
+    assert_eq!(
+        added["added"],
+        json!({"protocol": "tcp", "host_address": "127.0.0.1", "host_port": 2222, "guest_port": 22}),
+        "TCP on this computer only by default"
+    );
+    run(
+        &registry,
+        &mut engine,
+        "vm.forward-add",
+        json!({"bundle": bundle, "host-port": 2222, "guest-port": 22, "host-address": "0.0.0.0"}),
+    );
+    run(
+        &registry,
+        &mut engine,
+        "vm.forward-add",
+        json!({"bundle": bundle, "host-port": 2222, "guest-port": 22, "protocol": "udp"}),
+    );
+    let opened = Bundle::open(&bundle).unwrap();
+    let NetworkAttachment::Nat { forwards } = &opened.spec().nics[0].network else {
+        panic!("still NAT");
+    };
+    assert_eq!(forwards.len(), 3);
+
+    for (arguments, expected) in [
+        (
+            json!({"bundle": bundle, "host-port": 2222, "guest-port": 80}),
+            "already forwards tcp port 2222",
+        ),
+        (
+            json!({"bundle": bundle, "host-port": 80, "guest-port": 80}),
+            "need root",
+        ),
+        (
+            json!({"bundle": bundle, "host-port": 8080, "guest-port": 80, "host-address": "localhost"}),
+            "not an IP address",
+        ),
+        (
+            json!({"bundle": bundle, "host-port": 8080, "guest-port": 80, "host-address": "::1"}),
+            "IPv4 addresses for now",
+        ),
+        (
+            json!({"bundle": bundle, "host-port": 8080, "guest-port": 80, "adapter": "net9"}),
+            "no network adapter net9",
+        ),
+    ] {
+        let why = refused(&registry, &mut engine, "vm.forward-add", arguments.clone());
+        assert!(why.contains(expected), "{arguments}: {why}");
+    }
+
+    let why = refused(
+        &registry,
+        &mut engine,
+        "vm.forward-remove",
+        json!({"bundle": bundle, "host-port": 2222}),
+    );
+    assert!(why.contains("give host-address"), "{why}");
+    let removed = run(
+        &registry,
+        &mut engine,
+        "vm.forward-remove",
+        json!({"bundle": bundle, "host-port": 2222, "host-address": "0.0.0.0"}),
+    );
+    assert_eq!(removed["removed"]["host_address"], "0.0.0.0");
+    assert_eq!(removed["forwards"].as_array().unwrap().len(), 2);
+    let why = refused(
+        &registry,
+        &mut engine,
+        "vm.forward-remove",
+        json!({"bundle": bundle, "host-port": 9999}),
+    );
+    assert!(why.contains("no tcp forward on port 9999"), "{why}");
+
+    // Forwards belong to the VM's own NAT: not to a named network or no network.
+    run(
+        &registry,
+        &mut engine,
+        "vm.network",
+        json!({"bundle": bundle, "network": "disconnected"}),
+    );
+    let why = refused(
+        &registry,
+        &mut engine,
+        "vm.forward-add",
+        json!({"bundle": bundle, "host-port": 8080, "guest-port": 80}),
+    );
+    assert!(why.contains("no NAT adapter"), "{why}");
+    let why = refused(
+        &registry,
+        &mut engine,
+        "vm.forward-add",
+        json!({"bundle": bundle, "host-port": 8080, "guest-port": 80, "adapter": "net0"}),
+    );
+    assert!(why.contains("isn't on the VM's own NAT"), "{why}");
+}

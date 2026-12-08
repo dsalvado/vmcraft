@@ -56,7 +56,7 @@ display; Connect now with SSH keys through cloud-init.
 | --- | --- | --- |
 | M2.1 | Guest agent channel: every VM gets a virtio-serial port `org.qemu.guest_agent.0` on its own socket in the run folder; a `qga` client (sync handshake, `guest-ping`, `guest-info`, `guest-network-get-interfaces`), whose replies are hostile (size caps, timeouts, a guest that never answers); `vm.status` reports whether the agent answers | M0 |
 | M2.2 | Named networks: a host-wide registry (`networks.json` in the config folder, versioned, read as hostile) of networks with a name, mode, subnet, DHCP on or off and port forwards; `network.list`, `network.create`, `network.edit`, `network.delete` (refused while a VM uses it), and `vm.network` to connect an adapter. The spec names networks, never host details: bridged and shared NAT adapters move to a network name, NAT adapters carry port forwards (spec version 2, version 1 read and upgraded) | M0 |
-| M2.3 | Per-VM NAT on passt: vmcraft starts `passt` for each NAT adapter and connects QEMU to it with `-netdev stream` (QEMU 7.2 and later), with slirp (`-netdev user`) when passt is missing; port forwards per adapter (TCP/UDP, bound to 127.0.0.1 unless the user opts in), shown and changed through `vm.forward-add` and `vm.forward-remove`; `host.availability` reports passt | M2.2 |
+| M2.3 | Per-VM NAT on QEMU's own user networking (slirp, `-netdev user`): port forwards per adapter as `hostfwd` rules (TCP/UDP, IPv4, bound to 127.0.0.1 unless the user opts in), changed through `vm.forward-add` and `vm.forward-remove`; a taken port stops the start with QEMU's message. (Planned on passt; dropped, see the decisions below) | M2.2 |
 | M2.4 | DHCP server (`dhcp` crate, low layer, no I/O): DHCPv4 packets parsed and built clean-room from RFC 2131 and 2132, leases keyed by MAC with a fixed address per VM, every packet hostile (fuzz-style tests); lease table readable for IP display | M0 |
 | M2.5 | Private networks without root: an Ethernet switch in the host agent (MAC learning, frame and table size caps, one per private network) that QEMU joins with `-netdev stream` on a socket in the run folder; DHCP from M2.4 on the switch when the network has it on. The same design serves Windows phase 1 | M2.2, M2.4 |
 | M2.6 | Privileged network helper and first run: a small root service (`netd`) that only creates and removes vmcraft's bridges, user-owned persistent taps and its own nftables table, checked against polkit actions; installed once with `pkexec` after a screen that explains each item (`host.setup`); tested in user and network namespaces (`unshare -rn`), never on the real host | M2.2 |
@@ -81,6 +81,14 @@ Decisions (8 Dec 2026):
   touches disk. Without a running ssh-agent, vmcraft says so.
 - Spec version 2: bridged and shared NAT adapters name a network from the host's
   registry instead of a host adapter; version 1 specs are read and upgraded.
+- Per-VM NAT is QEMU's own (slirp), not passt (M2.3). passt as a separate process was
+  built and tried: Ubuntu's AppArmor profile for passt refuses signals from confined
+  callers (so vmcraft couldn't stop it, and a test left processes behind), and the
+  Ubuntu 24.04 build (Feb 2024 snapshot) never served its socket, even outside VS Code.
+  passt may come back through QEMU's own `-netdev passt` (QEMU 10.1+), where QEMU owns
+  it over a socket pair, once a test proves it works on the host.
+- For Connect now (M2.10) on a NAT VM: QEMU's NAT can add a forward to a running VM
+  (`hostfwd_add`), so the localhost forward can still be made on demand.
 
 ## Done
 

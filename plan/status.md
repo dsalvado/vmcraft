@@ -3,7 +3,7 @@
 **8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is under way, broken into
 M1.1 to M1.9 in execution-plan.md; all nine are done except status-bar job progress, deferred
 (see M1.9 below). M2 (networking phase 1) is under way, broken into M2.1 to M2.11 in
-execution-plan.md; M2.1 and M2.2 are done, M2.3 (per-VM NAT on passt) is next.**
+execution-plan.md; M2.1 to M2.3 are done, M2.4 (DHCP server) is next.**
 
 | Task | State |
 | --- | --- |
@@ -17,7 +17,7 @@ execution-plan.md; M2.1 and M2.2 are done, M2.3 (per-VM NAT on passt) is next.**
 | M0.2 VM bundle format (`bundle` crate) | Done |
 | M0.3 QMP client (`qmp` crate) | Done |
 | M0.4 QEMU launcher (`engine` crate) | Done |
-| M0.5 Command registry (`engine::commands`) | Done (37 engine commands since M2.2: 28 ready, 9 planned; the interface adds its own, `vm.resume` and the Snapshot Manager among them) |
+| M0.5 Command registry (`engine::commands`) | Done (39 engine commands since M2.3: 30 ready, 9 planned; the interface adds its own, `vm.resume` and the Snapshot Manager among them) |
 | M0.6 CLI (`apps/cli`, binary `vmcraft-cli` since M0.8) | Done; VMs run in the foreground until M0.7 |
 | M0.7 Host agent (`agent` crate, `vmcraft-agent` binary) | Done; polkit checks moved to M2 (see architecture.md) |
 | M0.8 UI shell (`ui-egui`, `apps/desktop`, binary `vmcraft`) on craft-ui | Done: menus, toolbar, library, Home and VM tabs, summary page, status bar; every control bound to a command id (checked by `ui-egui/tests/bindings.rs`). Build info moved to M0.9 |
@@ -35,5 +35,6 @@ execution-plan.md; M2.1 and M2.2 are done, M2.3 (per-VM NAT on passt) is next.**
 | M1.9 Interface (`ui-egui::dialogs`) | Done: Take Snapshot (name, description, include memory), the Snapshot Manager (the tree with "You are here", Take, Revert and Delete after asking, Clone; it comes back after each), the Clone wizard (full or linked, name, folder; a snapshot can be cloned, also while the VM runs, through `vm.clone`'s new `snapshot` argument), Make Template (keep or flatten), Suspend and Resume on the toolbar, VM menu and summary page (whose buttons follow the state: running or off, suspended, template), and "(template)" in the library. **Deferred:** job progress in the status bar. Every backend call is synchronous today, so there is nothing to show progress of; it comes with the host agent's job API (long commands run as jobs the window polls), needed by M7 moves at the latest |
 | M2.1 Guest agent channel (`qmp::ga`, the agent port in `cmdline`) | Done: every VM has the guest agent's virtio-serial port on `agent.sock`; `GuestAgent` syncs with `guest-sync-delimited` and treats the guest as hostile (caps, one deadline per call); `guest-ping`, `guest-info`, `guest-network-get-interfaces`; `vm.status` reports `guest_agent` from `query-chardev`, without waiting on the guest. The new device set is device layout 2: suspends and memory snapshots record their layout, and older saved states are refused on resume and left unloaded on revert. Not yet tested against a real `qemu-ga` (no guest image with one here); M2.9 adds that test |
 | M2.2 Named networks (`net`, `engine::commands::network`, spec version 2) | Done: the host's network registry (`networks.json` in the config folder, read as hostile, locked and saved in one step); `network.list`, `network.create` (a free /24 when none is given), `network.edit`, `network.delete` (refused while a library VM uses it); `vm.network` connects an adapter to its own NAT, a named network or nothing (added so networks are usable before the interface in M2.11). Spec version 2: adapters name networks (`nat-network`, `bridged`, `host-only`, `private`), and NAT adapters carry port forwards; version 1 bridged adapters upgrade to the network `bridged`. Every test, the CLI's and the agent's included, keeps the registry in a temp folder |
+| M2.3 Per-VM NAT and port forwards (`vm.forward-add`, `vm.forward-remove`) | Done: a VM's own NAT is QEMU's user networking with its port forwards as `hostfwd` rules (TCP/UDP, IPv4, 127.0.0.1 unless chosen otherwise); a taken port stops the start with QEMU's message naming it; ports below the unprivileged limit and IPv6 host addresses are refused when added. passt was built and dropped (AppArmor blocks signals to it; the Ubuntu 24.04 build never served its socket); see the decisions in execution-plan.md |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).
