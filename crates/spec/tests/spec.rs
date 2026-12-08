@@ -1,0 +1,298 @@
+//! Reading, writing and validating whole specs.
+
+// This whole file is test code; clippy.toml's test exemptions only cover #[test] fns.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use serde_json::{Value, json};
+use spec::{
+    Arch, DiskBus, Firmware, GuestFamily, Isolation, MAX_SPEC_LEN, MachineType, NetworkAttachment,
+    NicModel, SPEC_VERSION, SpecError, SsdReport, VmSpec,
+};
+
+const V1_WINDOWS_11: &str = include_str!("data/v1-windows-11.json");
+
+fn example() -> Value {
+    serde_json::from_str(V1_WINDOWS_11).unwrap()
+}
+
+/// Reads `example()` changed by `change`.
+fn read_changed(change: impl FnOnce(&mut Value)) -> Result<VmSpec, SpecError> {
+    let mut value = example();
+    change(&mut value);
+    VmSpec::from_json(&value.to_string())
+}
+
+fn problem_fields(result: Result<VmSpec, SpecError>) -> Vec<String> {
+    match result {
+        Err(SpecError::Invalid(problems)) => problems.into_iter().map(|p| p.field).collect(),
+        other => panic!("expected validation problems, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_v1_spec_reads_with_every_field() {
+    let spec = VmSpec::from_json(V1_WINDOWS_11).unwrap();
+    assert_eq!(spec.spec_version, SPEC_VERSION);
+    assert_eq!(spec.name, "Windows 11 dev box");
+    assert_eq!(spec.guest.family, GuestFamily::Windows);
+    assert_eq!(spec.guest.variant.as_deref(), Some("windows-11"));
+    assert_eq!(spec.arch, Arch::X86_64);
+    assert_eq!(spec.machine.kind, MachineType::Q35);
+    assert_eq!(spec.machine.version, "8.2");
+    assert_eq!(spec.cpu.count, 4);
+    assert_eq!(spec.memory_mib, 8192);
+    assert_eq!(spec.firmware, Firmware::Uefi { secure_boot: true });
+    assert!(spec.tpm);
+    let disk = &spec.disks[0];
+    assert_eq!(disk.file.as_str(), "disks/disk0.qcow2");
+    assert_eq!(disk.bus, DiskBus::VirtioScsi);
+    assert_eq!(disk.report_ssd, SsdReport::Automatic);
+    assert_eq!(spec.cdroms[0].boot_order, Some(2));
+    assert_eq!(spec.nics[0].model, NicModel::E1000e);
+    assert_eq!(spec.nics[0].mac.to_string(), "52:54:00:3a:9c:01");
+    assert_eq!(spec.nics[0].network, NetworkAttachment::Nat {});
+    assert_eq!(spec.isolation, Isolation::Regular);
+}
+
+#[test]
+fn writing_and_reading_back_gives_the_same_spec() {
+    let spec = VmSpec::from_json(V1_WINDOWS_11).unwrap();
+    let written = spec.to_json().unwrap();
+    assert!(written.ends_with('\n'));
+    assert_eq!(VmSpec::from_json(&written).unwrap(), spec);
+}
+
+#[test]
+fn optional_fields_take_their_defaults() {
+    let spec = read_changed(|v| {
+        let o = v.as_object_mut().unwrap();
+        for key in ["tpm", "cdroms", "nics", "isolation"] {
+            o.remove(key);
+        }
+        let disk = v["disks"][0].as_object_mut().unwrap();
+        for key in ["report_ssd", "discard", "boot_order"] {
+            disk.remove(key);
+        }
+    })
+    .unwrap();
+    assert!(!spec.tpm);
+    assert!(spec.cdroms.is_empty() && spec.nics.is_empty());
+    assert_eq!(spec.isolation, Isolation::Regular);
+    assert_eq!(spec.disks[0].report_ssd, SsdReport::Automatic);
+    assert!(spec.disks[0].discard, "TRIM is on by default");
+    assert_eq!(spec.disks[0].boot_order, None);
+}
+
+#[test]
+fn unknown_fields_are_refused_at_every_level() {
+    for path in [
+        "",
+        "/machine",
+        "/firmware",
+        "/disks/0",
+        "/nics/0/network",
+        "/guest",
+    ] {
+        let result = read_changed(|v| {
+            v.pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("surprise".into(), json!(1));
+        });
+        assert!(
+            matches!(result, Err(SpecError::Shape(ref m)) if m.contains("surprise")),
+            "{path:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn unknown_fields_beside_empty_variants_are_refused() {
+    for (field, value) in [
+        ("firmware", json!({"type": "bios", "surprise": 1})),
+        (
+            "nics",
+            json!([{"id": "net0", "model": "virtio-net", "mac": "52:54:00:00:00:01",
+                         "network": {"mode": "disconnected", "surprise": 1}}]),
+        ),
+    ] {
+        let result = read_changed(|v| v[field] = value);
+        assert!(
+            matches!(result, Err(SpecError::Shape(_))),
+            "{field}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn newer_specs_are_refused_with_a_clear_message() {
+    let error = read_changed(|v| v["spec_version"] = json!(SPEC_VERSION + 1)).unwrap_err();
+    assert_eq!(
+        error,
+        SpecError::NewerVersion {
+            found: u64::from(SPEC_VERSION) + 1,
+            supported: SPEC_VERSION
+        }
+    );
+    assert!(error.to_string().contains("newer vmcraft"));
+}
+
+#[test]
+fn hostile_text_is_refused_without_crashing() {
+    assert_eq!(
+        VmSpec::from_json(&" ".repeat(MAX_SPEC_LEN + 1)),
+        Err(SpecError::TooLarge)
+    );
+    assert!(matches!(
+        VmSpec::from_json("{\"spec_version\": 1,"),
+        Err(SpecError::Json { line: 1, .. })
+    ));
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    assert!(matches!(
+        VmSpec::from_json(&deep),
+        Err(SpecError::Json { .. })
+    ));
+    assert_eq!(VmSpec::from_json("[]"), Err(SpecError::MissingVersion));
+    for text in ["", "null", "\"\u{0}\"", "\u{feff}{}"] {
+        assert!(VmSpec::from_json(text).is_err(), "{text:?}");
+    }
+}
+
+#[test]
+fn bad_values_are_reported_by_field() {
+    type Change = Box<dyn Fn(&mut Value)>;
+    let cases: Vec<(&str, Change)> = vec![
+        ("name", Box::new(|v| v["name"] = json!("  "))),
+        ("name", Box::new(|v| v["name"] = json!(" padded"))),
+        ("name", Box::new(|v| v["name"] = json!("a".repeat(101)))),
+        ("name", Box::new(|v| v["name"] = json!("tab\there"))),
+        (
+            "id",
+            Box::new(|v| v["id"] = json!("00000000-0000-0000-0000-000000000000")),
+        ),
+        (
+            "guest.variant",
+            Box::new(|v| v["guest"]["variant"] = json!("Windows 11")),
+        ),
+        (
+            "machine.type",
+            Box::new(|v| v["machine"]["type"] = json!("virt")),
+        ),
+        (
+            "machine.version",
+            Box::new(|v| v["machine"]["version"] = json!("8")),
+        ),
+        (
+            "machine.version",
+            Box::new(|v| v["machine"]["version"] = json!("8.2.1")),
+        ),
+        ("cpu.count", Box::new(|v| v["cpu"]["count"] = json!(0))),
+        ("cpu.count", Box::new(|v| v["cpu"]["count"] = json!(1025))),
+        (
+            "cpu.model",
+            Box::new(|v| v["cpu"]["model"] = json!("host; rm -rf /")),
+        ),
+        ("memory_mib", Box::new(|v| v["memory_mib"] = json!(8))),
+        (
+            "disks[0].id",
+            Box::new(|v| v["disks"][0]["id"] = json!("Disk 0")),
+        ),
+        (
+            "cdroms[0].image",
+            Box::new(|v| v["cdroms"][0]["image"] = json!("")),
+        ),
+        (
+            "nics[0].network.network",
+            Box::new(|v| v["nics"][0]["network"] = json!({"mode": "private", "network": "../x"})),
+        ),
+        (
+            "nics[0].network.host_adapter",
+            Box::new(|v| {
+                v["nics"][0]["network"] = json!({"mode": "bridged", "host_adapter": "a/b"})
+            }),
+        ),
+    ];
+    for (field, change) in cases {
+        assert_eq!(problem_fields(read_changed(change)), [field], "{field}");
+    }
+}
+
+#[test]
+fn aarch64_needs_the_virt_machine_and_uefi() {
+    let fields = problem_fields(read_changed(|v| {
+        v["arch"] = json!("aarch64");
+        v["firmware"] = json!({"type": "bios"});
+    }));
+    assert_eq!(fields, ["machine.type", "firmware"]);
+}
+
+#[test]
+fn duplicate_ids_files_boot_orders_and_macs_are_refused() {
+    let fields = problem_fields(read_changed(|v| {
+        let disk = v["disks"][0].clone();
+        v["disks"].as_array_mut().unwrap().push(disk);
+        v["cdroms"][0]["id"] = json!("disk0");
+        let nic = v["nics"][0].clone();
+        v["nics"].as_array_mut().unwrap().push(nic);
+    }));
+    assert_eq!(
+        fields,
+        [
+            "disks[1].id",
+            "disks[1].file",
+            "disks[1].boot_order",
+            "cdroms[0].id",
+            "nics[1].id",
+            "nics[1].mac"
+        ]
+    );
+}
+
+#[test]
+fn disk_files_that_leave_the_bundle_never_read() {
+    for file in [
+        "../outside.qcow2",
+        "/etc/shadow",
+        "disks/../../x",
+        "C:/x.qcow2",
+        "NUL",
+    ] {
+        let result = read_changed(|v| v["disks"][0]["file"] = json!(file));
+        assert!(matches!(result, Err(SpecError::Shape(_))), "{file:?}");
+    }
+}
+
+#[test]
+fn bad_macs_never_read() {
+    for mac in [
+        "01:00:5e:00:00:01",
+        "00:00:00:00:00:00",
+        "52:54:00:3a:9c",
+        "zz",
+    ] {
+        let result = read_changed(|v| v["nics"][0]["mac"] = json!(mac));
+        assert!(matches!(result, Err(SpecError::Shape(_))), "{mac:?}");
+    }
+}
+
+#[test]
+fn an_invalid_spec_is_never_written() {
+    let mut spec = VmSpec::from_json(V1_WINDOWS_11).unwrap();
+    spec.memory_mib = 0;
+    assert!(matches!(spec.to_json(), Err(SpecError::Invalid(_))));
+}
+
+#[test]
+fn every_problem_is_reported_at_once() {
+    let mut spec = VmSpec::from_json(V1_WINDOWS_11).unwrap();
+    spec.name = String::new();
+    spec.cpu.count = 0;
+    spec.memory_mib = 0;
+    assert_eq!(spec.problems().len(), 3);
+    let message = spec.validate().unwrap_err().to_string();
+    assert!(
+        message.starts_with("the spec has 3 problem(s): name: "),
+        "{message}"
+    );
+}

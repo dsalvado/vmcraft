@@ -1,6 +1,6 @@
 # Status
 
-**8 Dec 2026: step 0 (repository skeleton) done; M0 next.**
+**8 Dec 2026: step 0 done; M0 in progress (M0.1 done).**
 
 | Task | State |
 | --- | --- |
@@ -10,6 +10,7 @@
 | S0.4 Release signing: `release-verify` crate, `new-signing-key.sh`, `sign-release.sh` | Done (key made 8 Dec 2026; public key built in) |
 | S0.5 CI workflow with gitleaks | Done |
 | S0.6 `plan/`, `ROADMAP.md`, `ATTRIBUTION.md`, `contributors/people.toml` | Done |
-| M0 | Not started; see execution-plan.md |
+| M0.1 Versioned VM spec (`spec` crate) | Done |
+| M0.2 onwards | Not started; see execution-plan.md |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

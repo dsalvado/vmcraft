@@ -1,0 +1,260 @@
+//! Checks on every value of a spec. Specs come from bundles, the API and other hosts,
+//! so nothing is assumed: each rule here has a test.
+
+use std::collections::HashSet;
+use std::fmt;
+
+use crate::{Arch, Firmware, MachineType, NetworkAttachment, SPEC_VERSION, VmSpec};
+
+pub const MAX_NAME_CHARS: usize = 100;
+pub const MAX_CPUS: u32 = 1024;
+pub const MIN_MEMORY_MIB: u64 = 16;
+/// 16 TiB, far above any host today.
+pub const MAX_MEMORY_MIB: u64 = 16 * 1024 * 1024;
+pub const MAX_DISKS: usize = 64;
+pub const MAX_CDROMS: usize = 4;
+pub const MAX_NICS: usize = 16;
+const MAX_ID_LEN: usize = 32;
+const MAX_HOST_PATH_LEN: usize = 4096;
+
+/// One thing wrong with a spec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// The field, such as `name` or `disks[1].file`.
+    pub field: String,
+    /// What is wrong, in words a person can act on.
+    pub message: String,
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.field, self.message)
+    }
+}
+
+/// The first few problems, for an error message.
+pub(crate) fn summary(problems: &[Problem]) -> String {
+    let mut text: Vec<String> = problems.iter().take(3).map(Problem::to_string).collect();
+    if problems.len() > 3 {
+        text.push(format!("and {} more", problems.len() - 3));
+    }
+    text.join("; ")
+}
+
+struct Problems(Vec<Problem>);
+
+impl Problems {
+    fn add(&mut self, field: impl Into<String>, message: impl Into<String>) {
+        self.0.push(Problem {
+            field: field.into(),
+            message: message.into(),
+        });
+    }
+}
+
+pub(crate) fn problems(spec: &VmSpec) -> Vec<Problem> {
+    let mut p = Problems(Vec::new());
+
+    if spec.spec_version != SPEC_VERSION {
+        p.add(
+            "spec_version",
+            format!("must be {SPEC_VERSION} (read older specs with VmSpec::from_json)"),
+        );
+    }
+    if spec.id.is_nil() {
+        p.add("id", "must not be the nil UUID");
+    }
+    check_name(&mut p, &spec.name);
+    if let Some(variant) = &spec.guest.variant
+        && !is_catalog_id(variant)
+    {
+        p.add(
+            "guest.variant",
+            "must be 1 to 64 lowercase letters, digits, '.' or '-'",
+        );
+    }
+
+    match (spec.arch, spec.machine.kind) {
+        (Arch::X86_64, MachineType::Q35) | (Arch::Aarch64, MachineType::Virt) => {}
+        (Arch::X86_64, _) => p.add("machine.type", "x86_64 guests use the q35 machine"),
+        (Arch::Aarch64, _) => p.add("machine.type", "aarch64 guests use the virt machine"),
+    }
+    if !is_machine_version(&spec.machine.version) {
+        p.add(
+            "machine.version",
+            "must be a QEMU machine version such as 8.2",
+        );
+    }
+    if spec.arch == Arch::Aarch64 && matches!(spec.firmware, Firmware::Bios {}) {
+        p.add("firmware", "aarch64 guests need UEFI firmware");
+    }
+
+    if !(1..=MAX_CPUS).contains(&spec.cpu.count) {
+        p.add("cpu.count", format!("must be 1 to {MAX_CPUS}"));
+    }
+    if !is_cpu_model(&spec.cpu.model) {
+        p.add(
+            "cpu.model",
+            "must be `host` or a CPU model name of 1 to 64 letters, digits, '.', '_' or '-'",
+        );
+    }
+    if !(MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&spec.memory_mib) {
+        p.add(
+            "memory_mib",
+            format!("must be {MIN_MEMORY_MIB} to {MAX_MEMORY_MIB} MiB"),
+        );
+    }
+
+    check_devices(&mut p, spec);
+    p.0
+}
+
+fn check_name(p: &mut Problems, name: &str) {
+    if name.trim().is_empty() {
+        p.add("name", "must not be empty");
+    } else if name.trim() != name {
+        p.add("name", "must not start or end with spaces");
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        p.add(
+            "name",
+            format!("must be at most {MAX_NAME_CHARS} characters"),
+        );
+    }
+    if name.chars().any(char::is_control) {
+        p.add("name", "must not contain control characters");
+    }
+}
+
+fn check_devices(p: &mut Problems, spec: &VmSpec) {
+    if spec.disks.len() > MAX_DISKS {
+        p.add("disks", format!("at most {MAX_DISKS} disks"));
+    }
+    if spec.cdroms.len() > MAX_CDROMS {
+        p.add("cdroms", format!("at most {MAX_CDROMS} CD/DVD drives"));
+    }
+    if spec.nics.len() > MAX_NICS {
+        p.add("nics", format!("at most {MAX_NICS} network adapters"));
+    }
+
+    let mut ids = HashSet::new();
+    let mut boot_orders = HashSet::new();
+    let mut check_id = |p: &mut Problems, field: String, id: &str| {
+        if !is_device_id(id) {
+            p.add(
+                field,
+                format!("must be 1 to {MAX_ID_LEN} lowercase letters, digits or '-'"),
+            );
+        } else if !ids.insert(id.to_owned()) {
+            p.add(
+                field,
+                format!("the device id {id:?} is used more than once"),
+            );
+        }
+    };
+
+    let mut files = HashSet::new();
+    for (i, disk) in spec.disks.iter().enumerate() {
+        check_id(p, format!("disks[{i}].id"), &disk.id);
+        if !files.insert(disk.file.as_str().to_ascii_lowercase()) {
+            p.add(
+                format!("disks[{i}].file"),
+                "another disk uses the same file",
+            );
+        }
+        if let Some(order) = disk.boot_order
+            && !boot_orders.insert(order)
+        {
+            p.add(
+                format!("disks[{i}].boot_order"),
+                "another device has the same boot order",
+            );
+        }
+    }
+    for (i, cdrom) in spec.cdroms.iter().enumerate() {
+        check_id(p, format!("cdroms[{i}].id"), &cdrom.id);
+        if let Some(image) = &cdrom.image
+            && (image.is_empty()
+                || image.len() > MAX_HOST_PATH_LEN
+                || image.chars().any(char::is_control))
+        {
+            p.add(
+                format!("cdroms[{i}].image"),
+                "must be a path of 1 to 4096 bytes without control characters",
+            );
+        }
+        if let Some(order) = cdrom.boot_order
+            && !boot_orders.insert(order)
+        {
+            p.add(
+                format!("cdroms[{i}].boot_order"),
+                "another device has the same boot order",
+            );
+        }
+    }
+    let mut macs = HashSet::new();
+    for (i, nic) in spec.nics.iter().enumerate() {
+        check_id(p, format!("nics[{i}].id"), &nic.id);
+        if !macs.insert(nic.mac) {
+            p.add(
+                format!("nics[{i}].mac"),
+                "another adapter has the same MAC address",
+            );
+        }
+        match &nic.network {
+            NetworkAttachment::HostOnly { network } | NetworkAttachment::Private { network }
+                if !is_device_id(network) =>
+            {
+                p.add(
+                    format!("nics[{i}].network.network"),
+                    format!("must be a network name of 1 to {MAX_ID_LEN} lowercase letters, digits or '-'"),
+                );
+            }
+            NetworkAttachment::Bridged {
+                host_adapter: Some(adapter),
+            } if adapter.is_empty()
+                || adapter.len() > 64
+                || adapter.chars().any(|c| c.is_control() || c == '/') =>
+            {
+                p.add(
+                    format!("nics[{i}].network.host_adapter"),
+                    "must be an adapter name of 1 to 64 characters, without '/' or control characters",
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Lowercase ASCII letters, digits and '-', 1 to 32 long, starting with a letter or digit.
+fn is_device_id(id: &str) -> bool {
+    (1..=MAX_ID_LEN).contains(&id.len())
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_catalog_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+}
+
+fn is_cpu_model(model: &str) -> bool {
+    (1..=64).contains(&model.len())
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// `major.minor`, each one or two digits.
+fn is_machine_version(version: &str) -> bool {
+    let Some((major, minor)) = version.split_once('.') else {
+        return false;
+    };
+    [major, minor]
+        .iter()
+        .all(|n| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}

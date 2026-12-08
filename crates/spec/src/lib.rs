@@ -1,0 +1,307 @@
+//! The VM spec: what a virtual machine is.
+//!
+//! The spec is the source of truth for a VM. It describes the machine in vmcraft's own
+//! terms, independent of QEMU command-line flags and of the host OS, so the same spec
+//! can be launched on Linux, Windows or macOS hosts, moved between hosts inside a VM
+//! bundle, and later turned into live-migration or cloud-export settings.
+//!
+//! It is stored as JSON with a `spec_version` field. Reading a spec ([`VmSpec::from_json`])
+//! treats the text as hostile: the size is capped, unknown fields are refused, older
+//! versions are upgraded step by step, newer versions are refused with a clear message,
+//! and every value is validated (see [`VmSpec::problems`]).
+
+mod mac;
+mod path;
+mod upgrade;
+mod validate;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub use mac::{MacAddress, MacError};
+pub use path::{BundlePath, BundlePathError};
+pub use validate::Problem;
+
+/// The spec version this build writes, and the newest it can read.
+pub const SPEC_VERSION: u32 = 1;
+
+/// The largest spec accepted, in bytes. A real one is a few kilobytes.
+pub const MAX_SPEC_LEN: usize = 1024 * 1024;
+
+/// A virtual machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VmSpec {
+    /// The format version of this spec; see [`SPEC_VERSION`].
+    pub spec_version: u32,
+    /// Stable identity, kept when the VM is renamed or moved.
+    pub id: Uuid,
+    /// The name people see.
+    pub name: String,
+    pub guest: GuestOs,
+    pub arch: Arch,
+    pub machine: Machine,
+    pub cpu: Cpu,
+    /// Memory in MiB.
+    pub memory_mib: u64,
+    pub firmware: Firmware,
+    /// Whether the VM has a TPM 2.0 (provided by swtpm; Windows 11 needs one).
+    #[serde(default)]
+    pub tpm: bool,
+    #[serde(default)]
+    pub disks: Vec<Disk>,
+    #[serde(default)]
+    pub cdroms: Vec<Cdrom>,
+    #[serde(default)]
+    pub nics: Vec<Nic>,
+    #[serde(default)]
+    pub isolation: Isolation,
+}
+
+/// The guest operating system, used for defaults and guest-preparation profiles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestOs {
+    pub family: GuestFamily,
+    /// A catalog id such as `windows-11` or `ubuntu-24.04`, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GuestFamily {
+    Linux,
+    Windows,
+    Bsd,
+    Other,
+}
+
+/// The guest's CPU architecture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Arch {
+    #[serde(rename = "x86_64")]
+    X86_64,
+    #[serde(rename = "aarch64")]
+    Aarch64,
+}
+
+/// The virtual machine type, with its version pinned at creation so the guest sees the
+/// same hardware after QEMU is upgraded or the VM moves to another host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Machine {
+    #[serde(rename = "type")]
+    pub kind: MachineType,
+    /// The QEMU machine version, such as `8.2`.
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MachineType {
+    /// The modern PC chipset, for x86_64 guests.
+    Q35,
+    /// The generic Arm machine, for aarch64 guests.
+    Virt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cpu {
+    /// Number of virtual CPUs.
+    pub count: u32,
+    /// `host` passes the host CPU through (fastest, but ties the VM to similar hosts);
+    /// any other value names a baseline model such as `x86-64-v3`, which keeps the VM
+    /// movable between hosts.
+    pub model: String,
+}
+
+/// The firmware the VM boots with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Firmware {
+    // Empty braces rather than a unit variant, so serde refuses unknown fields here.
+    Bios {},
+    /// UEFI (OVMF on x86_64). Its variables live in the VM bundle.
+    Uefi {
+        secure_boot: bool,
+    },
+}
+
+/// A virtual disk, stored as a qcow2 file inside the VM bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Disk {
+    /// Device id, unique among the VM's devices (for example `disk0`).
+    pub id: String,
+    /// The disk file, relative to the bundle folder.
+    pub file: BundlePath,
+    pub bus: DiskBus,
+    /// Whether the guest is told this disk is solid-state.
+    #[serde(default)]
+    pub report_ssd: SsdReport,
+    /// Pass the guest's TRIM through, so freed space is returned to the host.
+    #[serde(default = "default_true")]
+    pub discard: bool,
+    /// Position in the boot order (lower boots first), if the VM may boot from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_order: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiskBus {
+    /// virtio-scsi: the default; reports SSDs and has mature discard support.
+    VirtioScsi,
+    /// virtio-blk: highest throughput, but can't report SSDs to the guest.
+    VirtioBlk,
+    Nvme,
+    Sata,
+}
+
+/// "Report as SSD to the guest": Automatic follows the host storage under the disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SsdReport {
+    #[default]
+    Automatic,
+    On,
+    Off,
+}
+
+/// A CD/DVD drive. The inserted image is a file on this host, so it is not part of the
+/// bundle and is ejected when the VM moves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cdrom {
+    pub id: String,
+    /// The inserted image's path on this host, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_order: Option<u32>,
+}
+
+/// A network adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nic {
+    pub id: String,
+    pub model: NicModel,
+    pub mac: MacAddress,
+    pub network: NetworkAttachment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NicModel {
+    VirtioNet,
+    /// Intel e1000e, for guests without virtio drivers (such as Windows before the
+    /// guest tools are installed).
+    E1000e,
+}
+
+/// What an adapter is connected to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum NetworkAttachment {
+    /// The VM reaches out through the host; nothing can reach it from outside.
+    Nat {},
+    /// The VM appears on the host's own network. The adapter is host-specific and is
+    /// checked again when the VM moves.
+    Bridged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_adapter: Option<String>,
+    },
+    /// The VM and this computer can talk to each other, nothing else.
+    HostOnly {
+        network: String,
+    },
+    /// VMs on the same private network can talk only to each other.
+    Private {
+        network: String,
+    },
+    Disconnected {},
+}
+
+/// The isolation preset chosen at creation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Isolation {
+    #[default]
+    Regular,
+    Isolated,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Why a spec could not be read or written.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SpecError {
+    #[error("the spec is larger than {MAX_SPEC_LEN} bytes")]
+    TooLarge,
+    #[error("the spec is not valid JSON (line {line}, column {column}): {message}")]
+    Json {
+        line: usize,
+        column: usize,
+        message: String,
+    },
+    #[error("the spec has no spec_version")]
+    MissingVersion,
+    #[error(
+        "the spec is version {found}, made by a newer vmcraft; this one reads up to version {supported}"
+    )]
+    NewerVersion { found: u64, supported: u32 },
+    #[error("spec version {found} is not one vmcraft ever wrote")]
+    UnknownVersion { found: u64 },
+    #[error("the spec doesn't have the expected shape: {0}")]
+    Shape(String),
+    #[error("the spec has {} problem(s): {}", .0.len(), validate::summary(.0))]
+    Invalid(Vec<Problem>),
+}
+
+impl VmSpec {
+    /// Reads a spec from JSON, upgrading an older version and validating every value.
+    pub fn from_json(text: &str) -> Result<Self, SpecError> {
+        if text.len() > MAX_SPEC_LEN {
+            return Err(SpecError::TooLarge);
+        }
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| SpecError::Json {
+            line: e.line(),
+            column: e.column(),
+            message: e.to_string(),
+        })?;
+        let value = upgrade::to_current(value)?;
+        let spec: Self =
+            serde_json::from_value(value).map_err(|e| SpecError::Shape(e.to_string()))?;
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    /// Writes the spec as pretty-printed JSON, after checking it is valid.
+    pub fn to_json(&self) -> Result<String, SpecError> {
+        self.validate()?;
+        let mut text =
+            serde_json::to_string_pretty(self).map_err(|e| SpecError::Shape(e.to_string()))?;
+        text.push('\n');
+        Ok(text)
+    }
+
+    /// Checks every value; fails with all problems found, not just the first.
+    pub fn validate(&self) -> Result<(), SpecError> {
+        let problems = self.problems();
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(SpecError::Invalid(problems))
+        }
+    }
+
+    /// Every problem with this spec, each with the field it concerns.
+    pub fn problems(&self) -> Vec<Problem> {
+        validate::problems(self)
+    }
+}
