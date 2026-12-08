@@ -209,6 +209,7 @@ fn a_suspended_vm_is_not_made_a_template() {
             version: 1,
             saved: 0,
             qemu: (8, 2),
+            devices: 2,
         })
         .unwrap();
     assert!(disabled(vm.run("vm.make-template", json!({}))).contains("suspended"));

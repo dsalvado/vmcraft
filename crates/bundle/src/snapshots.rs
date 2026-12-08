@@ -66,6 +66,10 @@ pub struct Snapshot {
     /// resumes the VM where it was instead of starting it shut down.
     #[serde(default)]
     pub memory: bool,
+    /// The engine's device layout when the memory was saved; see
+    /// [`crate::SuspendInfo::devices`].
+    #[serde(default = "crate::first_layout")]
+    pub devices: u32,
 }
 
 /// Why a snapshot tree is refused.
@@ -318,6 +322,7 @@ mod tests {
             description: String::new(),
             created: 1_765_000_000,
             memory: false,
+            devices: 2,
         }
     }
 

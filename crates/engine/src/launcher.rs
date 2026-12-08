@@ -9,6 +9,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use bundle::{Bundle, BundleError};
+use qmp::ga::{GaError, GuestAgent};
 use qmp::qapi::qmp::{StatusInfo, query_status, quit, system_powerdown};
 use qmp::{Client, QmpError};
 use spec::{Firmware as SpecFirmware, SsdReport, VmSpec};
@@ -63,11 +64,20 @@ pub enum LaunchError {
     SavedByNewer { saved: String, has: String },
     #[error("the VM's state could not be saved or loaded: {0}")]
     State(String),
+    #[error(
+        "the VM's saved state is from an earlier vmcraft whose virtual hardware differs, so it can't be loaded; discard the saved state to start the VM afresh"
+    )]
+    OtherDevices,
+    #[error(transparent)]
+    Agent(#[from] GaError),
     #[error("{TEMPLATE}")]
     Template,
     #[error(transparent)]
     Link(#[from] crate::linked::LinkError),
 }
+
+/// The guest agent's socket in a VM's runtime folder.
+pub const AGENT_SOCKET: &str = "agent.sock";
 
 /// Why a template can't be started or changed.
 pub const TEMPLATE: &str = "this VM is a template, which is never started or changed: clone it, or convert it back to a VM";
@@ -108,6 +118,9 @@ pub fn start(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
 /// [`RunningVm::cont`].
 pub fn resume(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
     let info = bundle.suspended()?.ok_or(LaunchError::NotSuspended)?;
+    if info.devices != cmdline::DEVICE_LAYOUT {
+        return Err(LaunchError::OtherDevices);
+    }
     if let Some(has) = host.qemu_version
         && has < info.qemu
     {
@@ -167,6 +180,7 @@ fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, Lau
     let (runtime_dir, lock) = prepare_runtime_dir(&host.runtime_root, spec)?;
     let qmp_socket = runtime_dir.join("qmp.sock");
     let tpm_socket = runtime_dir.join("swtpm.sock");
+    let agent_socket = runtime_dir.join(AGENT_SOCKET);
 
     let swtpm = match bundle.tpm_dir() {
         Some(state) => Some(start_swtpm(host, &state, &tpm_socket, &runtime_dir)?),
@@ -199,6 +213,7 @@ fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, Lau
         uefi_vars,
         tpm_socket: spec.tpm.then(|| tpm_socket.clone()),
         qmp_socket: qmp_socket.clone(),
+        agent_socket,
         accel: host.accel_for(spec.arch),
         sandbox: host.sandbox,
         incoming,
@@ -286,6 +301,32 @@ impl RunningVm {
 
     pub fn status(&mut self) -> Result<StatusInfo, LaunchError> {
         Ok(self.qmp.execute(&query_status {})?)
+    }
+
+    /// Whether a program in the guest has the guest agent's port open: the agent is
+    /// most likely running. Asks QEMU, never the guest, so it doesn't wait.
+    pub fn agent_connected(&mut self) -> Result<bool, LaunchError> {
+        let chardevs = self
+            .qmp
+            .execute_raw("query-chardev", serde_json::json!({}))?;
+        Ok(chardevs
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| {
+                c.get("label").and_then(serde_json::Value::as_str) == Some(cmdline::AGENT_CHARDEV)
+            })
+            .and_then(|c| c.get("frontend-open"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false))
+    }
+
+    /// A session with the guest agent; each call waits up to `timeout` for the guest.
+    pub fn guest_agent(&self, timeout: Duration) -> Result<GuestAgent<UnixStream>, LaunchError> {
+        Ok(GuestAgent::connect_unix(
+            &self.runtime_dir.join(AGENT_SOCKET),
+            timeout,
+        )?)
     }
 
     /// Stops the guest's CPUs; its state stays in memory.
@@ -524,7 +565,7 @@ fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<(PathBuf, File), La
     if UnixStream::connect(&qmp_socket).is_ok() {
         return Err(LaunchError::AlreadyRunning);
     }
-    for name in ["qmp.sock", "swtpm.sock"] {
+    for name in ["qmp.sock", "swtpm.sock", AGENT_SOCKET] {
         let path = dir.join(name);
         match fs::remove_file(&path) {
             Ok(()) => {}

@@ -2,8 +2,8 @@
 
 **8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is under way, broken into
 M1.1 to M1.9 in execution-plan.md; all nine are done except status-bar job progress, deferred
-(see M1.9 below). M2 (networking phase 1) is next, broken into M2.1 to M2.11 in
-execution-plan.md.**
+(see M1.9 below). M2 (networking phase 1) is under way, broken into M2.1 to M2.11 in
+execution-plan.md; M2.1 is done, M2.2 (named networks) is next.**
 
 | Task | State |
 | --- | --- |
@@ -33,5 +33,6 @@ execution-plan.md.**
 | M1.7 Templates (`engine::template`, `vm.make-template`, `template.list`, `template.to-vm`) | Done: a `template` flag in the spec (written only when set); the engine refuses to start, snapshot, revert or delete snapshots of a template, and the UI greys those out; Make Template keeps the disks and snapshots, or flattens each chain into one image (`qemu-img convert`, under the undo journal) and removes the snapshots; Convert to VM turns it back (M1.8 will refuse it while linked clones exist) |
 | M1.8 Clones (`engine::clone`, `engine::linked`, `vm.clone`) | Done: full clones (each disk's whole chain copied into one standalone image; new id, name and MAC addresses, UEFI variables copied, fresh TPM, no snapshots; suspended source refused; a failure removes the half-made clone) and linked clones of templates (`linked`: overlays whose lowest image stores the marker `template:<id>/<disk>`; the template is found in the library by id and checked each time; every chain is handed to QEMU and `qemu-img` whole, as `json:` names; snapshots of a linked clone, deleting them included, and a crash part-way through; the template records its clones and Convert to VM is refused while one is built on it; a linked clone becomes a template only flattened). New VM from template is `vm.clone` on a template, in the CLI and REST API like every command |
 | M1.9 Interface (`ui-egui::dialogs`) | Done: Take Snapshot (name, description, include memory), the Snapshot Manager (the tree with "You are here", Take, Revert and Delete after asking, Clone; it comes back after each), the Clone wizard (full or linked, name, folder; a snapshot can be cloned, also while the VM runs, through `vm.clone`'s new `snapshot` argument), Make Template (keep or flatten), Suspend and Resume on the toolbar, VM menu and summary page (whose buttons follow the state: running or off, suspended, template), and "(template)" in the library. **Deferred:** job progress in the status bar. Every backend call is synchronous today, so there is nothing to show progress of; it comes with the host agent's job API (long commands run as jobs the window polls), needed by M7 moves at the latest |
+| M2.1 Guest agent channel (`qmp::ga`, the agent port in `cmdline`) | Done: every VM has the guest agent's virtio-serial port on `agent.sock`; `GuestAgent` syncs with `guest-sync-delimited` and treats the guest as hostile (caps, one deadline per call); `guest-ping`, `guest-info`, `guest-network-get-interfaces`; `vm.status` reports `guest_agent` from `query-chardev`, without waiting on the guest. The new device set is device layout 2: suspends and memory snapshots record their layout, and older saved states are refused on resume and left unloaded on revert. Not yet tested against a real `qemu-ga` (no guest image with one here); M2.9 adds that test |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

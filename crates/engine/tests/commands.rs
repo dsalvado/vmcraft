@@ -266,7 +266,10 @@ fn a_vm_runs_from_creation_to_power_off_through_commands() {
         Availability::Disabled("The VM is already running.".into())
     );
     let status = registry.run(&mut engine, "vm.status", &arguments).unwrap();
-    assert_eq!(status, json!({"state": "running", "running": true}));
+    assert_eq!(
+        status,
+        json!({"state": "running", "running": true, "guest_agent": false})
+    );
     assert_eq!(
         registry.availability(&engine, "vm.snapshot", &arguments),
         Availability::Enabled

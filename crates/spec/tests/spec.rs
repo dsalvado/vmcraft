@@ -296,3 +296,9 @@ fn every_problem_is_reported_at_once() {
         "{message}"
     );
 }
+
+#[test]
+fn ids_vmcraft_uses_itself_are_refused() {
+    let fields = problem_fields(read_changed(|v| v["cdroms"][0]["id"] = json!("scsi0")));
+    assert_eq!(fields, ["cdroms[0].id"]);
+}

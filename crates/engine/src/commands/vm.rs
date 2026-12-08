@@ -166,7 +166,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "vm.status",
             label: "Status",
-            description: "Reports whether the VM is running, paused or stopped.",
+            description: "Reports whether the VM is running, paused, stopped or suspended, and whether its guest agent is connected.",
             shortcut: None,
             params: &[BUNDLE],
             enabled: always,
@@ -346,6 +346,7 @@ fn suspend(engine: &mut Engine, params: &Params) -> Output {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs()),
                 qemu,
+                devices: crate::cmdline::DEVICE_LAYOUT,
             };
             bundle.save_suspended(&info).map_err(CommandError::failed)
         });
@@ -667,7 +668,8 @@ fn status(engine: &mut Engine, params: &Params) -> Output {
         Some(vm) => {
             let status = vm.status().map_err(CommandError::failed)?;
             let state = serde_json::to_value(status.status).map_err(CommandError::failed)?;
-            Ok(json!({"state": state, "running": status.running}))
+            let agent = vm.agent_connected().map_err(CommandError::failed)?;
+            Ok(json!({"state": state, "running": status.running, "guest_agent": agent}))
         }
     }
 }

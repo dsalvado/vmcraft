@@ -379,6 +379,7 @@ fn a_suspended_vm_keeps_its_saved_state_until_discarded() {
         version: SuspendInfo::VERSION,
         saved: 1_765_000_000,
         qemu: (8, 2),
+        devices: 2,
     };
     // Not complete until QEMU has written the memory.
     assert!(matches!(
@@ -440,4 +441,11 @@ fn a_bad_suspend_record_is_refused() {
         );
         assert!(bundle.verify_files().is_err());
     }
+}
+
+#[test]
+fn a_suspend_record_from_before_device_layouts_is_layout_1() {
+    let info: bundle::SuspendInfo =
+        serde_json::from_str(r#"{"version": 1, "saved": 5, "qemu": [8, 2]}"#).unwrap();
+    assert_eq!(info.devices, 1);
 }

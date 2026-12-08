@@ -16,6 +16,8 @@ pub const MAX_CDROMS: usize = 4;
 pub const MAX_NICS: usize = 16;
 const MAX_ID_LEN: usize = 32;
 const MAX_HOST_PATH_LEN: usize = 4096;
+/// Device ids vmcraft gives devices of its own (the SCSI controller).
+const RESERVED_IDS: &[&str] = &["scsi0"];
 
 /// One thing wrong with a spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,7 +142,9 @@ fn check_devices(p: &mut Problems, spec: &VmSpec) {
     let mut ids = HashSet::new();
     let mut boot_orders = HashSet::new();
     let mut check_id = |p: &mut Problems, field: String, id: &str| {
-        if !is_device_id(id) {
+        if RESERVED_IDS.contains(&id) {
+            p.add(field, format!("{id:?} is used by vmcraft itself"));
+        } else if !is_device_id(id) {
             p.add(
                 field,
                 format!("must be 1 to {MAX_ID_LEN} lowercase letters, digits or '-'"),

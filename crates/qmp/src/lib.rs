@@ -19,6 +19,8 @@
 //!   counted.
 //!
 //! The client is synchronous: one thread owns it per VM.
+//!
+//! [`ga`] is the guest agent's client, which shares QMP's framing.
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -27,6 +29,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub use qapi;
+
+pub mod ga;
 
 /// The longest line accepted from QEMU. The largest normal reply, the full schema from
 /// `query-qmp-schema`, is well under 1 MiB.

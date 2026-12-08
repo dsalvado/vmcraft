@@ -26,6 +26,7 @@ fn snapshot(n: u8, parent: Option<u8>, memory: bool) -> Snapshot {
         description: "Before updates".into(),
         created: 1_765_000_000,
         memory,
+        devices: 2,
     }
 }
 

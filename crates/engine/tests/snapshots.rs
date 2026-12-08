@@ -427,6 +427,7 @@ fn an_interrupted_snapshot_is_undone_by_check_files() {
         description: String::new(),
         created: 0,
         memory: false,
+        devices: 2,
     })
     .unwrap();
     bundle.save_snapshots(&tree).unwrap();
@@ -583,6 +584,7 @@ fn reverting_a_suspended_vm_drops_its_saved_state() {
             version: bundle::SuspendInfo::VERSION,
             saved: 0,
             qemu: (8, 2),
+            devices: 2,
         })
         .unwrap();
     registry
@@ -620,5 +622,52 @@ fn reverting_needs_a_snapshot_the_vm_has() {
         Err(CommandError::Failed(format!(
             "The VM has no snapshot {unknown}."
         )))
+    );
+}
+
+#[test]
+fn memory_saved_with_other_devices_is_left_unloaded() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    // No disks, so nothing runs `qemu-img`; `false` fails loudly if anything does.
+    let mut engine = engine_with(&dir, Some(PathBuf::from("/bin/false")));
+    let created = registry
+        .run(
+            &mut engine,
+            "vm.create",
+            &args(json!({"folder": dir.path(), "name": "Old", "disk-gib": 0})),
+        )
+        .unwrap();
+    let root = PathBuf::from(created["bundle"].as_str().unwrap());
+    let taken = registry
+        .run(&mut engine, "vm.snapshot", &args(json!({"bundle": root})))
+        .unwrap();
+    let id = taken["snapshot"]["id"].as_str().unwrap().to_owned();
+
+    // As an earlier vmcraft left it: memory saved, with no layout recorded.
+    let bundle = Bundle::open(&root).unwrap();
+    let folder = bundle.snapshot_dir(id.parse().unwrap()).unwrap();
+    fs::write(folder.join(bundle::MEMORY_FILE), b"ram").unwrap();
+    let file = root.join("snapshots.json");
+    let mut tree: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let entry = &mut tree["snapshots"][0];
+    entry["memory"] = json!(true);
+    entry.as_object_mut().unwrap().remove("devices");
+    fs::write(&file, tree.to_string()).unwrap();
+
+    let reverted = registry
+        .run(
+            &mut engine,
+            "snapshot.revert",
+            &args(json!({"bundle": root, "snapshot": id})),
+        )
+        .unwrap();
+    assert_eq!(reverted["running"], false);
+    assert!(
+        reverted["warning"]
+            .as_str()
+            .unwrap()
+            .contains("virtual hardware differs"),
+        "{reverted}"
     );
 }

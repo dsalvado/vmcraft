@@ -274,6 +274,14 @@ the saved state stays until `vm.discard-state` throws it away. While suspended, 
 can't be started cold or snapshotted. UEFI variables and TPM state travel in the saved
 state itself.
 
+A saved state loads only into the same devices. Every VM gets devices beyond its spec
+(the SCSI controller, the guest agent port), so `cmdline::DEVICE_LAYOUT` numbers that
+set and is raised whenever it changes (2 since M2.1). Suspend records and snapshots
+with memory store it (`devices`; records from before are layout 1). Resuming a state
+of another layout is refused (`LaunchError::OtherDevices`, discard the saved state);
+reverting to such a snapshot restores its disks and leaves the VM shut down with a
+warning.
+
 Import opens each source file with `O_NOFOLLOW` and re-checks it is a regular file, so
 a file swapped for a link after `verify_files` can't redirect the copy. (Windows hosts
 will need `FILE_FLAG_OPEN_REPARSE_POINT` in v1.1.) At launch, QEMU opens the disks
@@ -290,6 +298,21 @@ most 1,024 queued events. Events are kept as raw JSON so ones newer than the sch
 still arrive; `execute_raw` runs commands the schema doesn't know. It is synchronous:
 one thread owns the client for each VM. Tests run against a scripted fake QEMU, plus an
 ignored test against real QEMU that the CI `qemu` job runs.
+
+### Guest agent
+
+Every VM has a virtio-serial port named `org.qemu.guest_agent.0`, whose host end is
+`agent.sock` in the VM's runtime folder (chardev `agent_chr`; vmcraft's own device ids
+contain `_`, which spec ids can't, and the spec refuses `scsi0`). `qmp::ga::GuestAgent`
+talks to `qemu-ga` there. Its protocol has no command ids, so each session starts with
+`guest-sync-delimited`: a 0xFF byte resets the agent's parser, and everything before
+the agent's 0xFF and the session's id is stale. Everything from the guest is hostile:
+1 MiB lines, 4 MiB of stale output at most, one deadline per call (a trickling guest
+can't stretch it), and replies parsed into capped shapes (64 interfaces, 64 addresses
+each, addresses and prefixes checked, MACs normalised). `vm.status` reports
+`guest_agent` from QEMU's `query-chardev` (`frontend-open`: the guest has the port
+open), never by asking the guest, so it never waits; commands that need the agent
+(addresses in M2.9) open a session with a short timeout.
 
 ## Launching a VM
 

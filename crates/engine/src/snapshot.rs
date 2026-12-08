@@ -202,8 +202,12 @@ pub struct Reverted {
     pub snapshot: Snapshot,
     /// The images the VM writes to now, in spec order.
     pub images: Vec<BundlePath>,
-    /// The snapshot's saved memory, to start the VM from, when it has one.
+    /// The snapshot's saved memory, to start the VM from, when it has one that this
+    /// vmcraft's devices can load.
     pub memory: Option<PathBuf>,
+    /// The snapshot saved memory, but with other devices ([`crate::cmdline::DEVICE_LAYOUT`]),
+    /// so the VM is left shut down.
+    pub memory_unusable: bool,
 }
 
 /// Returns the shut-down VM in `bundle` to snapshot `target`: its disks get new empty
@@ -250,11 +254,12 @@ pub fn revert(
         return Err(error);
     }
     remove_unused(bundle, &left, false);
-    let memory = snapshot
-        .memory
+    let usable = snapshot.devices == crate::cmdline::DEVICE_LAYOUT;
+    let memory = (snapshot.memory && usable)
         .then(|| bundle.snapshot_dir(target).map(|dir| dir.join(MEMORY_FILE)))
         .flatten();
     Ok(Reverted {
+        memory_unusable: snapshot.memory && !usable,
         snapshot,
         images: overlays.into_iter().map(|o| o.image).collect(),
         memory,
@@ -428,6 +433,7 @@ impl Plan {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
             memory,
+            devices: crate::cmdline::DEVICE_LAYOUT,
         };
         let mut after = before;
         after.take(snapshot.clone())?;
@@ -623,6 +629,7 @@ mod tests {
             description: String::new(),
             created: 0,
             memory: false,
+            devices: 2,
         };
         tree.take(first.clone()).unwrap();
         assert_eq!(next_name(&tree), "Snapshot 3", "2 is taken");

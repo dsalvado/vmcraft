@@ -176,6 +176,14 @@ fn revert_to(engine: &mut Engine, params: &Params) -> Output {
         "images": reverted.images.iter().map(|i| i.as_str()).collect::<Vec<_>>(),
         "running": false,
     });
+    if reverted.memory_unusable
+        && let Some(object) = result.as_object_mut()
+    {
+        object.insert(
+            "warning".into(),
+            json!("Reverted, but the snapshot's memory was saved by an earlier vmcraft whose virtual hardware differs, so the VM is shut down."),
+        );
+    }
     if let Some(memory) = reverted.memory {
         let started =
             launcher::start_from_state(&bundle, &engine.host, &memory).and_then(|mut vm| {

@@ -50,6 +50,8 @@ pub struct Launch<'a> {
     /// swtpm's control socket, for VMs with a TPM.
     pub tpm_socket: Option<PathBuf>,
     pub qmp_socket: PathBuf,
+    /// The guest agent's socket: the host end of its virtio-serial port.
+    pub agent_socket: PathBuf,
     pub accel: Accel,
     /// Run QEMU under its seccomp sandbox.
     pub sandbox: bool,
@@ -69,6 +71,20 @@ pub enum CmdlineError {
     #[error("internal: {0}")]
     Internal(&'static str),
 }
+
+/// The version of the device set every VM gets beyond its spec (controllers, the guest
+/// agent port). QEMU can load a saved memory state only into the same devices, so saved
+/// states record this and are refused when it changed. Raise it with every such change.
+///
+/// - 1: M1 (no guest agent port).
+/// - 2: M2.1 adds the guest agent's virtio-serial port.
+pub const DEVICE_LAYOUT: u32 = 2;
+
+/// The chardev behind the guest agent's port. Ids with `_` can't clash with spec device
+/// ids, which never contain one.
+pub const AGENT_CHARDEV: &str = "agent_chr";
+/// The guest agent's port name, which `qemu-ga` looks for.
+pub const AGENT_PORT: &str = "org.qemu.guest_agent.0";
 
 /// The QEMU node name of the disk at `index` in the spec, as the VM starts. Node names
 /// are made from the disk's place, not its id: QEMU allows 31 characters and a disk id
@@ -128,8 +144,29 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
 
     storage(&mut args, launch)?;
     network(&mut args, spec)?;
+    guest_agent(&mut args, launch)?;
     tpm(&mut args, launch)?;
     Ok(args.0)
+}
+
+/// The guest agent's port: a virtio-serial controller with one port, whose host end is a
+/// socket vmcraft connects to when it needs the agent.
+fn guest_agent(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
+    args.push("-chardev");
+    args.push(format!(
+        "socket,id={AGENT_CHARDEV},path={},server=on,wait=off",
+        escape(utf8(&launch.agent_socket)?)
+    ));
+    args.json(
+        "-device",
+        &json!({"driver": "virtio-serial-pci", "id": "agent_serial"}),
+    );
+    args.json(
+        "-device",
+        &json!({"driver": "virtserialport", "bus": "agent_serial.0", "nr": 1,
+                "chardev": AGENT_CHARDEV, "name": AGENT_PORT, "id": "agent_port"}),
+    );
+    Ok(())
 }
 
 #[derive(Default)]
@@ -471,6 +508,7 @@ mod tests {
             uefi_vars: Some("/vms/My, VM.vmcraft/nvram/uefi-vars.fd".into()),
             tpm_socket: Some("/run/vm,1/swtpm.sock".into()),
             qmp_socket: "/run/vm,1/qmp.sock".into(),
+            agent_socket: "/run/vm,1/agent.sock".into(),
             accel,
             sandbox: true,
             incoming: false,
@@ -525,13 +563,40 @@ mod tests {
             .collect();
         assert_eq!(
             drivers,
-            ["virtio-scsi-pci", "scsi-hd", "ide-cd", "e1000e", "tpm-crb"]
+            [
+                "virtio-scsi-pci",
+                "scsi-hd",
+                "ide-cd",
+                "e1000e",
+                "virtio-serial-pci",
+                "virtserialport",
+                "tpm-crb"
+            ]
         );
         assert_eq!(devices[1]["rotation_rate"], 1);
         assert_eq!(devices[1]["bootindex"], 1);
         assert_eq!(devices[2]["bootindex"], 2);
         assert_eq!(devices[3]["mac"], "52:54:00:3a:9c:01");
         assert_eq!(values(&args, "-netdev"), ["user,id=net0"]);
+    }
+
+    #[test]
+    fn every_vm_gets_the_guest_agent_port() {
+        let spec = spec_with(|_| {});
+        let args = args_for(&spec, &firmware(true), Accel::Kvm).unwrap();
+        assert!(
+            values(&args, "-chardev")
+                .contains(&"socket,id=agent_chr,path=/run/vm,,1/agent.sock,server=on,wait=off"),
+            "{args:?}"
+        );
+        let devices = json_values(&args, "-device");
+        let port = devices
+            .iter()
+            .find(|d| d["driver"] == "virtserialport")
+            .unwrap();
+        assert_eq!(port["name"], AGENT_PORT);
+        assert_eq!(port["chardev"], AGENT_CHARDEV);
+        assert_eq!(port["bus"], "agent_serial.0");
     }
 
     #[test]
@@ -544,6 +609,7 @@ mod tests {
             chardevs,
             [
                 "socket,id=qmp,path=/run/vm,,1/qmp.sock,server=on,wait=off",
+                "socket,id=agent_chr,path=/run/vm,,1/agent.sock,server=on,wait=off",
                 "socket,id=tpm0-chr,path=/run/vm,,1/swtpm.sock"
             ]
         );
@@ -598,6 +664,7 @@ mod tests {
             uefi_vars: Some("/vm/nvram/uefi-vars.fd".into()),
             tpm_socket: Some("/run/swtpm.sock".into()),
             qmp_socket: "/run/qmp.sock".into(),
+            agent_socket: "/run/agent.sock".into(),
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -678,6 +745,7 @@ mod tests {
             uefi_vars: Some("/vm/nvram/uefi-vars.fd".into()),
             tpm_socket: Some("/run/swtpm.sock".into()),
             qmp_socket: "/run/qmp.sock".into(),
+            agent_socket: "/run/agent.sock".into(),
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -775,6 +843,8 @@ mod tests {
                 "virtio-blk-pci",
                 "scsi-cd",
                 "e1000e",
+                "virtio-serial-pci",
+                "virtserialport",
                 "tpm-tis-device"
             ]
         );

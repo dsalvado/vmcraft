@@ -201,6 +201,7 @@ fn a_vm_with_a_snapshot_runs_on_the_chain_vmcraft_gives() {
         description: String::new(),
         created: 0,
         memory: false,
+        devices: engine::cmdline::DEVICE_LAYOUT,
     })
     .unwrap();
     bundle.save_snapshots(&tree).unwrap();
@@ -376,6 +377,7 @@ fn a_resumed_vm_has_the_memory_it_was_suspended_with() {
             version: bundle::SuspendInfo::VERSION,
             saved: 0,
             qemu: host.qemu_version.unwrap(),
+            devices: engine::cmdline::DEVICE_LAYOUT,
         })
         .unwrap();
     vm.power_off().unwrap();
@@ -465,4 +467,54 @@ fn reverting_to_a_snapshot_with_memory_brings_the_memory_back() {
     assert!(dump(&mut vm, "again.bin") == at_snapshot);
     vm.power_off().unwrap();
     bundle.verify_files().unwrap();
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn every_vm_has_a_guest_agent_port_that_waits_for_the_guest() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+        }),
+    );
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    // The guest has no OS, so nothing opens the port: QEMU says so without asking it...
+    assert!(!vm.agent_connected().unwrap());
+    // ...and a session gives up after its timeout instead of hanging.
+    let started = std::time::Instant::now();
+    let error = vm.guest_agent(Duration::from_millis(500)).unwrap_err();
+    assert!(
+        matches!(error, LaunchError::Agent(qmp::ga::GaError::NoAnswer)),
+        "{error:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // The VM still runs, and the port can be tried again.
+    assert!(vm.status().unwrap().running);
+    assert!(vm.guest_agent(Duration::from_millis(100)).is_err());
+    vm.power_off().unwrap();
+}
+
+#[test]
+fn a_state_saved_with_other_devices_is_not_loaded() {
+    let dir = TempDir::new().unwrap();
+    let bundle = Bundle::create(&dir.path().join("Old.vmcraft"), small_spec(|_| {})).unwrap();
+    std::fs::write(bundle.prepare_suspend().unwrap(), b"state").unwrap();
+    bundle
+        .save_suspended(&bundle::SuspendInfo {
+            version: bundle::SuspendInfo::VERSION,
+            saved: 0,
+            qemu: (8, 2),
+            devices: 1,
+        })
+        .unwrap();
+    let mut host = Host::empty(dir.path().join("run"));
+    host.qemu_version = Some((8, 2));
+    assert!(matches!(
+        launcher::resume(&bundle, &host),
+        Err(LaunchError::OtherDevices)
+    ));
 }

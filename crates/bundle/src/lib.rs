@@ -122,6 +122,16 @@ pub struct SuspendInfo {
     pub saved: u64,
     /// The QEMU version (major, minor) that saved it: an older one can't load it.
     pub qemu: (u32, u32),
+    /// The engine's device layout when it was saved (`engine::cmdline::DEVICE_LAYOUT`):
+    /// the state loads only into the same devices. Records from before it was kept
+    /// were saved with layout 1.
+    #[serde(default = "first_layout")]
+    pub devices: u32,
+}
+
+/// The device layout of saved states recorded before layouts were.
+pub fn first_layout() -> u32 {
+    1
 }
 
 impl SuspendInfo {
