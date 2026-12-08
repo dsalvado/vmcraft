@@ -32,6 +32,8 @@ const MAX_EXTENSIONS: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
     pub version: u32,
+    /// The disk's size as the guest sees it, in bytes.
+    pub size: u64,
     /// The backing file name exactly as stored, if there is one.
     pub backing_file: Option<String>,
 }
@@ -71,6 +73,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<Header, Qcow2Error> {
     }
     let backing_offset = be_u64(bytes, 8).ok_or(Qcow2Error::Damaged("too short"))?;
     let backing_size = be_u32(bytes, 16).ok_or(Qcow2Error::Damaged("too short"))?;
+    let size = be_u64(bytes, 24).ok_or(Qcow2Error::Damaged("too short"))?;
 
     // Version 2 headers are 72 bytes with no feature fields and no extensions list
     // length; version 3 adds both.
@@ -110,6 +113,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<Header, Qcow2Error> {
     };
     Ok(Header {
         version,
+        size,
         backing_file,
     })
 }
@@ -173,6 +177,7 @@ mod tests {
             parse_header(PLAIN_V3),
             Ok(Header {
                 version: 3,
+                size: 1 << 20,
                 backing_file: None
             })
         );

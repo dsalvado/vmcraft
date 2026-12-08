@@ -17,6 +17,7 @@ pub mod host;
 #[cfg(unix)]
 pub mod launcher;
 pub mod library;
+pub mod snapshot;
 
 #[cfg(unix)]
 pub use engine_state::Engine;

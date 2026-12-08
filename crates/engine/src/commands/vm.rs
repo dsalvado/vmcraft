@@ -211,15 +211,6 @@ pub fn commands() -> Vec<Command> {
             "Saves the running VM's memory to disk and stops it, to resume later.",
             "M1",
         ),
-        Command {
-            shortcut: Some("Ctrl+M"),
-            ..planned(
-                "vm.snapshot",
-                "Take Snapshot",
-                "Saves the VM's current state as a snapshot you can return to.",
-                "M1",
-            )
-        },
         planned(
             "vm.clone",
             "Clone",
@@ -274,14 +265,15 @@ fn planned(
 }
 
 /// The VM id named by the `bundle` argument, if it names a readable bundle.
-fn vm_id(arguments: &Map<String, Value>) -> Option<Uuid> {
+pub(super) fn vm_id(arguments: &Map<String, Value>) -> Option<Uuid> {
     let path = arguments.get("bundle")?.as_str()?;
     Bundle::open(Path::new(path)).ok().map(|b| b.spec().id)
 }
 
-const ELSEWHERE: &str = "The VM is running in another vmcraft process; control it from there.";
+pub(super) const ELSEWHERE: &str =
+    "The VM is running in another vmcraft process; control it from there.";
 
-fn when_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+pub(super) fn when_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
     match vm_id(arguments) {
         Some(id) if engine.is_running(&id) => Err("The VM is already running.".into()),
         Some(id) if engine.is_running_elsewhere(&id) => Err(ELSEWHERE.into()),
@@ -298,7 +290,7 @@ fn when_running(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), S
     }
 }
 
-fn open(params: &Params) -> Result<Bundle, CommandError> {
+pub(super) fn open(params: &Params) -> Result<Bundle, CommandError> {
     let path = params
         .path("bundle")
         .ok_or_else(|| CommandError::Failed("bundle is required".into()))?;

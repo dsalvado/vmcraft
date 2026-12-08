@@ -1,7 +1,7 @@
 # Status
 
 **8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is under way, broken into
-M1.1 to M1.9 in execution-plan.md; M1.1 and M1.2 are done, M1.3 (disk-only snapshots) is next.**
+M1.1 to M1.9 in execution-plan.md; M1.1 to M1.3 are done, M1.4 (snapshots of a running VM) is next.**
 
 | Task | State |
 | --- | --- |
@@ -15,7 +15,7 @@ M1.1 to M1.9 in execution-plan.md; M1.1 and M1.2 are done, M1.3 (disk-only snaps
 | M0.2 VM bundle format (`bundle` crate) | Done |
 | M0.3 QMP client (`qmp` crate) | Done |
 | M0.4 QEMU launcher (`engine` crate) | Done |
-| M0.5 Command registry (`engine::commands`) | Done (25 commands since M0.11: 13 ready, 12 planned) |
+| M0.5 Command registry (`engine::commands`) | Done (26 commands since M1.3: 15 ready, 11 planned) |
 | M0.6 CLI (`apps/cli`, binary `vmcraft-cli` since M0.8) | Done; VMs run in the foreground until M0.7 |
 | M0.7 Host agent (`agent` crate, `vmcraft-agent` binary) | Done; polkit checks moved to M2 (see architecture.md) |
 | M0.8 UI shell (`ui-egui`, `apps/desktop`, binary `vmcraft`) on craft-ui | Done: menus, toolbar, library, Home and VM tabs, summary page, status bar; every control bound to a command id (checked by `ui-egui/tests/bindings.rs`). Build info moved to M0.9 |
@@ -24,5 +24,6 @@ M1.1 to M1.9 in execution-plan.md; M1.1 and M1.2 are done, M1.3 (disk-only snaps
 | M0.11 Library (`engine::library`, `vm.open`, `library.list`, `library.remove`) | Done: `library.json` in the user's data folder; the desktop library panel and File › Open (native folder dialog) |
 | M1.1 Snapshot tree in the bundle (`bundle::snapshots`) | Done: `snapshots.json` and `snapshots/<id>/`; `verify_files` accepts a backing file only where the tree puts one; import carries the tree; `vm.verify` reports the count |
 | M1.2 Explicit backing chains (`Bundle::disk_chains`, `cmdline`) | Done: every layer is its own `-blockdev` node with `backing` set by vmcraft, snapshot layers read-only; node names fit QEMU's 31-character limit (a 32-character disk id used to overflow it) |
+| M1.3 Disk-only snapshots (`engine::snapshot`, `vm.snapshot`, `snapshot.list`) | Done for shut-down VMs: overlays made with `qemu-img create -u` (size from the header vmcraft reads, so qemu-img never opens a backing file); a failure undoes every step. A crash between saving the tree and the spec is reported by `vm.verify`; repairing it comes with M1.6 |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

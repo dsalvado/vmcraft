@@ -267,6 +267,12 @@ fn a_vm_runs_from_creation_to_power_off_through_commands() {
     );
     let status = registry.run(&mut engine, "vm.status", &arguments).unwrap();
     assert_eq!(status, json!({"state": "running", "running": true}));
+    assert_eq!(
+        registry.availability(&engine, "vm.snapshot", &arguments),
+        Availability::Disabled(
+            "Shut down the VM first: this version takes snapshots of shut-down VMs only.".into()
+        )
+    );
 
     // Another process (here, another engine) sees it running but can't control it.
     let mut other = Engine::new(Host::empty(dir.path().join("run")));
@@ -292,6 +298,17 @@ fn a_vm_runs_from_creation_to_power_off_through_commands() {
         registry.run(&mut engine, "vm.status", &arguments).unwrap()["state"],
         "stopped"
     );
+    // A snapshot, then the VM starts again on its new overlay.
+    let taken = registry
+        .run(&mut engine, "vm.snapshot", &arguments)
+        .unwrap();
+    assert_eq!(taken["snapshot"]["name"], "Snapshot 1");
+    registry
+        .run(&mut engine, "vm.power-on", &arguments)
+        .unwrap();
+    registry
+        .run(&mut engine, "vm.power-off", &arguments)
+        .unwrap();
 }
 
 #[test]

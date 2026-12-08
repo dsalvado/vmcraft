@@ -1,0 +1,256 @@
+//! Taking snapshots of shut-down VMs through the registry.
+//!
+//! Tests that make real overlays need `qemu-img` and are ignored by default (CI's `qemu`
+//! job runs them); the ones about failures use a stand-in `qemu-img` and run anywhere.
+
+// This whole file is test code; clippy.toml's test exemptions only cover #[test] fns.
+#![cfg(unix)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use bundle::{Bundle, read_header};
+use engine::Engine;
+use engine::commands::{CommandError, Registry};
+use engine::host::Host;
+use serde_json::{Map, Value, json};
+use tempfile::TempDir;
+
+const PLAIN: &[u8] = include_bytes!("../../bundle/tests/data/plain-v3.qcow2");
+
+fn args(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+fn engine_with(dir: &TempDir, qemu_img: Option<PathBuf>) -> Engine {
+    let mut host = Host::empty(dir.path().join("run"));
+    host.qemu_version = Some((8, 2));
+    host.qemu_img = qemu_img;
+    Engine::new(host)
+}
+
+/// A shut-down VM with one disk (a small qcow2 image) and UEFI variables.
+fn vm(registry: &Registry, engine: &mut Engine, dir: &TempDir) -> PathBuf {
+    let created = registry
+        .run(
+            engine,
+            "vm.create",
+            &args(json!({"folder": dir.path(), "name": "Snap", "disk-gib": 0})),
+        )
+        .unwrap();
+    let root = PathBuf::from(created["bundle"].as_str().unwrap());
+    let mut bundle = Bundle::open(&root).unwrap();
+    let mut spec = bundle.spec().clone();
+    spec.disks.push(
+        serde_json::from_value(json!({"id": "disk0", "file": "disks/disk0.qcow2",
+            "bus": "virtio-scsi", "report_ssd": "automatic", "discard": true, "boot_order": 1}))
+        .unwrap(),
+    );
+    bundle.save_spec(spec).unwrap();
+    fs::create_dir_all(root.join("disks")).unwrap();
+    fs::write(root.join("disks/disk0.qcow2"), PLAIN).unwrap();
+    fs::create_dir_all(root.join("nvram")).unwrap();
+    fs::write(root.join("nvram/uefi-vars.fd"), b"vars before").unwrap();
+    root
+}
+
+/// Every file under `root`, relative, sorted.
+fn tree_of(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.push(
+                    path.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn real_qemu_img() -> PathBuf {
+    Host::detect().qemu_img.expect("qemu-img")
+}
+
+#[test]
+#[ignore = "needs qemu-img; run with --ignored"]
+fn snapshots_freeze_the_disks_and_stack_up() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, Some(real_qemu_img()));
+    let root = vm(&registry, &mut engine, &dir);
+    let bundle_arg = json!(root.to_str().unwrap());
+
+    let first = registry
+        .run(
+            &mut engine,
+            "vm.snapshot",
+            &args(json!({"bundle": bundle_arg, "description": "Fresh install"})),
+        )
+        .unwrap();
+    assert_eq!(first["snapshot"]["name"], "Snapshot 1");
+    assert_eq!(first["snapshot"]["parent"], Value::Null);
+    assert_eq!(first["snapshot"]["description"], "Fresh install");
+    let overlay = first["images"][0].as_str().unwrap().to_owned();
+    assert!(overlay.starts_with("disks/disk0-"), "{overlay}");
+
+    // The VM now writes to the overlay, based on the frozen image by a relative name.
+    let bundle = Bundle::open(&root).unwrap();
+    assert_eq!(bundle.spec().disks[0].file.as_str(), overlay);
+    let header = read_header(&root.join(&overlay)).unwrap();
+    assert_eq!(header.backing_file.as_deref(), Some("disk0.qcow2"));
+    assert_eq!(
+        header.size,
+        read_header(&root.join("disks/disk0.qcow2")).unwrap().size
+    );
+    let id = first["snapshot"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        fs::read(root.join(format!("snapshots/{id}/nvram/uefi-vars.fd"))).unwrap(),
+        b"vars before",
+        "the snapshot keeps the UEFI variables of its moment"
+    );
+    assert_eq!(
+        bundle.snapshot_spec(id.parse().unwrap()).unwrap().disks[0]
+            .file
+            .as_str(),
+        "disks/disk0.qcow2"
+    );
+
+    let second = registry
+        .run(
+            &mut engine,
+            "vm.snapshot",
+            &args(json!({"bundle": bundle_arg, "name": "Before updates"})),
+        )
+        .unwrap();
+    assert_eq!(second["snapshot"]["parent"].as_str(), Some(id.as_str()));
+
+    let listed = registry
+        .run(
+            &mut engine,
+            "snapshot.list",
+            &args(json!({"bundle": bundle_arg})),
+        )
+        .unwrap();
+    assert_eq!(listed["current"], second["snapshot"]["id"]);
+    let names: Vec<&str> = listed["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Snapshot 1", "Before updates"]);
+
+    let bundle = Bundle::open(&root).unwrap();
+    assert_eq!(bundle.disk_chains().unwrap()[0].len(), 3);
+    let verified = registry
+        .run(
+            &mut engine,
+            "vm.verify",
+            &args(json!({"bundle": bundle_arg})),
+        )
+        .unwrap();
+    assert_eq!(verified["snapshots"], 2);
+
+    // qemu-img agrees about the chain.
+    let info = std::process::Command::new(real_qemu_img())
+        .args(["info", "--backing-chain", "--output=json", "-U"])
+        .arg(root.join(bundle.spec().disks[0].file.as_str()))
+        .output()
+        .unwrap();
+    assert!(info.status.success());
+    let chain: Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(chain.as_array().unwrap().len(), 3);
+}
+
+#[test]
+#[ignore = "needs qemu-img; run with --ignored"]
+fn a_refused_name_leaves_the_vm_as_it_was() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, Some(real_qemu_img()));
+    let root = vm(&registry, &mut engine, &dir);
+    let before = tree_of(&root);
+    let refused = registry.run(
+        &mut engine,
+        "vm.snapshot",
+        &args(json!({"bundle": root, "name": "   "})),
+    );
+    assert!(matches!(refused, Err(CommandError::Failed(m)) if m.contains("name is empty")));
+    assert_eq!(tree_of(&root), before);
+}
+
+#[test]
+fn a_failed_overlay_is_undone() {
+    let dir = TempDir::new().unwrap();
+    let failing = dir.path().join("qemu-img");
+    fs::write(&failing, "#!/bin/sh\necho 'disk full' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&failing, fs::Permissions::from_mode(0o755)).unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, Some(failing));
+    let root = vm(&registry, &mut engine, &dir);
+    let before = tree_of(&root);
+    let spec_before = fs::read(root.join("vm.json")).unwrap();
+
+    let failed = registry.run(&mut engine, "vm.snapshot", &args(json!({"bundle": root})));
+    assert!(
+        matches!(&failed, Err(CommandError::Failed(m)) if m.contains("disk full")),
+        "{failed:?}"
+    );
+    assert_eq!(
+        tree_of(&root),
+        before,
+        "no snapshot folder, tree file or overlay is left"
+    );
+    assert_eq!(fs::read(root.join("vm.json")).unwrap(), spec_before);
+}
+
+#[test]
+fn without_qemu_img_nothing_is_written() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, None);
+    let root = vm(&registry, &mut engine, &dir);
+    let before = tree_of(&root);
+    let failed = registry.run(&mut engine, "vm.snapshot", &args(json!({"bundle": root})));
+    assert_eq!(
+        failed,
+        Err(CommandError::Failed("qemu-img is not installed".into()))
+    );
+    assert_eq!(tree_of(&root), before);
+    let listed = registry
+        .run(&mut engine, "snapshot.list", &args(json!({"bundle": root})))
+        .unwrap();
+    assert_eq!(listed, json!({"current": null, "snapshots": []}));
+}
+
+#[test]
+fn a_bundle_that_fails_its_check_is_not_snapshotted() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, Some(PathBuf::from("/nonexistent/qemu-img")));
+    let root = vm(&registry, &mut engine, &dir);
+    fs::remove_file(root.join("disks/disk0.qcow2")).unwrap();
+    let failed = registry.run(&mut engine, "vm.snapshot", &args(json!({"bundle": root})));
+    assert_eq!(
+        failed,
+        Err(CommandError::Failed("disks/disk0.qcow2 is missing".into()))
+    );
+    assert!(!root.join("snapshots").exists());
+}

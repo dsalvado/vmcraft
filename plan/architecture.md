@@ -126,6 +126,15 @@ no unknown fields, unique ids, parents that exist, no loops. A VM with no tree h
 backing files at all. Import copies the whole tree, since `verify_files` lists every
 file in it.
 
+Taking a snapshot of a shut-down VM (`engine::snapshot::take_offline`, `vm.snapshot`):
+check the bundle, make `snapshots/<id>/` with the spec and copies of the UEFI variables
+and TPM state, put an overlay on each disk (`<disk id>-<8 hex of the snapshot id>.qcow2`
+next to the frozen image, made with `qemu-img create -u` and the size vmcraft read from
+the header, so `qemu-img` opens no backing file), save the tree, then switch the spec to
+the overlays. A failure removes everything made and restores the tree. Only a crash
+between the last two writes leaves the bundle inconsistent (`vm.verify` reports the
+shared image); repair comes with M1.6. Snapshots of a running VM are refused until M1.4.
+
 Import opens each source file with `O_NOFOLLOW` and re-checks it is a regular file, so
 a file swapped for a link after `verify_files` can't redirect the copy. (Windows hosts
 will need `FILE_FLAG_OPEN_REPARSE_POINT` in v1.1.) At launch, QEMU opens the disks

@@ -17,6 +17,7 @@ mod host;
 mod library;
 mod params;
 mod release;
+mod snapshot;
 mod vm;
 
 use serde_json::{Map, Value, json};
@@ -108,6 +109,7 @@ impl CommandError {
 pub fn all() -> Vec<Command> {
     let mut commands = Vec::new();
     commands.extend(vm::commands());
+    commands.extend(snapshot::commands());
     commands.extend(library::commands());
     commands.extend(host::commands());
     commands.extend(release::commands());
