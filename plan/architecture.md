@@ -11,7 +11,7 @@ and that nothing below the UI layer uses egui.
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
 | low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client) | std and small libraries |
-| engine | planned `engine` (command registry, QEMU launcher), `agent` | low |
+| engine | `engine` (QEMU launcher; command registry next), planned `agent` | low |
 | ui | planned `ui-egui`, `mcp` | engine, low, egui |
 | app | planned `apps/desktop`, `apps/cli`, `apps/web` | everything above |
 | tool | `xtask` | anything; nothing depends on it |
@@ -63,10 +63,11 @@ a hostile bundle can't make QEMU open host files. `import` copies only the files
 `verify_files` lists, into a staging folder that is renamed into place or removed.
 Specs are written through a temporary file and a rename.
 
-Known gap: between `verify_files` and opening a file, a local attacker with write
-access to the source folder could swap a file for a link. Import re-checks each opened
-file is a regular file; opening with `O_NOFOLLOW` (or the Windows equivalent) would
-close the gap fully and is planned with the launcher work (M0.4).
+Import opens each source file with `O_NOFOLLOW` and re-checks it is a regular file, so
+a file swapped for a link after `verify_files` can't redirect the copy. (Windows hosts
+will need `FILE_FLAG_OPEN_REPARSE_POINT` in v1.1.) At launch, QEMU opens the disks
+itself right after `verify_files`; a bundle in use lives in the user's own folders, and
+anyone who can write there already controls the account (out of scope in SECURITY.md).
 
 ## QMP client
 
@@ -78,3 +79,19 @@ most 1,024 queued events. Events are kept as raw JSON so ones newer than the sch
 still arrive; `execute_raw` runs commands the schema doesn't know. It is synchronous:
 one thread owns the client for each VM. Tests run against a scripted fake QEMU, plus an
 ignored test against real QEMU that the CI `qemu` job runs.
+
+## Launching a VM
+
+`engine::launcher::start` checks the bundle, the QEMU version against the spec's pinned
+machine version, and picks UEFI firmware from QEMU's firmware descriptor files (Secure
+Boot VMs get the build with Microsoft's keys enrolled). It then starts swtpm (for VMs
+with a TPM) and QEMU, and connects over QMP. `cmdline::qemu_args` is a pure function:
+block devices and devices are passed as JSON, and values in QEMU's `key=value` options
+have commas doubled, so paths and names can't inject options. QEMU runs headless (the
+viewer is M3) under `-sandbox` (seccomp: no spawning, no privilege changes). Bridged,
+host-only and private networks are refused until M2; NAT uses QEMU's user networking
+until vmcraft's own NAT. The psABI baselines `x86-64-v2/v3/v4` map to the QEMU models
+with those features. Per-VM sockets and logs live in `$XDG_RUNTIME_DIR/vmcraft/<id>`
+(mode 0700); a second start of a running VM is refused. Dropping a `RunningVm` kills
+QEMU and swtpm, so vmcraft never leaves processes behind. Minimum QEMU: 6.2 (JSON
+`-device`); tested with 8.2.

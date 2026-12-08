@@ -1,0 +1,458 @@
+//! Starting and stopping a VM: swtpm, QEMU and the QMP connection.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use bundle::{Bundle, BundleError};
+use qmp::qapi::qmp::{StatusInfo, query_status, quit, system_powerdown};
+use qmp::{Client, QmpError};
+use spec::{Firmware as SpecFirmware, SsdReport, VmSpec};
+
+use crate::cmdline::{self, CmdlineError, Launch};
+use crate::firmware;
+use crate::host::{self, Host};
+
+/// How long QEMU and swtpm get to create their sockets.
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a QMP command may take.
+const QMP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a process gets to exit after being asked, before it is killed.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How much of a log is quoted in an error.
+const LOG_TAIL: u64 = 4096;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LaunchError {
+    #[error(transparent)]
+    Bundle(#[from] BundleError),
+    #[error(transparent)]
+    Cmdline(#[from] CmdlineError),
+    #[error(transparent)]
+    Qmp(#[from] QmpError),
+    #[error("{0} is not installed")]
+    MissingProgram(&'static str),
+    #[error("no UEFI firmware{} is installed for this VM", if *.secure_boot { " with Secure Boot and Microsoft's keys" } else { "" })]
+    NoFirmware { secure_boot: bool },
+    #[error("this VM needs QEMU {needs} or newer, but QEMU {has} is installed")]
+    QemuTooOld { needs: String, has: String },
+    #[error("the VM is already running")]
+    AlreadyRunning,
+    #[error("{path}: {message}")]
+    Io { path: PathBuf, message: String },
+    #[error("could not start {program}: {message}")]
+    Start {
+        program: &'static str,
+        message: String,
+    },
+    #[error("{program} stopped while starting: {log}")]
+    Exited { program: &'static str, log: String },
+    #[error("{0} did not start in time")]
+    Timeout(&'static str),
+    #[error("{0} can't be used: {1}")]
+    BadPath(PathBuf, &'static str),
+}
+
+fn io(path: &Path, error: &std::io::Error) -> LaunchError {
+    LaunchError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    }
+}
+
+/// A running VM. Dropping it kills QEMU and swtpm if they still run, so no process is
+/// ever left behind by a crash in vmcraft's own code.
+#[derive(Debug)]
+pub struct RunningVm {
+    qemu: Child,
+    swtpm: Option<Child>,
+    qmp: Client<UnixStream>,
+    runtime_dir: PathBuf,
+}
+
+/// Starts the VM in `bundle`.
+pub fn start(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
+    let spec = bundle.spec();
+    bundle.verify_files()?;
+
+    let qemu_program = host
+        .qemu_for(spec.arch)
+        .ok_or(LaunchError::MissingProgram("QEMU"))?;
+    check_qemu_version(qemu_program, spec)?;
+
+    let firmware = match spec.firmware {
+        SpecFirmware::Uefi { secure_boot } => Some(
+            firmware::select(
+                &host.firmware,
+                spec.arch,
+                &cmdline::machine_type(spec),
+                secure_boot,
+            )
+            .ok_or(LaunchError::NoFirmware { secure_boot })?,
+        ),
+        SpecFirmware::Bios {} => None,
+    };
+    let uefi_vars = bundle.uefi_vars_path();
+    if let (Some(firmware), Some(vars)) = (firmware, &uefi_vars) {
+        create_vars_file(&firmware.vars_template, vars)?;
+    }
+
+    let runtime_dir = prepare_runtime_dir(&host.runtime_root, spec)?;
+    let qmp_socket = runtime_dir.join("qmp.sock");
+    let tpm_socket = runtime_dir.join("swtpm.sock");
+
+    let swtpm = match bundle.tpm_dir() {
+        Some(state) => Some(start_swtpm(host, &state, &tpm_socket, &runtime_dir)?),
+        None => None,
+    };
+    // From here on, a failure must not leave swtpm running.
+    let mut guard = ChildGuard(swtpm);
+
+    let disk_files: Vec<PathBuf> = spec.disks.iter().map(|d| bundle.path_of(&d.file)).collect();
+    let disk_ssd = spec
+        .disks
+        .iter()
+        .zip(&disk_files)
+        .map(|(disk, file)| match disk.report_ssd {
+            SsdReport::On => true,
+            SsdReport::Off => false,
+            // Unknown storage is reported as a spinning disk, the safe choice.
+            SsdReport::Automatic => host::is_on_ssd(file).unwrap_or(false),
+        })
+        .collect();
+    let args = cmdline::qemu_args(&Launch {
+        spec,
+        disk_files,
+        disk_ssd,
+        firmware,
+        uefi_vars,
+        tpm_socket: spec.tpm.then(|| tpm_socket.clone()),
+        qmp_socket: qmp_socket.clone(),
+        accel: host.accel_for(spec.arch),
+        sandbox: host.sandbox,
+    })?;
+
+    let qemu_log = runtime_dir.join("qemu.log");
+    let log = File::create(&qemu_log).map_err(|e| io(&qemu_log, &e))?;
+    let mut qemu = Command::new(qemu_program)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .map_err(|e| LaunchError::Start {
+            program: "QEMU",
+            message: e.to_string(),
+        })?;
+
+    let qmp = match connect_qmp(&mut qemu, &qmp_socket, &qemu_log) {
+        Ok(qmp) => qmp,
+        Err(e) => {
+            let _ = qemu.kill();
+            let _ = qemu.wait();
+            return Err(e);
+        }
+    };
+    Ok(RunningVm {
+        qemu,
+        swtpm: guard.0.take(),
+        qmp,
+        runtime_dir,
+    })
+}
+
+impl RunningVm {
+    /// The QMP connection, for commands this type doesn't wrap.
+    pub fn qmp(&mut self) -> &mut Client<UnixStream> {
+        &mut self.qmp
+    }
+
+    /// QEMU's process id.
+    pub fn pid(&self) -> u32 {
+        self.qemu.id()
+    }
+
+    /// swtpm's process id, for VMs with a TPM.
+    pub fn swtpm_pid(&self) -> Option<u32> {
+        self.swtpm.as_ref().map(Child::id)
+    }
+
+    pub fn runtime_dir(&self) -> &Path {
+        &self.runtime_dir
+    }
+
+    pub fn status(&mut self) -> Result<StatusInfo, LaunchError> {
+        Ok(self.qmp.execute(&query_status {})?)
+    }
+
+    /// Presses the virtual power button; the guest decides whether to shut down.
+    pub fn request_shutdown(&mut self) -> Result<(), LaunchError> {
+        self.qmp.execute(&system_powerdown {})?;
+        Ok(())
+    }
+
+    /// Waits up to `timeout` for QEMU to exit; `None` if it is still running.
+    pub fn wait_exit(&mut self, timeout: Duration) -> Result<Option<ExitStatus>, LaunchError> {
+        wait_child(&mut self.qemu, timeout).map_err(|e| io(&self.runtime_dir, &e))
+    }
+
+    /// Turns the VM off at once, like pulling the plug: asks QEMU to quit, and kills it
+    /// if it doesn't.
+    pub fn power_off(mut self) -> Result<ExitStatus, LaunchError> {
+        // QEMU may close the connection before or after replying to quit.
+        if !matches!(self.qmp.execute(&quit {}), Ok(_) | Err(QmpError::Closed)) {
+            let _ = self.qemu.kill();
+        }
+        let status = match self.wait_exit(EXIT_TIMEOUT)? {
+            Some(status) => status,
+            None => {
+                let _ = self.qemu.kill();
+                self.qemu.wait().map_err(|e| io(&self.runtime_dir, &e))?
+            }
+        };
+        self.stop_swtpm();
+        Ok(status)
+    }
+
+    fn stop_swtpm(&mut self) {
+        if let Some(swtpm) = &mut self.swtpm {
+            // swtpm was started with --terminate, so it exits when QEMU disconnects.
+            if !matches!(wait_child(swtpm, EXIT_TIMEOUT), Ok(Some(_))) {
+                let _ = swtpm.kill();
+                let _ = swtpm.wait();
+            }
+        }
+        self.swtpm = None;
+    }
+}
+
+impl Drop for RunningVm {
+    fn drop(&mut self) {
+        if matches!(self.qemu.try_wait(), Ok(None)) {
+            let _ = self.qemu.kill();
+            let _ = self.qemu.wait();
+        }
+        if let Some(mut swtpm) = self.swtpm.take()
+            && matches!(swtpm.try_wait(), Ok(None))
+        {
+            let _ = swtpm.kill();
+            let _ = swtpm.wait();
+        }
+        let _ = fs::remove_dir_all(&self.runtime_dir);
+    }
+}
+
+/// Kills a child process on drop unless it has been taken.
+struct ChildGuard(Option<Child>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn wait_child(child: &mut Child, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn check_qemu_version(program: &Path, spec: &VmSpec) -> Result<(), LaunchError> {
+    let has = host::qemu_version(program).ok_or(LaunchError::Start {
+        program: "QEMU",
+        message: "could not read its version".into(),
+    })?;
+    let needs = host::parse_qemu_version(&format!("version {}", spec.machine.version)).ok_or(
+        LaunchError::Start {
+            program: "QEMU",
+            message: "the spec's machine version is unreadable".into(),
+        },
+    )?;
+    if needs > has {
+        return Err(LaunchError::QemuTooOld {
+            needs: spec.machine.version.clone(),
+            has: format!("{}.{}", has.0, has.1),
+        });
+    }
+    Ok(())
+}
+
+/// Gives a new UEFI VM its own copy of the firmware's variables template.
+fn create_vars_file(template: &Path, vars: &Path) -> Result<(), LaunchError> {
+    match fs::symlink_metadata(vars) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(io(vars, &e)),
+    }
+    if let Some(parent) = vars.parent() {
+        fs::create_dir_all(parent).map_err(|e| io(parent, &e))?;
+    }
+    let mut source = File::open(template).map_err(|e| io(template, &e))?;
+    let mut copy = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(vars)
+        .map_err(|e| io(vars, &e))?;
+    std::io::copy(&mut source, &mut copy).map_err(|e| io(vars, &e))?;
+    Ok(())
+}
+
+/// A private folder for this VM's sockets and logs. Stale sockets from a crash are
+/// removed, but not if a QEMU still answers on them.
+fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<PathBuf, LaunchError> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = root.join(spec.id.to_string());
+    for folder in [root, dir.as_path()] {
+        if let Some(text) = folder.to_str()
+            && text.contains(',')
+        {
+            return Err(LaunchError::BadPath(
+                folder.to_path_buf(),
+                "the runtime folder's path contains a comma",
+            ));
+        }
+        match fs::DirBuilder::new().mode(0o700).create(folder) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(folder, &e)),
+        }
+        let metadata = fs::symlink_metadata(folder).map_err(|e| io(folder, &e))?;
+        if !metadata.is_dir() {
+            return Err(LaunchError::BadPath(folder.to_path_buf(), "not a folder"));
+        }
+    }
+    let qmp_socket = dir.join("qmp.sock");
+    if UnixStream::connect(&qmp_socket).is_ok() {
+        return Err(LaunchError::AlreadyRunning);
+    }
+    for name in ["qmp.sock", "swtpm.sock"] {
+        let path = dir.join(name);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(io(&path, &e)),
+        }
+    }
+    Ok(dir)
+}
+
+fn start_swtpm(
+    host: &Host,
+    state: &Path,
+    socket: &Path,
+    runtime_dir: &Path,
+) -> Result<Child, LaunchError> {
+    let program = host
+        .swtpm
+        .as_deref()
+        .ok_or(LaunchError::MissingProgram("swtpm"))?;
+    fs::create_dir_all(state).map_err(|e| io(state, &e))?;
+    let log_path = runtime_dir.join("swtpm.log");
+    let log = File::create(&log_path).map_err(|e| io(&log_path, &e))?;
+    let socket_text = socket
+        .to_str()
+        .ok_or(LaunchError::BadPath(socket.to_path_buf(), "not UTF-8"))?;
+    // swtpm has no escape for commas in option values, so its state folder is given as
+    // its working folder (`dir=.`) and the socket lives in the runtime folder, whose
+    // path was checked to have no comma.
+    let mut child = Command::new(program)
+        .current_dir(state)
+        .args([
+            "socket",
+            "--tpm2",
+            "--terminate",
+            "--tpmstate",
+            "dir=.,mode=0600",
+        ])
+        .arg("--ctrl")
+        .arg(format!("type=unixio,path={socket_text},mode=0600"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .map_err(|e| LaunchError::Start {
+            program: "swtpm",
+            message: e.to_string(),
+        })?;
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if socket.exists() {
+            return Ok(child);
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            return Err(LaunchError::Exited {
+                program: "swtpm",
+                log: log_tail(&log_path),
+            });
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(LaunchError::Timeout("swtpm"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn connect_qmp(
+    qemu: &mut Child,
+    socket: &Path,
+    log: &Path,
+) -> Result<Client<UnixStream>, LaunchError> {
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if let Ok(Some(_)) = qemu.try_wait() {
+            return Err(LaunchError::Exited {
+                program: "QEMU",
+                log: log_tail(log),
+            });
+        }
+        if socket.exists() {
+            match Client::connect_unix(socket, QMP_TIMEOUT) {
+                Ok(client) => return Ok(client),
+                Err(QmpError::Io(_)) => {}
+                // QEMU opens the socket before it checks the rest of its command line,
+                // so a connection that drops usually means QEMU is exiting with an
+                // error: report that, with its log.
+                Err(e) => {
+                    if let Ok(Some(_)) = wait_child(qemu, Duration::from_secs(2)) {
+                        return Err(LaunchError::Exited {
+                            program: "QEMU",
+                            log: log_tail(log),
+                        });
+                    }
+                    return Err(e.into());
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(LaunchError::Timeout("QEMU"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The end of a log file, for error messages.
+fn log_tail(path: &Path) -> String {
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let length = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = file.seek(SeekFrom::Start(length.saturating_sub(LOG_TAIL)));
+    let mut bytes = Vec::new();
+    let _ = file.take(LOG_TAIL).read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).trim().to_owned()
+}

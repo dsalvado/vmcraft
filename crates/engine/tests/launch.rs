@@ -1,0 +1,159 @@
+//! Starting real VMs. Needs QEMU, qemu-img, swtpm and OVMF, so the tests are ignored by
+//! default; run them with `cargo test -p engine -- --ignored` (CI's `qemu` job does).
+
+// This whole file is test code; clippy.toml's test exemptions only cover #[test] fns.
+#![cfg(target_os = "linux")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::path::Path;
+use std::time::Duration;
+
+use bundle::Bundle;
+use engine::disk::create_disk;
+use engine::host::Host;
+use engine::launcher::{self, LaunchError};
+use qmp::qapi::qmp::RunState;
+use serde_json::{Value, json};
+use spec::VmSpec;
+use tempfile::TempDir;
+
+const SPEC: &str = include_str!("../../spec/tests/data/v1-windows-11.json");
+
+/// A small VM: no install media, a 64 MiB disk, little memory.
+fn small_spec(change: impl FnOnce(&mut Value)) -> VmSpec {
+    let mut value: Value = serde_json::from_str(SPEC).unwrap();
+    value["memory_mib"] = json!(512);
+    value["cpu"] = json!({"count": 1, "model": "max"});
+    value["cdroms"] = json!([]);
+    value["nics"][0]["model"] = json!("virtio-net");
+    change(&mut value);
+    VmSpec::from_json(&value.to_string()).unwrap()
+}
+
+/// A bundle with its disk, and a host whose runtime folder is inside the temp folder.
+fn setup(dir: &TempDir, spec: VmSpec) -> (Bundle, Host) {
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    let bundle = Bundle::create(&dir.path().join("Test, VM.vmcraft"), spec).unwrap();
+    let disk = bundle.path_of(&bundle.spec().disks[0].file);
+    create_disk(host.qemu_img.as_deref().expect("qemu-img"), &disk, 64 << 20).unwrap();
+    (bundle, host)
+}
+
+fn alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_bios_vm_starts_and_powers_off() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+        }),
+    );
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    let pid = vm.pid();
+    let status = vm.status().unwrap();
+    assert!(status.running, "{:?}", status.status);
+    assert_eq!(status.status, RunState::running);
+    assert_eq!(vm.swtpm_pid(), None);
+
+    // A second start of the same VM is refused while the first runs.
+    assert!(matches!(
+        launcher::start(&bundle, &host),
+        Err(LaunchError::AlreadyRunning)
+    ));
+
+    let runtime = vm.runtime_dir().to_path_buf();
+    let exit = vm.power_off().unwrap();
+    assert!(exit.success(), "{exit}");
+    assert!(!alive(pid));
+    assert!(!runtime.exists(), "the runtime folder is cleaned up");
+}
+
+#[test]
+#[ignore = "needs QEMU, swtpm and OVMF; run with --ignored"]
+fn a_secure_boot_vm_with_a_tpm_starts() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(&dir, small_spec(|_| {}));
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    let swtpm = vm.swtpm_pid().expect("swtpm runs for a VM with a TPM");
+    assert!(alive(swtpm));
+    assert!(vm.status().unwrap().running);
+    assert!(
+        bundle.uefi_vars_path().unwrap().is_file(),
+        "the VM got its own UEFI variables"
+    );
+    let qemu = vm.pid();
+    vm.power_off().unwrap();
+    assert!(!alive(qemu));
+    assert!(!alive(swtpm), "swtpm stops with QEMU");
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn dropping_a_running_vm_leaves_no_process_behind() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(&dir, small_spec(|_| {}));
+    let vm = launcher::start(&bundle, &host).unwrap();
+    let (qemu, swtpm) = (vm.pid(), vm.swtpm_pid().unwrap());
+    drop(vm);
+    assert!(!alive(qemu) && !alive(swtpm));
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_graceful_shutdown_request_reaches_the_guest() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(&dir, small_spec(|_| {}));
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    // With no OS installed nothing answers the power button, so QEMU keeps running.
+    vm.request_shutdown().unwrap();
+    assert_eq!(vm.wait_exit(Duration::from_millis(500)).unwrap(), None);
+    vm.power_off().unwrap();
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn qemu_errors_are_reported_with_its_log() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| v["cpu"]["model"] = json!("no-such-cpu")),
+    );
+    match launcher::start(&bundle, &host) {
+        Err(LaunchError::Exited { program, log }) => {
+            assert_eq!(program, "QEMU");
+            assert!(log.contains("no-such-cpu"), "{log}");
+        }
+        other => panic!("expected QEMU to exit, got {other:?}"),
+    }
+    assert!(
+        std::fs::read_dir(dir.path().join("run")).unwrap().count() <= 1,
+        "nothing but the VM's runtime folder"
+    );
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_newer_machine_version_is_refused_before_starting() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| v["machine"]["version"] = json!("99.0")),
+    );
+    assert!(matches!(
+        launcher::start(&bundle, &host),
+        Err(LaunchError::QemuTooOld { .. })
+    ));
+}

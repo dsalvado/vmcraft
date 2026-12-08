@@ -16,6 +16,10 @@ spec.workspace = true
 vm-core.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# Only for the O_NOFOLLOW constant; no unsafe code is used.
+libc.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 tempfile.workspace = true

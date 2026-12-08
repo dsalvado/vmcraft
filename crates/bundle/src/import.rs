@@ -55,7 +55,7 @@ fn copy_files(from: &Bundle, staging: &Path, files: &[BundlePath]) -> Result<(),
             fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
         }
         let source_path = from.path_of(file);
-        let mut source = File::open(&source_path).map_err(|e| io_error(&source_path, &e))?;
+        let mut source = open_no_follow(&source_path).map_err(|e| io_error(&source_path, &e))?;
         // Checked again on the open file, in case it changed since verify_files.
         let is_file = source
             .metadata()
@@ -73,4 +73,37 @@ fn copy_files(from: &Bundle, staging: &Path, files: &[BundlePath]) -> Result<(),
         copy.sync_all().map_err(|e| io_error(&target, &e))?;
     }
     Ok(())
+}
+
+/// Opens a file for reading, refusing it if it is (now) a symbolic link, so a file
+/// swapped for a link after `verify_files` checked it can't redirect the copy.
+#[cfg(unix)]
+fn open_no_follow(path: &std::path::Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_no_follow(path: &std::path::Path) -> std::io::Result<File> {
+    // Windows hosts (v1.1) will use FILE_FLAG_OPEN_REPARSE_POINT here.
+    File::open(path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_is_refused_when_opened() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        fs::write(&real, b"secret").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(open_no_follow(&real).is_ok());
+        assert!(open_no_follow(&link).is_err());
+    }
 }

@@ -1,0 +1,192 @@
+//! What this host offers: QEMU and its tools, KVM, firmware, a private runtime folder.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use spec::Arch;
+use vm_core::branding::DIR_NAME;
+
+use crate::cmdline::Accel;
+use crate::firmware::{self, Firmware};
+
+/// Programs and settings found on this host.
+#[derive(Debug, Clone)]
+pub struct Host {
+    pub qemu_x86_64: Option<PathBuf>,
+    pub qemu_aarch64: Option<PathBuf>,
+    pub qemu_img: Option<PathBuf>,
+    pub swtpm: Option<PathBuf>,
+    pub firmware: Vec<Firmware>,
+    /// Whether `/dev/kvm` can be opened by this user.
+    pub kvm: bool,
+    /// Run QEMU under its seccomp sandbox.
+    pub sandbox: bool,
+    /// Where per-VM sockets and logs go while a VM runs (private to this user).
+    pub runtime_root: PathBuf,
+}
+
+impl Host {
+    /// Looks at this host.
+    pub fn detect() -> Self {
+        Self {
+            qemu_x86_64: find_program("qemu-system-x86_64"),
+            qemu_aarch64: find_program("qemu-system-aarch64"),
+            qemu_img: find_program("qemu-img"),
+            swtpm: find_program("swtpm"),
+            firmware: firmware::load(&firmware::default_dirs()),
+            kvm: std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/kvm")
+                .is_ok(),
+            sandbox: true,
+            runtime_root: default_runtime_root(),
+        }
+    }
+
+    pub fn qemu_for(&self, arch: Arch) -> Option<&Path> {
+        match arch {
+            Arch::X86_64 => self.qemu_x86_64.as_deref(),
+            Arch::Aarch64 => self.qemu_aarch64.as_deref(),
+        }
+    }
+
+    /// KVM runs guests of the host's own architecture only.
+    pub fn accel_for(&self, arch: Arch) -> Accel {
+        let native = match arch {
+            Arch::X86_64 => cfg!(target_arch = "x86_64"),
+            Arch::Aarch64 => cfg!(target_arch = "aarch64"),
+        };
+        if self.kvm && native {
+            Accel::Kvm
+        } else {
+            Accel::Tcg
+        }
+    }
+}
+
+/// `$XDG_RUNTIME_DIR/vmcraft` (a private, memory-backed folder on Linux), or a folder
+/// under the temporary folder named for this user when there is none.
+fn default_runtime_root() -> PathBuf {
+    match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join(DIR_NAME),
+        None => {
+            let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+            let user: String = user
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            std::env::temp_dir().join(format!("{DIR_NAME}-{user}"))
+        }
+    }
+}
+
+/// The first executable called `name` on the `PATH`.
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable(candidate))
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// The version of a QEMU program, from `--version` (`QEMU emulator version 8.2.2 ...`).
+pub fn qemu_version(program: &Path) -> Option<(u32, u32)> {
+    let output = Command::new(program).arg("--version").output().ok()?;
+    parse_qemu_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+pub fn parse_qemu_version(text: &str) -> Option<(u32, u32)> {
+    let rest = text.split("version ").nth(1)?;
+    let number = rest.split_whitespace().next()?;
+    let mut parts = number.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// Whether `file` sits on solid-state storage, as far as can be told: `Some(true)` for
+/// an SSD, `Some(false)` for a spinning disk, `None` when unknown (network storage,
+/// some file systems such as Btrfs that report a virtual device, or other host OSes).
+#[cfg(target_os = "linux")]
+pub fn is_on_ssd(file: &Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let dev = std::fs::metadata(file).ok()?.dev();
+    let (major, minor) = split_dev(dev);
+    let device = PathBuf::from(format!("/sys/dev/block/{major}:{minor}"));
+    // A partition's queue settings live on its parent disk.
+    for candidate in [
+        device.join("queue/rotational"),
+        device.join("../queue/rotational"),
+    ] {
+        if let Ok(text) = std::fs::read_to_string(&candidate) {
+            return match text.trim() {
+                "0" => Some(true),
+                "1" => Some(false),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn is_on_ssd(_file: &Path) -> Option<bool> {
+    None
+}
+
+/// Linux's encoding of a device number into major and minor.
+pub fn split_dev(dev: u64) -> (u64, u64) {
+    // As glibc's gnu_dev_major and gnu_dev_minor.
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & 0xffff_f000);
+    let minor = (dev & 0xff) | ((dev >> 12) & 0xffff_ff00);
+    (major, minor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_qemu_versions() {
+        assert_eq!(
+            parse_qemu_version("QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)\n"),
+            Some((8, 2))
+        );
+        assert_eq!(
+            parse_qemu_version("QEMU emulator version 10.1.0\n"),
+            Some((10, 1))
+        );
+        assert_eq!(parse_qemu_version("something else"), None);
+        assert_eq!(parse_qemu_version("version x.y"), None);
+    }
+
+    #[test]
+    fn splits_device_numbers() {
+        // 8:1 is /dev/sda1, 259:3 an NVMe partition, 253:0 a device-mapper volume.
+        assert_eq!(split_dev(0x0801), (8, 1));
+        assert_eq!(split_dev((259 << 8) | 3), (259, 3));
+        assert_eq!(split_dev(0xfd00), (253, 0));
+        // Large numbers use the high bits.
+        assert_eq!(
+            split_dev((0x1000_u64 << 32) | (0x100 << 12)),
+            (0x1000, 0x100)
+        );
+    }
+
+    #[test]
+    fn programs_are_found_on_the_path() {
+        assert!(find_program("sh").is_some());
+        assert!(find_program("surely-not-a-real-program-name").is_none());
+    }
+}

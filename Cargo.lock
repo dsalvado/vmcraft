@@ -39,6 +39,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 name = "bundle"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde_json",
  "spec",
  "tempfile",
@@ -135,6 +136,20 @@ dependencies = [
  "sha2",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "engine"
+version = "0.1.0"
+dependencies = [
+ "bundle",
+ "qmp",
+ "serde",
+ "serde_json",
+ "spec",
+ "tempfile",
+ "thiserror",
+ "vm-core",
 ]
 
 [[package]]

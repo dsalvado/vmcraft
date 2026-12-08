@@ -1,0 +1,644 @@
+//! Turning a VM spec into QEMU's command line.
+//!
+//! This is a pure function of its inputs, so it is tested without QEMU. Two rules keep
+//! values from changing the meaning of the command line:
+//!
+//! - block devices and devices are passed as JSON (`-blockdev {...}`, `-device {...}`),
+//!   so file paths and names are ordinary JSON strings;
+//! - everything still in QEMU's `key=value,key=value` syntax has commas in its values
+//!   doubled ([`escape`]), which is how QEMU reads a literal comma. A folder name may
+//!   legally contain one.
+//!
+//! The spec has already been validated, so ids and MAC addresses are known to be plain.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use spec::{
+    Arch, DiskBus, Firmware as SpecFirmware, GuestFamily, NetworkAttachment, NicModel, VmSpec,
+};
+
+use crate::firmware::Firmware;
+
+/// AHCI ports on the q35 machine (`ide.0` to `ide.5`).
+const SATA_PORTS: usize = 6;
+
+/// How QEMU will run the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accel {
+    /// Hardware virtualisation (Linux).
+    Kvm,
+    /// Software emulation: slow, used when KVM isn't available (tests, CI).
+    Tcg,
+}
+
+/// Everything about this host and this launch that the spec doesn't say.
+#[derive(Debug, Clone)]
+pub struct Launch<'a> {
+    pub spec: &'a VmSpec,
+    /// Each disk's file on this host, in spec order.
+    pub disk_files: Vec<PathBuf>,
+    /// Whether each disk is reported to the guest as an SSD, in spec order.
+    pub disk_ssd: Vec<bool>,
+    /// The firmware, for UEFI VMs.
+    pub firmware: Option<&'a Firmware>,
+    /// The VM's own UEFI variables file, for UEFI VMs.
+    pub uefi_vars: Option<PathBuf>,
+    /// swtpm's control socket, for VMs with a TPM.
+    pub tpm_socket: Option<PathBuf>,
+    pub qmp_socket: PathBuf,
+    pub accel: Accel,
+    /// Run QEMU under its seccomp sandbox.
+    pub sandbox: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CmdlineError {
+    #[error("{0} comes in a later version of vmcraft")]
+    NotYet(&'static str),
+    #[error("{0}")]
+    Unsupported(String),
+    #[error("{0} is not valid UTF-8; vmcraft needs UTF-8 paths")]
+    NonUtf8Path(PathBuf),
+    #[error("internal: {0}")]
+    Internal(&'static str),
+}
+
+/// The arguments after the QEMU program name.
+pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
+    let spec = launch.spec;
+    let mut args = Args::default();
+
+    args.push("-name");
+    args.push(format!("guest={},debug-threads=on", escape(&spec.name)));
+    args.push("-uuid");
+    args.push(spec.id.to_string());
+    for flag in ["-nodefaults", "-no-user-config"] {
+        args.push(flag);
+    }
+    args.push("-msg");
+    args.push("timestamp=on");
+    // The viewer arrives in M3; until then VMs run headless.
+    args.push("-display");
+    args.push("none");
+    if launch.sandbox {
+        args.push("-sandbox");
+        args.push("on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny");
+    }
+
+    machine(&mut args, launch)?;
+    cpu(&mut args, launch);
+    args.push("-smp");
+    args.push(spec.cpu.count.to_string());
+    args.push("-m");
+    args.push(format!("{}M", spec.memory_mib));
+    args.push("-rtc");
+    args.push(if spec.guest.family == GuestFamily::Windows {
+        "base=localtime"
+    } else {
+        "base=utc"
+    });
+
+    // The QMP control socket.
+    args.push("-chardev");
+    args.push(format!(
+        "socket,id=qmp,path={},server=on,wait=off",
+        escape(utf8(&launch.qmp_socket)?)
+    ));
+    args.push("-mon");
+    args.push("chardev=qmp,mode=control");
+
+    storage(&mut args, launch)?;
+    network(&mut args, spec)?;
+    tpm(&mut args, launch)?;
+    Ok(args.0)
+}
+
+#[derive(Default)]
+struct Args(Vec<OsString>);
+
+impl Args {
+    fn push(&mut self, arg: impl Into<OsString>) {
+        self.0.push(arg.into());
+    }
+
+    fn json(&mut self, flag: &str, value: &Value) {
+        self.push(flag);
+        self.push(value.to_string());
+    }
+}
+
+/// Doubles commas, QEMU's escape for a literal comma in a `key=value,...` option.
+pub fn escape(value: &str) -> String {
+    value.replace(',', ",,")
+}
+
+fn utf8(path: &Path) -> Result<&str, CmdlineError> {
+    path.to_str()
+        .ok_or_else(|| CmdlineError::NonUtf8Path(path.to_path_buf()))
+}
+
+fn machine(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
+    let spec = launch.spec;
+    let mut machine = format!("{},accel=", machine_type(spec));
+    machine.push_str(match launch.accel {
+        Accel::Kvm => "kvm",
+        Accel::Tcg => "tcg",
+    });
+    let mut secure_flash = false;
+    if let SpecFirmware::Uefi { .. } = spec.firmware {
+        let firmware = launch
+            .firmware
+            .ok_or(CmdlineError::Internal("no firmware chosen"))?;
+        let vars = launch
+            .uefi_vars
+            .as_deref()
+            .ok_or(CmdlineError::Internal("no UEFI variables file"))?;
+        args.json(
+            "-blockdev",
+            &json!({"driver": "file", "node-name": "fw-code-file",
+                    "filename": utf8(&firmware.code)?, "read-only": true}),
+        );
+        args.json(
+            "-blockdev",
+            &json!({"driver": "raw", "node-name": "fw-code", "file": "fw-code-file", "read-only": true}),
+        );
+        args.json(
+            "-blockdev",
+            &json!({"driver": "file", "node-name": "fw-vars-file", "filename": utf8(vars)?}),
+        );
+        args.json(
+            "-blockdev",
+            &json!({"driver": "raw", "node-name": "fw-vars", "file": "fw-vars-file"}),
+        );
+        machine.push_str(",pflash0=fw-code,pflash1=fw-vars");
+        if firmware.requires_smm() {
+            machine.push_str(",smm=on");
+            secure_flash = true;
+        }
+    }
+    args.push("-machine");
+    args.push(machine);
+    if secure_flash {
+        args.push("-global");
+        args.push("driver=cfi.pflash01,property=secure,value=on");
+    }
+    Ok(())
+}
+
+/// The QEMU machine type with the spec's pinned version, such as `pc-q35-8.2`.
+pub fn machine_type(spec: &VmSpec) -> String {
+    match spec.arch {
+        Arch::X86_64 => format!("pc-q35-{}", spec.machine.version),
+        Arch::Aarch64 => format!("virt-{}", spec.machine.version),
+    }
+}
+
+fn cpu(args: &mut Args, launch: &Launch<'_>) {
+    let spec = launch.spec;
+    let mut model = match (spec.cpu.model.as_str(), launch.accel) {
+        // The host CPU can only be passed through with KVM; emulation offers everything
+        // it can instead.
+        ("host", Accel::Tcg) => "max".to_owned(),
+        (other, _) => qemu_cpu_model(other).to_owned(),
+    };
+    // Hyper-V enlightenments: Windows runs noticeably faster with them, and they are
+    // only meaningful with KVM.
+    if spec.guest.family == GuestFamily::Windows && launch.accel == Accel::Kvm {
+        model.push_str(",hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-time");
+    }
+    args.push("-cpu");
+    args.push(model);
+}
+
+/// The spec names movable baselines by their x86-64 psABI level, which QEMU before 9.x
+/// doesn't know; each maps to the oldest QEMU model with that level's features.
+pub fn qemu_cpu_model(model: &str) -> &str {
+    match model {
+        "x86-64-v2" => "Nehalem",
+        "x86-64-v3" => "Haswell-noTSX",
+        "x86-64-v4" => "Skylake-Server-noTSX-IBRS",
+        other => other,
+    }
+}
+
+fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
+    let spec = launch.spec;
+    let arm = spec.arch == Arch::Aarch64;
+    let needs_scsi =
+        spec.disks.iter().any(|d| d.bus == DiskBus::VirtioScsi) || (arm && !spec.cdroms.is_empty());
+    if needs_scsi {
+        args.json(
+            "-device",
+            &json!({"driver": "virtio-scsi-pci", "id": "scsi0"}),
+        );
+    }
+    let mut sata_port = 0_usize;
+    let mut next_sata = |what: &str| {
+        if arm {
+            return Err(CmdlineError::Unsupported(format!(
+                "aarch64 VMs have no SATA controller for {what}"
+            )));
+        }
+        let port = sata_port;
+        sata_port += 1;
+        if port >= SATA_PORTS {
+            return Err(CmdlineError::Unsupported(format!(
+                "more than {SATA_PORTS} SATA disks and CD/DVD drives"
+            )));
+        }
+        Ok(format!("ide.{port}"))
+    };
+
+    for (index, disk) in spec.disks.iter().enumerate() {
+        let file = launch
+            .disk_files
+            .get(index)
+            .ok_or(CmdlineError::Internal("missing disk file"))?;
+        let ssd = launch.disk_ssd.get(index).copied().unwrap_or(false);
+        let node = disk.id.as_str();
+        let file_node = format!("{node}-file");
+        let discard = if disk.discard { "unmap" } else { "ignore" };
+        args.json(
+            "-blockdev",
+            &json!({"driver": "file", "node-name": file_node, "filename": utf8(file)?,
+                    "discard": discard}),
+        );
+        let mut format = json!({"driver": "qcow2", "node-name": node, "file": file_node,
+                                "discard": discard});
+        if disk.discard
+            && let Some(object) = format.as_object_mut()
+        {
+            object.insert("detect-zeroes".into(), json!("unmap"));
+        }
+        args.json("-blockdev", &format);
+
+        let mut device = match disk.bus {
+            DiskBus::VirtioScsi => {
+                json!({"driver": "scsi-hd", "bus": "scsi0.0", "drive": node, "id": node})
+            }
+            DiskBus::VirtioBlk => json!({"driver": "virtio-blk-pci", "drive": node, "id": node}),
+            DiskBus::Nvme => json!({"driver": "nvme", "drive": node, "id": node, "serial": node}),
+            DiskBus::Sata => json!({"driver": "ide-hd", "bus": next_sata(&disk.id)?,
+                                    "drive": node, "id": node}),
+        };
+        if let Some(object) = device.as_object_mut() {
+            // scsi-hd and ide-hd report a non-rotating disk with rotation_rate=1. NVMe
+            // is solid-state by nature, and virtio-blk can't say.
+            if ssd && matches!(disk.bus, DiskBus::VirtioScsi | DiskBus::Sata) {
+                object.insert("rotation_rate".into(), json!(1));
+            }
+            if let Some(order) = disk.boot_order {
+                object.insert("bootindex".into(), json!(order));
+            }
+        }
+        args.json("-device", &device);
+    }
+
+    for cdrom in &spec.cdroms {
+        let node = cdrom.id.as_str();
+        let mut device = if arm {
+            json!({"driver": "scsi-cd", "bus": "scsi0.0", "id": node})
+        } else {
+            json!({"driver": "ide-cd", "bus": next_sata(&cdrom.id)?, "id": node})
+        };
+        if let Some(image) = &cdrom.image {
+            let file_node = format!("{node}-file");
+            args.json(
+                "-blockdev",
+                &json!({"driver": "file", "node-name": file_node, "filename": image,
+                        "read-only": true}),
+            );
+            args.json(
+                "-blockdev",
+                &json!({"driver": "raw", "node-name": node, "file": file_node, "read-only": true}),
+            );
+            if let Some(object) = device.as_object_mut() {
+                object.insert("drive".into(), json!(node));
+            }
+        }
+        if let (Some(order), Some(object)) = (cdrom.boot_order, device.as_object_mut()) {
+            object.insert("bootindex".into(), json!(order));
+        }
+        args.json("-device", &device);
+    }
+    Ok(())
+}
+
+fn network(args: &mut Args, spec: &VmSpec) -> Result<(), CmdlineError> {
+    for (index, nic) in spec.nics.iter().enumerate() {
+        let id = nic.id.as_str();
+        let driver = match nic.model {
+            NicModel::VirtioNet => "virtio-net-pci",
+            NicModel::E1000e => "e1000e",
+        };
+        let mut device = json!({"driver": driver, "id": id, "mac": nic.mac.to_string()});
+        match &nic.network {
+            NetworkAttachment::Nat {} => {
+                // QEMU's user-mode networking for now; vmcraft's own NAT comes in M2.
+                args.push("-netdev");
+                args.push(format!("user,id={id}"));
+                if let Some(object) = device.as_object_mut() {
+                    object.insert("netdev".into(), json!(id));
+                }
+            }
+            NetworkAttachment::Disconnected {} => {
+                // An adapter with no network behind it, like an unplugged cable. Each
+                // gets its own hub, so two disconnected adapters can't reach each other.
+                args.push("-netdev");
+                args.push(format!("hubport,id={id},hubid={index}"));
+                if let Some(object) = device.as_object_mut() {
+                    object.insert("netdev".into(), json!(id));
+                }
+            }
+            NetworkAttachment::Bridged { .. } => {
+                return Err(CmdlineError::NotYet("Bridged networking"));
+            }
+            NetworkAttachment::HostOnly { .. } => {
+                return Err(CmdlineError::NotYet("Host-only networking"));
+            }
+            NetworkAttachment::Private { .. } => {
+                return Err(CmdlineError::NotYet("Private networking"));
+            }
+        }
+        args.json("-device", &device);
+    }
+    Ok(())
+}
+
+fn tpm(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
+    if !launch.spec.tpm {
+        return Ok(());
+    }
+    let socket = launch
+        .tpm_socket
+        .as_deref()
+        .ok_or(CmdlineError::Internal("no TPM socket"))?;
+    args.push("-chardev");
+    args.push(format!("socket,id=tpm0-chr,path={}", escape(utf8(socket)?)));
+    args.push("-tpmdev");
+    args.push("emulator,id=tpm0,chardev=tpm0-chr");
+    let driver = match launch.spec.arch {
+        Arch::X86_64 => "tpm-crb",
+        Arch::Aarch64 => "tpm-tis-device",
+    };
+    args.json("-device", &json!({"driver": driver, "tpmdev": "tpm0"}));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPEC: &str = include_str!("../../spec/tests/data/v1-windows-11.json");
+
+    fn spec_with(change: impl FnOnce(&mut Value)) -> VmSpec {
+        let mut value: Value = serde_json::from_str(SPEC).unwrap();
+        change(&mut value);
+        VmSpec::from_json(&value.to_string()).unwrap()
+    }
+
+    fn firmware(smm: bool) -> Firmware {
+        Firmware {
+            name: "test.json".into(),
+            description: String::new(),
+            arch: Arch::X86_64,
+            machines: vec!["pc-q35-*".into()],
+            code: "/fw/CODE.fd".into(),
+            vars_template: "/fw/VARS.fd".into(),
+            features: if smm {
+                vec!["requires-smm".into(), "secure-boot".into()]
+            } else {
+                vec![]
+            },
+        }
+    }
+
+    fn args_for(
+        spec: &VmSpec,
+        firmware: &Firmware,
+        accel: Accel,
+    ) -> Result<Vec<String>, CmdlineError> {
+        let launch = Launch {
+            spec,
+            disk_files: spec
+                .disks
+                .iter()
+                .map(|d| PathBuf::from(format!("/vms/My, VM.vmcraft/{}", d.file)))
+                .collect(),
+            disk_ssd: vec![true; spec.disks.len()],
+            firmware: Some(firmware),
+            uefi_vars: Some("/vms/My, VM.vmcraft/nvram/uefi-vars.fd".into()),
+            tpm_socket: Some("/run/vm,1/swtpm.sock".into()),
+            qmp_socket: "/run/vm,1/qmp.sock".into(),
+            accel,
+            sandbox: true,
+        };
+        qemu_args(&launch).map(|a| a.into_iter().map(|s| s.into_string().unwrap()).collect())
+    }
+
+    /// The value after each occurrence of `flag`.
+    fn values<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
+        args.windows(2)
+            .filter(|w| w[0] == flag)
+            .map(|w| w[1].as_str())
+            .collect()
+    }
+
+    fn json_values(args: &[String], flag: &str) -> Vec<Value> {
+        values(args, flag)
+            .into_iter()
+            .map(|v| serde_json::from_str(v).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_windows_11_vm() {
+        let spec = spec_with(|_| {});
+        let args = args_for(&spec, &firmware(true), Accel::Kvm).unwrap();
+        assert_eq!(
+            values(&args, "-name"),
+            ["guest=Windows 11 dev box,debug-threads=on"]
+        );
+        assert_eq!(
+            values(&args, "-machine"),
+            ["pc-q35-8.2,accel=kvm,pflash0=fw-code,pflash1=fw-vars,smm=on"]
+        );
+        assert_eq!(
+            values(&args, "-global"),
+            ["driver=cfi.pflash01,property=secure,value=on"]
+        );
+        assert_eq!(
+            values(&args, "-cpu"),
+            ["Haswell-noTSX,hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-time"]
+        );
+        assert_eq!(values(&args, "-smp"), ["4"]);
+        assert_eq!(values(&args, "-m"), ["8192M"]);
+        assert_eq!(values(&args, "-rtc"), ["base=localtime"]);
+        assert!(values(&args, "-sandbox")[0].starts_with("on,"));
+
+        let devices = json_values(&args, "-device");
+        let drivers: Vec<&str> = devices
+            .iter()
+            .map(|d| d["driver"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            drivers,
+            ["virtio-scsi-pci", "scsi-hd", "ide-cd", "e1000e", "tpm-crb"]
+        );
+        assert_eq!(devices[1]["rotation_rate"], 1);
+        assert_eq!(devices[1]["bootindex"], 1);
+        assert_eq!(devices[2]["bootindex"], 2);
+        assert_eq!(devices[3]["mac"], "52:54:00:3a:9c:01");
+        assert_eq!(values(&args, "-netdev"), ["user,id=net0"]);
+    }
+
+    #[test]
+    fn paths_with_commas_cannot_inject_options() {
+        let spec = spec_with(|_| {});
+        let args = args_for(&spec, &firmware(false), Accel::Kvm).unwrap();
+        // Key=value options double the comma...
+        let chardevs = values(&args, "-chardev");
+        assert_eq!(
+            chardevs,
+            [
+                "socket,id=qmp,path=/run/vm,,1/qmp.sock,server=on,wait=off",
+                "socket,id=tpm0-chr,path=/run/vm,,1/swtpm.sock"
+            ]
+        );
+        // ...and JSON options carry the path as a plain string.
+        let blockdevs = json_values(&args, "-blockdev");
+        assert!(
+            blockdevs
+                .iter()
+                .any(|b| b["filename"] == "/vms/My, VM.vmcraft/disks/disk0.qcow2")
+        );
+        let named = spec_with(|v| v["name"] = json!("evil,accel=tcg"));
+        let args = args_for(&named, &firmware(false), Accel::Kvm).unwrap();
+        assert_eq!(
+            values(&args, "-name"),
+            ["guest=evil,,accel=tcg,debug-threads=on"]
+        );
+    }
+
+    #[test]
+    fn disks_follow_trim_and_ssd_settings() {
+        let spec = spec_with(|v| {
+            v["disks"][0]["discard"] = json!(false);
+            v["disks"][0]["bus"] = json!("sata");
+        });
+        let args = args_for(&spec, &firmware(false), Accel::Kvm).unwrap();
+        let blockdevs = json_values(&args, "-blockdev");
+        let qcow2 = blockdevs.iter().find(|b| b["driver"] == "qcow2").unwrap();
+        assert_eq!(qcow2["discard"], "ignore");
+        assert!(qcow2.get("detect-zeroes").is_none());
+        let devices = json_values(&args, "-device");
+        assert_eq!(devices[0]["driver"], "ide-hd");
+        assert_eq!(devices[0]["bus"], "ide.0");
+        assert_eq!(
+            devices[1]["bus"], "ide.1",
+            "the CD drive takes the next port"
+        );
+    }
+
+    #[test]
+    fn bios_vms_have_no_flash_and_linux_keeps_utc() {
+        let spec = spec_with(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["guest"] = json!({"family": "linux"});
+            v["tpm"] = json!(false);
+            v["cpu"]["model"] = json!("host");
+        });
+        let args = args_for(&spec, &firmware(false), Accel::Tcg).unwrap();
+        assert_eq!(values(&args, "-machine"), ["pc-q35-8.2,accel=tcg"]);
+        assert!(values(&args, "-global").is_empty());
+        assert_eq!(
+            values(&args, "-cpu"),
+            ["max"],
+            "host needs KVM; TCG offers max"
+        );
+        assert_eq!(values(&args, "-rtc"), ["base=utc"]);
+        assert!(values(&args, "-tpmdev").is_empty());
+    }
+
+    #[test]
+    fn disconnected_adapters_get_an_empty_hub() {
+        let spec = spec_with(|v| v["nics"][0]["network"] = json!({"mode": "disconnected"}));
+        let args = args_for(&spec, &firmware(false), Accel::Kvm).unwrap();
+        assert_eq!(values(&args, "-netdev"), ["hubport,id=net0,hubid=0"]);
+    }
+
+    #[test]
+    fn networks_from_m2_are_refused_clearly() {
+        for (network, what) in [
+            (json!({"mode": "bridged"}), "Bridged networking"),
+            (
+                json!({"mode": "host-only", "network": "lab"}),
+                "Host-only networking",
+            ),
+            (
+                json!({"mode": "private", "network": "lab"}),
+                "Private networking",
+            ),
+        ] {
+            let spec = spec_with(|v| v["nics"][0]["network"] = network);
+            assert_eq!(
+                args_for(&spec, &firmware(false), Accel::Kvm),
+                Err(CmdlineError::NotYet(what))
+            );
+        }
+    }
+
+    #[test]
+    fn too_many_sata_devices_are_refused() {
+        let spec = spec_with(|v| {
+            v["cdroms"] = json!(
+                (0..4)
+                    .map(|n| json!({"id": format!("cd{n}")}))
+                    .collect::<Vec<_>>()
+            );
+            v["disks"] = json!((0..3).map(|n| json!({"id": format!("d{n}"), "file": format!("d{n}.qcow2"), "bus": "sata"})).collect::<Vec<_>>());
+        });
+        assert!(matches!(
+            args_for(&spec, &firmware(false), Accel::Kvm),
+            Err(CmdlineError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn aarch64_uses_virt_scsi_cdroms_and_tis() {
+        let spec = spec_with(|v| {
+            v["arch"] = json!("aarch64");
+            v["machine"]["type"] = json!("virt");
+            v["disks"][0]["bus"] = json!("virtio-blk");
+        });
+        let mut fw = firmware(false);
+        fw.arch = Arch::Aarch64;
+        let args = args_for(&spec, &fw, Accel::Tcg).unwrap();
+        assert!(values(&args, "-machine")[0].starts_with("virt-8.2,"));
+        let devices = json_values(&args, "-device");
+        let drivers: Vec<&str> = devices
+            .iter()
+            .map(|d| d["driver"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            drivers,
+            [
+                "virtio-scsi-pci",
+                "virtio-blk-pci",
+                "scsi-cd",
+                "e1000e",
+                "tpm-tis-device"
+            ]
+        );
+    }
+
+    #[test]
+    fn baseline_cpu_names_map_to_qemu_models() {
+        assert_eq!(qemu_cpu_model("x86-64-v2"), "Nehalem");
+        assert_eq!(qemu_cpu_model("x86-64-v3"), "Haswell-noTSX");
+        assert_eq!(qemu_cpu_model("x86-64-v4"), "Skylake-Server-noTSX-IBRS");
+        assert_eq!(qemu_cpu_model("EPYC"), "EPYC");
+    }
+}
