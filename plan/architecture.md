@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), planned `qmp` | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), planned `qmp` | std and small libraries |
 | engine | planned `engine` (command registry, QEMU launcher), `agent` | low |
 | ui | planned `ui-egui`, `mcp` | engine, low, egui |
 | app | planned `apps/desktop`, `apps/cli`, `apps/web` | everything above |
@@ -50,3 +50,20 @@ ones, and validates every value, reporting all problems with their field. Disk f
 refuse. A real spec of each version is kept in `crates/spec/tests/data` and never edited.
 Enum variants with no data are written as empty structs (`Bios {}`, `Nat {}`) because
 serde ignores unknown fields beside unit variants of tagged enums.
+
+## VM bundles
+
+A bundle is a folder (`<name>.vmcraft`) holding `vm.json`, the disks at the paths the spec
+names, `nvram/uefi-vars.fd` for UEFI VMs and `tpm/` for swtpm state. `Bundle::verify_files`
+is the gate before QEMU or an import touches a bundle: no symbolic links anywhere on a
+file's path, only regular files, and every qcow2 header read by vmcraft itself. Images
+with an external data file are refused, and a backing file is accepted only as a plain
+relative path inside the bundle (resolved from the image's own folder, as QEMU does), so
+a hostile bundle can't make QEMU open host files. `import` copies only the files
+`verify_files` lists, into a staging folder that is renamed into place or removed.
+Specs are written through a temporary file and a rename.
+
+Known gap: between `verify_files` and opening a file, a local attacker with write
+access to the source folder could swap a file for a link. Import re-checks each opened
+file is a regular file; opening with `O_NOFOLLOW` (or the Windows equivalent) would
+close the gap fully and is planned with the launcher work (M0.4).

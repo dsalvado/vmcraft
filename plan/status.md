@@ -1,6 +1,6 @@
 # Status
 
-**8 Dec 2026: step 0 done; M0 in progress (M0.1 done).**
+**8 Dec 2026: step 0 done; M0 in progress (M0.1 and M0.2 done).**
 
 | Task | State |
 | --- | --- |
@@ -11,6 +11,7 @@
 | S0.5 CI workflow with gitleaks | Done |
 | S0.6 `plan/`, `ROADMAP.md`, `ATTRIBUTION.md`, `contributors/people.toml` | Done |
 | M0.1 Versioned VM spec (`spec` crate) | Done |
-| M0.2 onwards | Not started; see execution-plan.md |
+| M0.2 VM bundle format (`bundle` crate) | Done |
+| M0.3 onwards | Not started; see execution-plan.md |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

@@ -19,6 +19,9 @@ pub const DIR_NAME: &str = "vmcraft";
 /// URL scheme for links that open the app (for example `vmcraft://vm/<id>`).
 pub const URL_SCHEME: &str = "vmcraft";
 
+/// Extension of a VM bundle folder (for example `Windows 11.vmcraft`).
+pub const BUNDLE_EXTENSION: &str = "vmcraft";
+
 /// Where the source code and releases live.
 pub const REPOSITORY: &str = "https://github.com/dsalvado/vmcraft";
 
@@ -28,7 +31,7 @@ mod tests {
 
     #[test]
     fn names_are_safe_for_paths_and_urls() {
-        for name in [DIR_NAME, URL_SCHEME] {
+        for name in [DIR_NAME, URL_SCHEME, BUNDLE_EXTENSION] {
             assert!(!name.is_empty());
             assert!(
                 name.chars()

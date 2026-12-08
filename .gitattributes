@@ -16,3 +16,6 @@
 
 # Signed test data must keep its exact bytes, or its signature no longer matches.
 crates/release-verify/tests/data/** -text
+*.qcow2 binary
+*.img binary
+*.fd binary
