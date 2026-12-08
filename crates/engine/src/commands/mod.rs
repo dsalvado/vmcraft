@@ -79,7 +79,7 @@ pub enum Availability {
     Disabled(String),
     /// Not written yet; shown as "Not yet implemented" (planned for the milestone).
     NotImplemented {
-        planned: &'static str,
+        planned: String,
     },
 }
 
@@ -88,10 +88,7 @@ pub enum CommandError {
     #[error("there is no command {0:?}")]
     Unknown(String),
     #[error("{id} is not implemented yet (planned for {planned})")]
-    NotImplemented {
-        id: &'static str,
-        planned: &'static str,
-    },
+    NotImplemented { id: String, planned: String },
     #[error("{0}")]
     Disabled(String),
     #[error("invalid arguments: {}", .0.join("; "))]
@@ -148,7 +145,9 @@ impl Registry {
             Some(Command {
                 implementation: Implementation::Planned(planned),
                 ..
-            }) => Availability::NotImplemented { planned },
+            }) => Availability::NotImplemented {
+                planned: (*planned).into(),
+            },
             Some(command) => match (command.enabled)(engine, arguments) {
                 Ok(()) => Availability::Enabled,
                 Err(reason) => Availability::Disabled(reason),
@@ -165,8 +164,8 @@ impl Registry {
             Implementation::Ready(run) => run,
             Implementation::Planned(planned) => {
                 return Err(CommandError::NotImplemented {
-                    id: command.id,
-                    planned,
+                    id: command.id.into(),
+                    planned: (*planned).into(),
                 });
             }
         };

@@ -77,6 +77,22 @@ mod engine_state {
             self.running.remove(id)
         }
 
+        /// Asks every guest to shut down, waits up to `grace` for them, then powers off
+        /// the rest. Used when the host agent stops.
+        pub fn shut_down_all(&mut self, grace: std::time::Duration) {
+            for vm in self.running.values_mut() {
+                let _ = vm.request_shutdown();
+            }
+            let start = std::time::Instant::now();
+            while !self.running.is_empty() && start.elapsed() < grace {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                self.reap_exited();
+            }
+            for (_, vm) in self.running.drain() {
+                let _ = vm.power_off();
+            }
+        }
+
         /// Forgets VMs whose QEMU has exited (the guest shut down), returning their ids.
         pub fn reap_exited(&mut self) -> Vec<Uuid> {
             let exited: Vec<Uuid> = self

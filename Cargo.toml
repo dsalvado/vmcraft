@@ -18,6 +18,7 @@ spec = { path = "crates/spec" }
 bundle = { path = "crates/bundle" }
 qmp = { path = "crates/qmp" }
 engine = { path = "crates/engine" }
+agent = { path = "crates/agent" }
 
 qapi = { version = "0.15", default-features = false, features = ["qmp"] }
 ctrlc = { version = "3", features = ["termination"] }

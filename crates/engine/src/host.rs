@@ -87,7 +87,7 @@ impl Host {
 
 /// `$XDG_RUNTIME_DIR/vmcraft` (a private, memory-backed folder on Linux), or a folder
 /// under the temporary folder named for this user when there is none.
-fn default_runtime_root() -> PathBuf {
+pub fn default_runtime_root() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
         Some(dir) => PathBuf::from(dir).join(DIR_NAME),
         None => {
@@ -99,6 +99,40 @@ fn default_runtime_root() -> PathBuf {
             std::env::temp_dir().join(format!("{DIR_NAME}-{user}"))
         }
     }
+}
+
+/// Makes `path` a folder only this user can use, or checks that it already is one:
+/// a real folder (not a symlink), owned by this user, with no access for anyone else.
+/// The fallback runtime folder lives in the shared temporary folder, where another
+/// user could have made it first.
+#[cfg(unix)]
+pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let metadata = std::fs::symlink_metadata(path)?;
+    let refuse = |why: &str| {
+        Err(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            format!("{} {why}", path.display()),
+        ))
+    };
+    if !metadata.is_dir() {
+        return refuse("is not a folder");
+    }
+    // /proc/self is owned by this process's user; std has no safe getuid.
+    let me = std::fs::metadata("/proc/self")?.uid();
+    if metadata.uid() != me {
+        return refuse("belongs to another user");
+    }
+    if metadata.permissions().mode() & 0o077 != 0 {
+        return refuse("can be opened by other users");
+    }
+    Ok(())
 }
 
 /// The first executable called `name` on the `PATH`.
@@ -208,5 +242,26 @@ mod tests {
     fn programs_are_found_on_the_path() {
         assert!(find_program("sh").is_some());
         assert!(find_program("surely-not-a-real-program-name").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dirs_are_made_and_checked() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path().join("run");
+        ensure_private_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        ensure_private_dir(&dir).unwrap();
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = ensure_private_dir(&dir).unwrap_err();
+        assert!(error.to_string().contains("can be opened by other users"));
+
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let error = ensure_private_dir(&link).unwrap_err();
+        assert!(error.to_string().contains("is not a folder"));
     }
 }

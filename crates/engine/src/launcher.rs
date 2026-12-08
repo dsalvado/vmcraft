@@ -339,7 +339,7 @@ const LOCK_FILE: &str = "lock";
 /// starts can't race. Stale sockets from a crash are removed, but not if a QEMU still
 /// answers on them (its vmcraft process died, so nothing holds the lock).
 fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<(PathBuf, File), LaunchError> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     let dir = root.join(spec.id.to_string());
     for folder in [root, dir.as_path()] {
         if let Some(text) = folder.to_str()
@@ -350,15 +350,7 @@ fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<(PathBuf, File), La
                 "the runtime folder's path contains a comma",
             ));
         }
-        match fs::DirBuilder::new().mode(0o700).create(folder) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io(folder, &e)),
-        }
-        let metadata = fs::symlink_metadata(folder).map_err(|e| io(folder, &e))?;
-        if !metadata.is_dir() {
-            return Err(LaunchError::BadPath(folder.to_path_buf(), "not a folder"));
-        }
+        host::ensure_private_dir(folder).map_err(|e| io(folder, &e))?;
     }
     let lock_path = dir.join(LOCK_FILE);
     let lock = OpenOptions::new()

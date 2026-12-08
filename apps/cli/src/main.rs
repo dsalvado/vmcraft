@@ -1,5 +1,6 @@
 //! The command-line front end. It has no actions of its own: it parses the command
-//! line, runs the engine command, and prints the result.
+//! line, runs the engine command (in the host agent when one is running, otherwise in
+//! this process), and prints the result.
 //!
 //! Exit codes: 0 done, 1 the command failed, 2 the command line is wrong, 3 the command
 //! can't run now (disabled, or not implemented yet).
@@ -33,7 +34,7 @@ mod app {
 
     use engine::Engine;
     use engine::commands::{CommandError, Implementation, Registry};
-    use engine::host::Host;
+    use engine::host::{self, Host};
     use serde_json::{Map, Value};
 
     use crate::args::{self, Invocation};
@@ -125,11 +126,43 @@ mod app {
         })
     }
 
+    /// Runs the command in the host agent when one is running, so VMs outlive this
+    /// process; otherwise runs it here.
     fn run(registry: &Registry, id: &str, arguments: &Map<String, Value>, json: bool) -> ExitCode {
+        let socket = agent::socket_path(&host::default_runtime_root());
+        let mut client = match agent::Client::connect(&socket) {
+            Ok(client) => client,
+            Err(e) if e.is_absent() => return run_here(registry, id, arguments, json),
+            Err(e) => {
+                eprintln!("{PROGRAM}: {e}");
+                return ExitCode::from(FAILED);
+            }
+        };
+        match client.run(id, arguments) {
+            Ok(value) => {
+                print_result(&value, json);
+                if id == "vm.power-on" {
+                    eprintln!("The VM runs in the background; `{PROGRAM} vm shut-down` stops it.");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{PROGRAM}: {error}");
+                exit_code(&error)
+            }
+        }
+    }
+
+    fn run_here(
+        registry: &Registry,
+        id: &str,
+        arguments: &Map<String, Value>,
+        json: bool,
+    ) -> ExitCode {
         let mut engine = Engine::new(Host::detect());
-        // Until the background service (M0.7), a VM lives as long as this process, so
-        // `vm power-on` stays in the foreground. Signals are watched from before the
-        // start, so an early Ctrl+C is not lost.
+        // Without the host agent, a VM lives as long as this process, so `vm power-on`
+        // stays in the foreground. Signals are watched from before the start, so an
+        // early Ctrl+C is not lost.
         let signals = (id == "vm.power-on").then(watch_signals);
         match registry.run(&mut engine, id, arguments) {
             Ok(value) => {
@@ -169,7 +202,8 @@ mod app {
         signals: &AtomicUsize,
     ) -> ExitCode {
         eprintln!(
-            "The VM is running. Press Ctrl+C to shut it down; press it again to power it off."
+            "The VM is running in the foreground, because the host agent ({PROGRAM}-agent) is \
+             not running.\nPress Ctrl+C to shut it down; press it again to power it off."
         );
         let mut handled = 0;
         let mut shutdown_asked: Option<Instant> = None;

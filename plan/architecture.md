@@ -11,9 +11,9 @@ and that nothing below the UI layer uses egui.
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
 | low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client) | std and small libraries |
-| engine | `engine` (QEMU launcher, command registry), planned `agent` | low |
+| engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | planned `ui-egui`, `mcp` | engine, low, egui |
-| app | `apps/cli` (binary `vmcraft`), planned `apps/desktop`, `apps/web` | everything above |
+| app | `apps/cli` (binary `vmcraft`), `apps/agentd` (binary `vmcraft-agent`), planned `apps/desktop`, `apps/web` | everything above |
 | tool | `xtask` | anything; nothing depends on it |
 
 Crates marked `wasm = true` in `[package.metadata]` are built for
@@ -135,3 +135,35 @@ not implemented). Until the host agent, `vm power-on` stays in the foreground: t
 first Ctrl+C (or SIGTERM or SIGHUP) asks the guest to shut down, and a second one, or
 two minutes without a shutdown, powers it off. QEMU and swtpm run in their own process
 group so a terminal's Ctrl+C reaches vmcraft rather than killing QEMU outright.
+
+## Host agent
+
+`vmcraft-agent` (`apps/agentd`, over the `agent` crate) owns one `Engine` for the user,
+so VMs keep running after the command or window that started them is gone. It serves
+the JSON control channel on `$XDG_RUNTIME_DIR/vmcraft/agent.sock`: one JSON object per
+line each way, methods `hello` (versions and protocol number), `describe`,
+`availability` and `run`. Replies carry the request's `id` and either `result` or
+`error` with a code (`unknown`, `not-implemented`, `disabled`, `bad-arguments`,
+`failed`, `bad-request`), so clients rebuild the same `CommandError` a local run gives.
+
+- Only this user can connect: the runtime folder must be a real folder owned by the
+  user with no access for others (`host::ensure_private_dir`, also used by the
+  launcher; the `/tmp` fallback could otherwise be made in advance by another user),
+  and the socket is mode 0600.
+- Requests are still hostile: lines capped at 1 MiB, unknown fields refused, at most 64
+  connections, idle connections closed after 10 minutes, and every malformed request
+  answered with `bad-request` instead of a crash.
+- Commands run one at a time under the engine's lock; a long one (importing a large
+  VM) makes the others wait. Exited VMs are reaped every second.
+- One agent per user (`agent.lock`). SIGTERM or Ctrl+C asks every guest to shut down
+  and powers off any still running after 60 s, inside systemd's default 90 s stop
+  timeout.
+- `vmcraft` sends commands to the agent when one is running, and runs them itself
+  otherwise (with `vm power-on` in the foreground).
+
+**polkit is not used yet.** polkit decides what a user may do through a privileged
+service; this agent runs as the user and does nothing the user couldn't do directly, so
+there is nothing to ask it. The first privileged work (bridges, taps, nftables NAT,
+VFIO) arrives with networking in M2, in a separate privileged helper or system agent;
+that is where each request will be checked against polkit actions, as the design doc
+describes. The systemd unit and install steps for the agent come with packaging.

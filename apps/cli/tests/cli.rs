@@ -231,3 +231,42 @@ fn power_on_runs_in_the_foreground_until_ctrl_c() {
     assert!(wait(&mut running, Duration::from_secs(10)).success());
     assert_eq!(status(dir.path(), "Test.vmcraft")["state"], "stopped");
 }
+
+#[test]
+fn commands_go_to_the_host_agent_when_it_runs() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("xdg").join("vmcraft");
+    engine::host::ensure_private_dir(&dir.path().join("xdg")).unwrap();
+    engine::host::ensure_private_dir(&root).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(agent::socket_path(&root)).unwrap();
+    // QEMU 9.0 in the agent's host: a VM pinned to 9.0 was made by the agent.
+    let mut host = Host::empty(root.clone());
+    host.qemu_version = Some((9, 0));
+    let server = agent::Server::new(Engine::new(host));
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = {
+        let (server, stop) = (Arc::clone(&server), Arc::clone(&stop));
+        std::thread::spawn(move || server.serve(&listener, &stop))
+    };
+
+    let created = vmcraft(
+        dir.path(),
+        &["vm", "create", ".", "Remote", "--disk-gib", "0"],
+    );
+    assert!(created.status.success(), "{}", stderr(&created));
+    let info = vmcraft(dir.path(), &["vm", "info", "Remote.vmcraft", "--json"]);
+    let info: Value = serde_json::from_str(&stdout(&info)).unwrap();
+    assert_eq!(info["spec"]["machine"]["version"], "9.0");
+
+    let planned = vmcraft(dir.path(), &["vm", "suspend", "Remote.vmcraft"]);
+    assert_eq!(planned.status.code(), Some(3));
+    assert!(stderr(&planned).contains("planned for M1"));
+    let bad = vmcraft(dir.path(), &["vm", "create", ".", "X", "--memory-mib", "1"]);
+    assert_eq!(bad.status.code(), Some(2));
+
+    stop.store(true, Ordering::SeqCst);
+    thread.join().unwrap();
+}

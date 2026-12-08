@@ -3,6 +3,27 @@
 version = 4
 
 [[package]]
+name = "agent"
+version = "0.1.0"
+dependencies = [
+ "engine",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "vm-core",
+]
+
+[[package]]
+name = "agentd"
+version = "0.1.0"
+dependencies = [
+ "agent",
+ "ctrlc",
+ "engine",
+ "tempfile",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -73,6 +94,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 name = "cli"
 version = "0.1.0"
 dependencies = [
+ "agent",
  "ctrlc",
  "engine",
  "serde_json",

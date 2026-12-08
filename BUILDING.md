@@ -7,6 +7,7 @@ desktop app doesn't yet. Parts of this file describe how builds will work once i
 
 ```sh
 cargo run -p cli -- help        # the `vmcraft` command-line tool
+cargo run -p agentd             # the host agent, `vmcraft-agent`
 ```
 
 Running VMs needs QEMU, qemu-img, OVMF and swtpm (on Debian and Ubuntu:

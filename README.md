@@ -13,7 +13,8 @@ check release downloads. See [ROADMAP.md](ROADMAP.md).
 
 ```sh
 vmcraft vm create ~/VMs "Test" --memory-mib 4096 --iso ~/Downloads/debian.iso
-vmcraft vm power-on ~/VMs/Test.vmcraft    # runs until the guest shuts down or Ctrl+C
+vmcraft-agent &                           # the host agent keeps VMs running in the background
+vmcraft vm power-on ~/VMs/Test.vmcraft    # without the agent, runs in the foreground until Ctrl+C
 vmcraft help                              # every command; `vmcraft help vm create` for one
 ```
 
