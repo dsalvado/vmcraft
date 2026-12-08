@@ -150,7 +150,13 @@ machine version, and picks UEFI firmware from QEMU's firmware descriptor files (
 Boot VMs get the build with Microsoft's keys enrolled). It then starts swtpm (for VMs
 with a TPM) and QEMU, and connects over QMP. `cmdline::qemu_args` is a pure function:
 block devices and devices are passed as JSON, and values in QEMU's `key=value` options
-have commas doubled, so paths and names can't inject options. QEMU runs headless (the
+have commas doubled, so paths and names can't inject options. Each disk is given to QEMU
+layer by layer (`Bundle::disk_chains`, worked out from the snapshot tree): the base
+first with `backing: null`, every layer under the VM's own image read-only, and each
+layer's `backing` naming the node below. QEMU therefore never opens a file named inside
+a qcow2 header, even if one changes after `verify_files`; linked clones (M1.8) rely on
+this for bases outside the bundle. Node names come from the disk's place (`d0`, `d0f`,
+`d0b1`, ...), within QEMU's 31-character limit; devices keep the disk's id. QEMU runs headless (the
 viewer is M3) under `-sandbox` (seccomp: no spawning, no privilege changes). Bridged,
 host-only and private networks are refused until M2; NAT uses QEMU's user networking
 until vmcraft's own NAT. The psABI baselines `x86-64-v2/v3/v4` map to the QEMU models

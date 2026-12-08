@@ -37,8 +37,10 @@ pub enum Accel {
 #[derive(Debug, Clone)]
 pub struct Launch<'a> {
     pub spec: &'a VmSpec,
-    /// Each disk's file on this host, in spec order.
-    pub disk_files: Vec<PathBuf>,
+    /// Each disk's images on this host, in spec order: the VM's own image first, then
+    /// each snapshot image under it down to the base ([`bundle::Bundle::disk_chains`]).
+    /// QEMU is given every layer and never opens a backing file named inside an image.
+    pub disk_chains: Vec<Vec<PathBuf>>,
     /// Whether each disk is reported to the guest as an SSD, in spec order.
     pub disk_ssd: Vec<bool>,
     /// The firmware, for UEFI VMs.
@@ -252,36 +254,60 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
     };
 
     for (index, disk) in spec.disks.iter().enumerate() {
-        let file = launch
-            .disk_files
+        let chain = launch
+            .disk_chains
             .get(index)
+            .filter(|chain| !chain.is_empty())
             .ok_or(CmdlineError::Internal("missing disk file"))?;
         let ssd = launch.disk_ssd.get(index).copied().unwrap_or(false);
-        let node = disk.id.as_str();
-        let file_node = format!("{node}-file");
+        // Node names are made from the disk's place, not its id: QEMU allows 31
+        // characters and a disk id may have 32. The device keeps the id.
+        let node = format!("d{index}");
         let discard = if disk.discard { "unmap" } else { "ignore" };
-        args.json(
-            "-blockdev",
-            &json!({"driver": "file", "node-name": file_node, "filename": utf8(file)?,
-                    "discard": discard}),
-        );
-        let mut format = json!({"driver": "qcow2", "node-name": node, "file": file_node,
-                                "discard": discard});
-        if disk.discard
-            && let Some(object) = format.as_object_mut()
-        {
-            object.insert("detect-zeroes".into(), json!("unmap"));
+        // From the base up, so each layer's backing node already exists. Every layer
+        // under the VM's own image is read-only, and the base has no backing at all.
+        let mut below = Value::Null;
+        for (layer, file) in chain.iter().enumerate().rev() {
+            let name = if layer == 0 {
+                node.clone()
+            } else {
+                format!("{node}b{layer}")
+            };
+            let file_node = format!("{name}f");
+            let mut file_options =
+                json!({"driver": "file", "node-name": file_node, "filename": utf8(file)?});
+            let mut format = json!({"driver": "qcow2", "node-name": name, "file": file_node,
+                                    "backing": below});
+            for options in [&mut file_options, &mut format] {
+                if let Some(object) = options.as_object_mut() {
+                    if layer == 0 {
+                        object.insert("discard".into(), json!(discard));
+                    } else {
+                        object.insert("read-only".into(), json!(true));
+                    }
+                }
+            }
+            if layer == 0
+                && disk.discard
+                && let Some(object) = format.as_object_mut()
+            {
+                object.insert("detect-zeroes".into(), json!("unmap"));
+            }
+            args.json("-blockdev", &file_options);
+            args.json("-blockdev", &format);
+            below = json!(name);
         }
-        args.json("-blockdev", &format);
+        let node = node.as_str();
+        let id = disk.id.as_str();
 
         let mut device = match disk.bus {
             DiskBus::VirtioScsi => {
-                json!({"driver": "scsi-hd", "bus": "scsi0.0", "drive": node, "id": node})
+                json!({"driver": "scsi-hd", "bus": "scsi0.0", "drive": node, "id": id})
             }
-            DiskBus::VirtioBlk => json!({"driver": "virtio-blk-pci", "drive": node, "id": node}),
-            DiskBus::Nvme => json!({"driver": "nvme", "drive": node, "id": node, "serial": node}),
+            DiskBus::VirtioBlk => json!({"driver": "virtio-blk-pci", "drive": node, "id": id}),
+            DiskBus::Nvme => json!({"driver": "nvme", "drive": node, "id": id, "serial": id}),
             DiskBus::Sata => json!({"driver": "ide-hd", "bus": next_sata(&disk.id)?,
-                                    "drive": node, "id": node}),
+                                    "drive": node, "id": id}),
         };
         if let Some(object) = device.as_object_mut() {
             // scsi-hd and ide-hd report a non-rotating disk with rotation_rate=1. NVMe
@@ -422,10 +448,10 @@ mod tests {
     ) -> Result<Vec<String>, CmdlineError> {
         let launch = Launch {
             spec,
-            disk_files: spec
+            disk_chains: spec
                 .disks
                 .iter()
-                .map(|d| PathBuf::from(format!("/vms/My, VM.vmcraft/{}", d.file)))
+                .map(|d| vec![PathBuf::from(format!("/vms/My, VM.vmcraft/{}", d.file))])
                 .collect(),
             disk_ssd: vec![true; spec.disks.len()],
             firmware: Some(firmware),
@@ -539,6 +565,110 @@ mod tests {
         assert_eq!(
             devices[1]["bus"], "ide.1",
             "the CD drive takes the next port"
+        );
+    }
+
+    #[test]
+    fn every_layer_of_a_disk_is_named_by_vmcraft() {
+        let spec = spec_with(|_| {});
+        let uefi = firmware(false);
+        let launch = Launch {
+            spec: &spec,
+            disk_chains: vec![vec![
+                "/vm/disks/disk0-2.qcow2".into(),
+                "/vm/disks/disk0-1.qcow2".into(),
+                "/vm/disks/disk0.qcow2".into(),
+            ]],
+            disk_ssd: vec![false],
+            firmware: Some(&uefi),
+            uefi_vars: Some("/vm/nvram/uefi-vars.fd".into()),
+            tpm_socket: Some("/run/swtpm.sock".into()),
+            qmp_socket: "/run/qmp.sock".into(),
+            accel: Accel::Kvm,
+            sandbox: true,
+        };
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        let blockdevs = json_values(&args, "-blockdev");
+        let qcow2: Vec<&Value> = blockdevs
+            .iter()
+            .filter(|b| b["driver"] == "qcow2")
+            .collect();
+        // The base first, so each backing node exists before the layer that names it.
+        let names: Vec<&str> = qcow2
+            .iter()
+            .map(|b| b["node-name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["d0b2", "d0b1", "d0"]);
+        assert_eq!(
+            qcow2[0]["backing"],
+            Value::Null,
+            "the base opens nothing else"
+        );
+        assert_eq!(qcow2[1]["backing"], "d0b2");
+        assert_eq!(qcow2[2]["backing"], "d0b1");
+        for layer in &qcow2[..2] {
+            assert_eq!(layer["read-only"], true);
+            assert!(layer.get("discard").is_none());
+        }
+        assert!(
+            qcow2[2].get("read-only").is_none(),
+            "the VM writes its own image"
+        );
+        assert_eq!(qcow2[2]["discard"], "unmap");
+        let files: Vec<&str> = blockdevs
+            .iter()
+            .filter(|b| b["driver"] == "file")
+            .filter_map(|b| b["filename"].as_str())
+            .filter(|f| f.starts_with("/vm/disks/"))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                "/vm/disks/disk0.qcow2",
+                "/vm/disks/disk0-1.qcow2",
+                "/vm/disks/disk0-2.qcow2"
+            ]
+        );
+        let devices = json_values(&args, "-device");
+        let disk = devices.iter().find(|d| d["id"] == "disk0").unwrap();
+        assert_eq!(disk["drive"], "d0");
+    }
+
+    #[test]
+    fn node_names_fit_qemus_limit_whatever_the_disk_id() {
+        let long = "d".repeat(32);
+        let spec = spec_with(|v| v["disks"][0]["id"] = json!(long));
+        let args = args_for(&spec, &firmware(false), Accel::Kvm).unwrap();
+        for blockdev in json_values(&args, "-blockdev") {
+            let name = blockdev["node-name"].as_str().unwrap();
+            assert!(name.len() <= 31, "{name}");
+        }
+        let devices = json_values(&args, "-device");
+        assert!(devices.iter().any(|d| d["id"] == long.as_str()));
+    }
+
+    #[test]
+    fn a_disk_without_an_image_is_an_internal_error() {
+        let spec = spec_with(|_| {});
+        let uefi = firmware(false);
+        let launch = Launch {
+            spec: &spec,
+            disk_chains: vec![Vec::new()],
+            disk_ssd: vec![false],
+            firmware: Some(&uefi),
+            uefi_vars: Some("/vm/nvram/uefi-vars.fd".into()),
+            tpm_socket: Some("/run/swtpm.sock".into()),
+            qmp_socket: "/run/qmp.sock".into(),
+            accel: Accel::Kvm,
+            sandbox: true,
+        };
+        assert_eq!(
+            qemu_args(&launch),
+            Err(CmdlineError::Internal("missing disk file"))
         );
     }
 

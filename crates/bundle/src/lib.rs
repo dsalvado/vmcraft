@@ -287,6 +287,40 @@ impl Bundle {
         Ok(files)
     }
 
+    /// Each disk's chain of images, in spec order: the VM's own image first, then the
+    /// image of each snapshot its state descends from, down to the base. Worked out from
+    /// the snapshot tree, never from the names stored in the images, so the launcher can
+    /// hand QEMU every layer itself. A disk's chain ends at the first snapshot that
+    /// didn't have the disk. Call [`Bundle::verify_files`] first: it checks that the
+    /// images' own backing names agree.
+    pub fn disk_chains(&self) -> Result<Vec<Vec<BundlePath>>, BundleError> {
+        let tree = self.snapshots()?;
+        let mut chains: Vec<Vec<BundlePath>> = self
+            .spec
+            .disks
+            .iter()
+            .map(|disk| vec![disk.file.clone()])
+            .collect();
+        // Which chains are still going: a disk the snapshot lacks ends its chain there.
+        let mut open: Vec<bool> = vec![true; chains.len()];
+        if let Some(current) = tree.current() {
+            for snapshot in tree.ancestors(current) {
+                let spec = self.snapshot_spec(snapshot.id)?;
+                for ((disk, chain), going) in self.spec.disks.iter().zip(&mut chains).zip(&mut open)
+                {
+                    if !*going {
+                        continue;
+                    }
+                    match spec.disks.iter().find(|d| d.id == disk.id) {
+                        Some(frozen) => chain.push(frozen.file.clone()),
+                        None => *going = false,
+                    }
+                }
+            }
+        }
+        Ok(chains)
+    }
+
     /// The bundle's snapshot tree; empty when it has none.
     pub fn snapshots(&self) -> Result<SnapshotTree, BundleError> {
         let path = fixed(SNAPSHOTS_FILE)?;

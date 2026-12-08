@@ -296,3 +296,62 @@ fn a_linked_tree_file_is_refused() {
         Err(BundleError::Link(SNAPSHOTS_FILE.into()))
     );
 }
+
+fn chain_names(bundle: &Bundle) -> Vec<Vec<String>> {
+    bundle
+        .disk_chains()
+        .unwrap()
+        .iter()
+        .map(|chain| names(chain))
+        .collect()
+}
+
+#[test]
+fn disk_chains_come_from_the_tree() {
+    let (_dir, mut bundle) = line();
+    assert_eq!(
+        chain_names(&bundle),
+        [[
+            "disks/disk0-2.qcow2",
+            "disks/disk0-1.qcow2",
+            "disks/disk0.qcow2"
+        ]]
+    );
+
+    // Back at S1: S2's image is no longer under the VM's.
+    let mut tree = bundle.snapshots().unwrap();
+    tree.set_current(Some(id(1))).unwrap();
+    bundle.save_snapshots(&tree).unwrap();
+    let now = with_disk(bundle.spec(), "disks/disk0-3.qcow2");
+    bundle.save_spec(now).unwrap();
+    assert_eq!(
+        chain_names(&bundle),
+        [["disks/disk0-3.qcow2", "disks/disk0.qcow2"]]
+    );
+}
+
+#[test]
+fn a_disk_added_after_a_snapshot_has_no_base() {
+    let (_dir, mut bundle) = line();
+    let mut spec = bundle.spec().clone();
+    let mut added = spec.disks[0].clone();
+    added.id = "disk1".into();
+    added.file = BundlePath::new("disks/disk1.qcow2").unwrap();
+    added.boot_order = None;
+    spec.disks.push(added);
+    bundle.save_spec(spec).unwrap();
+    fs::write(bundle.root().join("disks/disk1.qcow2"), PLAIN).unwrap();
+    assert_eq!(chain_names(&bundle)[1], ["disks/disk1.qcow2"]);
+    bundle.verify_files().unwrap();
+}
+
+#[test]
+fn a_vm_without_snapshots_has_one_image_per_disk() {
+    let dir = TempDir::new().unwrap();
+    let bundle = Bundle::create(
+        &dir.path().join("new.vmcraft"),
+        VmSpec::from_json(SPEC).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(chain_names(&bundle), [["disks/disk0.qcow2"]]);
+}

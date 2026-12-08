@@ -158,3 +158,94 @@ fn a_newer_machine_version_is_refused_before_starting() {
         Err(LaunchError::QemuTooOld { .. })
     ));
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_vm_with_a_snapshot_runs_on_the_chain_vmcraft_gives() {
+    let dir = TempDir::new().unwrap();
+    let (mut bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+        }),
+    );
+    // A snapshot taken by hand, as `qemu-img create -b` and M1.3 make it.
+    let id = uuid::Uuid::from_u128(1);
+    let folder = bundle.snapshot_dir(id).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("vm.json"), bundle.spec().to_json().unwrap()).unwrap();
+    let disks = bundle.root().join("disks");
+    let made = std::process::Command::new(host.qemu_img.as_deref().unwrap())
+        .current_dir(&disks)
+        .args([
+            "create",
+            "-q",
+            "-f",
+            "qcow2",
+            "-b",
+            "disk0.qcow2",
+            "-F",
+            "qcow2",
+        ])
+        .arg("disk0-1.qcow2")
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mut tree = bundle::SnapshotTree::default();
+    tree.take(bundle::Snapshot {
+        id,
+        parent: None,
+        name: "Fresh".into(),
+        description: String::new(),
+        created: 0,
+        memory: false,
+    })
+    .unwrap();
+    bundle.save_snapshots(&tree).unwrap();
+    let mut spec = bundle.spec().clone();
+    spec.disks[0].file = spec::BundlePath::new("disks/disk0-1.qcow2").unwrap();
+    bundle.save_spec(spec).unwrap();
+
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    let nodes = vm
+        .qmp()
+        .execute_raw("query-named-block-nodes", json!({}))
+        .unwrap();
+    let node = |name: &str| {
+        nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["node-name"] == name)
+            .unwrap_or_else(|| panic!("no node {name}: {nodes}"))
+            .clone()
+    };
+    // With its backing named by vmcraft, QEMU describes the top layer as JSON.
+    let top = node("d0");
+    assert_eq!(top["ro"], false);
+    assert!(
+        top["file"]
+            .as_str()
+            .unwrap()
+            .contains("disks/disk0-1.qcow2")
+    );
+    assert!(
+        top["backing_file"]
+            .as_str()
+            .unwrap()
+            .ends_with("disks/disk0.qcow2")
+    );
+    assert_eq!(top["backing_file_depth"], 1);
+    let base = node("d0b1");
+    assert_eq!(base["ro"], true, "a snapshot's image is never written");
+    assert!(
+        base["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("disks/disk0.qcow2")
+    );
+    assert_eq!(base["backing_file_depth"], 0);
+    vm.power_off().unwrap();
+}

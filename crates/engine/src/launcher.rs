@@ -115,21 +115,28 @@ pub fn start(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
     // From here on, a failure must not leave swtpm running.
     let mut guard = ChildGuard(swtpm);
 
-    let disk_files: Vec<PathBuf> = spec.disks.iter().map(|d| bundle.path_of(&d.file)).collect();
+    let disk_chains: Vec<Vec<PathBuf>> = bundle
+        .disk_chains()?
+        .iter()
+        .map(|chain| chain.iter().map(|image| bundle.path_of(image)).collect())
+        .collect();
     let disk_ssd = spec
         .disks
         .iter()
-        .zip(&disk_files)
-        .map(|(disk, file)| match disk.report_ssd {
+        .zip(&disk_chains)
+        .map(|(disk, chain)| match disk.report_ssd {
             SsdReport::On => true,
             SsdReport::Off => false,
             // Unknown storage is reported as a spinning disk, the safe choice.
-            SsdReport::Automatic => host::is_on_ssd(file).unwrap_or(false),
+            SsdReport::Automatic => chain
+                .first()
+                .and_then(|file| host::is_on_ssd(file))
+                .unwrap_or(false),
         })
         .collect();
     let args = cmdline::qemu_args(&Launch {
         spec,
-        disk_files,
+        disk_chains,
         disk_ssd,
         firmware,
         uefi_vars,
