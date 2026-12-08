@@ -11,9 +11,10 @@ publish.workspace = true
 [package.metadata]
 layer = "app"
 
-# Published binaries carry the product name; the crate keeps a generic one.
+# Published binaries carry the product name; the crate keeps a generic one. As in the other Craft
+# apps, the desktop app is `vmcraft` and this is `vmcraft-cli`.
 [[bin]]
-name = "vmcraft"
+name = "vmcraft-cli"
 path = "src/main.rs"
 
 [dependencies]

@@ -27,7 +27,7 @@ fn vmcraft(dir: &Path, args: &[&str]) -> Output {
 fn command(dir: &Path, args: &[&str]) -> Command {
     // Like a real $XDG_RUNTIME_DIR, the folder exists before vmcraft runs.
     std::fs::create_dir_all(dir.join("xdg")).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_vmcraft"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vmcraft-cli"));
     command
         .args(args)
         .current_dir(dir)
@@ -62,11 +62,11 @@ fn help_and_version() {
     assert!(help.status.success());
     assert!(stdout(&help).contains("VM commands:"));
     let create = vmcraft(dir.path(), &["vm", "create", "--help"]);
-    assert!(stdout(&create).contains("Usage: vmcraft vm create <folder> <name> [options]"));
+    assert!(stdout(&create).contains("Usage: vmcraft-cli vm create <folder> <name> [options]"));
     let version = vmcraft(dir.path(), &["--version"]);
     assert_eq!(
         stdout(&version),
-        format!("vmcraft {}\n", env!("CARGO_PKG_VERSION"))
+        format!("vmcraft-cli {}\n", env!("CARGO_PKG_VERSION"))
     );
 }
 

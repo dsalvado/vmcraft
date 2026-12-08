@@ -15,7 +15,7 @@
 | M0.3 QMP client (`qmp` crate) | Done |
 | M0.4 QEMU launcher (`engine` crate) | Done |
 | M0.5 Command registry (`engine::commands`) | Done (16 commands: 10 ready, 6 planned) |
-| M0.6 CLI (`apps/cli`, binary `vmcraft`) | Done; VMs run in the foreground until M0.7 |
+| M0.6 CLI (`apps/cli`, binary `vmcraft-cli` since M0.8) | Done; VMs run in the foreground until M0.7 |
 | M0.7 Host agent (`agent` crate, `vmcraft-agent` binary) | Done; polkit checks moved to M2 (see architecture.md) |
 | M0.8 onwards | Not started; see execution-plan.md |
 

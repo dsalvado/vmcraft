@@ -13,7 +13,7 @@ and that nothing below the UI layer uses egui.
 | low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | planned `ui-egui`, `mcp` | engine, low, egui |
-| app | `apps/cli` (binary `vmcraft`), `apps/agentd` (binary `vmcraft-agent`), planned `apps/desktop`, `apps/web` | everything above |
+| app | `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), planned `apps/desktop`, `apps/web` | everything above |
 | tool | `xtask` | anything; nothing depends on it |
 
 Crates marked `wasm = true` in `[package.metadata]` are built for
@@ -125,7 +125,7 @@ probes fill the listen queue and a later `connect` blocks.
 
 ## Command line
 
-`apps/cli` (binary `vmcraft`) has no actions of its own. `<group> <action>` names a
+`apps/cli` (binary `vmcraft-cli`) has no actions of its own. `<group> <action>` names a
 registry command, each parameter is an `--option` (required ones may also be given in
 order), relative paths are made absolute, and help text is written from the registry.
 Results print as indented `key: value` lines, or as JSON with `--json`. `verify <file>`
@@ -158,7 +158,7 @@ line each way, methods `hello` (versions and protocol number), `describe`,
 - One agent per user (`agent.lock`). SIGTERM or Ctrl+C asks every guest to shut down
   and powers off any still running after 60 s, inside systemd's default 90 s stop
   timeout.
-- `vmcraft` sends commands to the agent when one is running, and runs them itself
+- `vmcraft-cli` sends commands to the agent when one is running, and runs them itself
   otherwise (with `vm power-on` in the foreground).
 
 **polkit is not used yet.** polkit decides what a user may do through a privileged

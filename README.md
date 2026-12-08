@@ -8,14 +8,14 @@ planned as an app in the ArtCraft Craft suite, alongside
 [craft-launcher](https://github.com/storytold/craft-launcher).
 
 **Status: early development.** There is no desktop app yet. A command-line tool,
-`vmcraft`, can create, check and run VMs headless (no screen yet) on Linux with QEMU, and
+`vmcraft-cli`, can create, check and run VMs headless (no screen yet) on Linux with QEMU, and
 check release downloads. See [ROADMAP.md](ROADMAP.md).
 
 ```sh
-vmcraft vm create ~/VMs "Test" --memory-mib 4096 --iso ~/Downloads/debian.iso
+vmcraft-cli vm create ~/VMs "Test" --memory-mib 4096 --iso ~/Downloads/debian.iso
 vmcraft-agent &                           # the host agent keeps VMs running in the background
-vmcraft vm power-on ~/VMs/Test.vmcraft    # without the agent, runs in the foreground until Ctrl+C
-vmcraft help                              # every command; `vmcraft help vm create` for one
+vmcraft-cli vm power-on ~/VMs/Test.vmcraft    # without the agent, runs in the foreground until Ctrl+C
+vmcraft-cli help                          # every command; `vmcraft-cli help vm create` for one
 ```
 
 ## What it will do

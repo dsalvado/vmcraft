@@ -1,0 +1,20 @@
+[package]
+name = "ui-egui"
+description = "The egui interface on the Craft framework, shared by the desktop app and the web build."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+layer = "ui"
+wasm = true
+
+[dependencies]
+craft = { workspace = true, features = ["ui", "menu", "keymap"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

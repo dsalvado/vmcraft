@@ -12,7 +12,7 @@ plan"). This file breaks the current milestone into tasks, one task id per commi
 | M0.3 | QMP client (`qmp` crate, low) on the `qapi` crate: connect, capabilities, typed commands and events, timeouts, hostile-reply tests | – |
 | M0.4 | QEMU launcher (`engine`): build the command line from a spec, start OVMF and swtpm, connect QMP, stop cleanly | M0.1, M0.3 |
 | M0.5 | Command registry (`engine`): id, label, shortcut, parameter docs, enabled check, implemented flag, tests | – |
-| M0.6 | CLI (`apps/cli`) over the registry, including `vmcraft verify` (release-verify) | M0.5 |
+| M0.6 | CLI (`apps/cli`) over the registry, including `vmcraft-cli verify` (release-verify) | M0.5 |
 | M0.7 | Host agent (`agent`): runs VMs for the user, JSON control channel (polkit checks moved to M2, with the first privileged work) | M0.4, M0.5 |
 | M0.8 | UI shell (`ui-egui`, `apps/desktop`): Workstation-style layout, all controls bound to command ids and disabled until implemented; build-info script | M0.5 |
 | M0.9 | Desktop build script: commit (with `-dirty`), build time, profile, target, compiler; shown in the status bar and Help › About | M0.8 |

@@ -21,7 +21,7 @@ by default and can be turned off (see below).
 - **vmcraft:** the public half of the key is built in (`RELEASE_PUBLIC_KEY` in
   `crates/release-verify/src/lib.rs`). The `release-verify` crate checks the signature
   before it reads `SHA256SUMS`, then checks each file's SHA-256 against its line. A
-  `vmcraft verify` command will use it once the command layer exists (M0).
+  `vmcraft-cli verify <file>` command uses it.
 - **By hand:** with `packaging/release-key.pub` from the repository, see SECURITY.md.
 - **craft-launcher:** reads `SHA256SUMS` today. Whether it could also check the
   signature is one of the open questions for the ArtCraft maintainers.

@@ -6,7 +6,7 @@ desktop app doesn't yet. Parts of this file describe how builds will work once i
 ## Development build
 
 ```sh
-cargo run -p cli -- help        # the `vmcraft` command-line tool
+cargo run -p cli -- help        # the `vmcraft-cli` command-line tool
 cargo run -p agentd             # the host agent, `vmcraft-agent`
 ```
 

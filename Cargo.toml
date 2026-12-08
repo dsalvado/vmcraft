@@ -6,7 +6,7 @@ members = ["crates/*", "apps/*", "xtask"]
 # The one version number for every crate and platform. Keep it purely numeric.
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dsalvado/vmcraft"
 publish = false
@@ -19,6 +19,12 @@ bundle = { path = "crates/bundle" }
 qmp = { path = "crates/qmp" }
 engine = { path = "crates/engine" }
 agent = { path = "crates/agent" }
+ui-egui = { path = "crates/ui-egui" }
+
+# The Craft suite's shared libraries, one pinned commit for every craft crate (craft-libs has no
+# release tags on GitHub yet). Move this pin together with the [patch.crates-io] revisions below,
+# which must equal craft::egui_fork::{REV, WINIT_REV} at this commit.
+craft = { git = "https://github.com/storytold/craft-libs", rev = "f116cce875594b8012b772b1a9d0f1854973da2e" }
 
 qapi = { version = "0.15", default-features = false, features = ["qmp"] }
 ctrlc = { version = "3", features = ["termination"] }
@@ -43,3 +49,19 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 indexing_slicing = "deny"
+
+# craft-libs builds on forks of egui and winit, and on its vendored skrifa. [patch] applies only at
+# the workspace root, so every app repeats these entries at the revisions craft-libs pins.
+[patch.crates-io]
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
+skrifa = { git = "https://github.com/storytold/craft-libs", rev = "f116cce875594b8012b772b1a9d0f1854973da2e" }

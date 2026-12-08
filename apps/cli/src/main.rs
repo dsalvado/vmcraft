@@ -202,7 +202,7 @@ mod app {
         signals: &AtomicUsize,
     ) -> ExitCode {
         eprintln!(
-            "The VM is running in the foreground, because the host agent ({PROGRAM}-agent) is \
+            "The VM is running in the foreground, because the host agent (vmcraft-agent) is \
              not running.\nPress Ctrl+C to shut it down; press it again to power it off."
         );
         let mut handled = 0;

@@ -181,7 +181,7 @@ mod tests {
         let create = registry.get("vm.create").unwrap();
         let text = command(create);
         assert!(
-            text.contains("Usage: vmcraft vm create <folder> <name> [options]"),
+            text.contains("Usage: vmcraft-cli vm create <folder> <name> [options]"),
             "{text}"
         );
         assert!(text.contains("--firmware <bios|uefi|uefi-secure-boot>"));
@@ -189,7 +189,7 @@ mod tests {
         assert!(text.contains("Shortcut in the desktop app: Ctrl+N."));
         let verify = command(registry.get("release.verify").unwrap());
         assert!(
-            verify.contains("Usage: vmcraft verify <file> [options]"),
+            verify.contains("Usage: vmcraft-cli verify <file> [options]"),
             "{verify}"
         );
     }

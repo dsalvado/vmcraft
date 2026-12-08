@@ -15,6 +15,15 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "CC0-1.0",
+    "BSL-1.0",
+]
+# Each exception is one crate the Craft libraries bring in, never a licence for every crate.
+exceptions = [
+    # egui's fallback interface fonts (Ubuntu, Hack, Noto Emoji): font licences cover the font
+    # files only. Credited in ATTRIBUTION.md.
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+    # File-level copyleft, used unmodified through dirs (craft-settings). Not GPL-family.
+    { crate = "option-ext", allow = ["MPL-2.0"] },
 ]
 confidence-threshold = 0.9
 # The allow list covers licences we expect to meet later; not meeting one yet is fine.
@@ -22,6 +31,14 @@ unused-allowed-license = "allow"
 
 [advisories]
 yanked = "deny"
+# "Unmaintained" notices (not vulnerabilities) for crates craft-libs brings in, which vmcraft can
+# only move by moving its craft-libs pin. Review this list whenever the pin moves.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono, through craft-i18n" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, through zbus in craft-platform" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant, through zbus in craft-platform" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, through zbus in craft-platform" },
+]
 
 [bans]
 multiple-versions = "warn"
@@ -31,3 +48,10 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# The Craft suite's shared libraries and the egui and winit forks they are built on (see the
+# [patch.crates-io] table in Cargo.toml). Nothing else may come from git.
+allow-git = [
+    "https://github.com/storytold/craft-libs",
+    "https://github.com/storytold/egui.git",
+    "https://github.com/storytold/winit.git",
+]
