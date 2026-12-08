@@ -25,9 +25,10 @@ use sha2::{Digest, Sha256};
 
 /// The public half of the release signing key, base64-encoded (32 raw bytes).
 ///
-/// `packaging/new-signing-key.sh` prints it. Empty until the maintainers make the key;
-/// while it is empty, [`release_key`] reports [`VerifyError::NoReleaseKey`].
-pub const RELEASE_PUBLIC_KEY: &str = "";
+/// `packaging/new-signing-key.sh` prints it, and `packaging/release-key.pub` holds the
+/// same key as PEM (a test checks they match). If it is ever emptied, [`release_key`]
+/// reports [`VerifyError::NoReleaseKey`] and nothing is trusted.
+pub const RELEASE_PUBLIC_KEY: &str = "QWV4x3P/ZOb9hWn67V85LVpRB2Lwwx4D5khWwTWNvEo=";
 
 /// The largest `SHA256SUMS` accepted. A real one is a few hundred bytes.
 pub const MAX_SUMS_LEN: usize = 64 * 1024;
@@ -401,11 +402,21 @@ mod tests {
     }
 
     #[test]
-    fn without_a_built_in_key_nothing_is_trusted() {
-        if RELEASE_PUBLIC_KEY.is_empty() {
-            assert_eq!(release_key(), Err(VerifyError::NoReleaseKey));
-        } else {
-            assert!(release_key().is_ok());
-        }
+    fn the_built_in_key_is_valid() {
+        assert!(release_key().is_ok());
+    }
+
+    #[test]
+    fn the_built_in_key_matches_the_published_one() {
+        // packaging/release-key.pub is PEM: base64 of a 44-byte DER encoding whose
+        // last 32 bytes are the raw key.
+        let pem = include_str!("../../../packaging/release-key.pub");
+        let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .unwrap();
+        assert_eq!(der.len(), 44);
+        let published = base64::engine::general_purpose::STANDARD.encode(&der[12..]);
+        assert_eq!(published, RELEASE_PUBLIC_KEY);
     }
 }
