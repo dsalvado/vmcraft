@@ -1,6 +1,7 @@
 # Status
 
-**8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 is next.**
+**8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is next, broken into
+M1.1 to M1.9 in execution-plan.md; M1.1 (snapshot tree in the bundle) comes first.**
 
 | Task | State |
 | --- | --- |
