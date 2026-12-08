@@ -1,0 +1,5 @@
+# The never-crash lints in Cargo.toml apply to shipped code only; tests may unwrap.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

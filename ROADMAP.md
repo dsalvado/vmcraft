@@ -1,0 +1,21 @@
+# Roadmap
+
+Estimates are for one experienced developer; details are in
+[docs/design-doc.md](docs/design-doc.md). Updated at each milestone.
+
+| Milestone | What | State |
+| --- | --- | --- |
+| Step 0 | Repository skeleton, quality gate, release signing | Done (8 Dec 2026) |
+| M0 | Foundations: VM spec, bundles, QMP, QEMU launcher, command registry, CLI, host agent, UI shell | Next |
+| M1 | Disks: templates, linked clones, snapshot tree | |
+| M2 | Networking phase 1 | |
+| M3 | Viewer and desktop integration | |
+| M4 | Guest tools package | |
+| M5 | Unattended installs | |
+| M6 | Host integration | |
+| M7 | Moves and interchange | |
+| M8 | Isolation presets | |
+| M9 | Polish and hardening, packaging, first release | |
+| **v1.0** | **Linux hosts, about 29 developer-months** | |
+| v1.1 | Windows hosts | |
+| v1.2 | macOS hosts | |

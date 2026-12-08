@@ -7,7 +7,9 @@ planned as an app in the ArtCraft Craft suite, alongside
 [gridcraft](https://github.com/storytold/gridcraft), installed through
 [craft-launcher](https://github.com/storytold/craft-launcher).
 
-**Status: design stage. No code has been written yet.**
+**Status: early development.** The workspace skeleton, the quality gate and release
+signing are in place; the VM manager itself is not written yet. See
+[ROADMAP.md](ROADMAP.md).
 
 ## What it will do
 

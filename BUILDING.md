@@ -1,7 +1,7 @@
 # Building vmcraft
 
-vmcraft is at the design stage: no code has been written yet. This file describes how
-builds will work once it exists.
+vmcraft is in early development: the workspace skeleton and the quality gate exist, the
+app itself doesn't yet. Parts of this file describe how builds will work once it does.
 
 ## Development build
 
@@ -56,8 +56,10 @@ Git must be on the `PATH`. Without it, or when building from a source archive wi
 `.gitattributes` keeps text files at LF line endings on every OS. Without it, a Windows
 checkout could convert them to CRLF and every build would be marked `-dirty`.
 
-Each release publishes SHA-256 checksums, which craft-launcher reads to install and
-update vmcraft. vmcraft has no updater of its own.
+Each release publishes `SHA256SUMS`, which craft-launcher reads to install and update
+vmcraft, and `SHA256SUMS.sig`, an Ed25519 signature over it. vmcraft has no updater of
+its own. Signing and how to turn it off are described in
+[docs/RELEASING.md](docs/RELEASING.md).
 
 ## AppImage
 

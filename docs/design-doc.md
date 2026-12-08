@@ -21,7 +21,7 @@ Two limits remain. CPU architecture must match (an x86-64 VM can't run at native
 | Distribution (Linux) | AppImage, as for ShuttleSCP | 7 Dec 2026 |
 | Console | Own Rust viewer on QEMU's D-Bus display; VNC decoded in Rust as the fallback (desktop and web); WebRTC as the web build's standard console. SPICE dropped | 7 Dec 2026 |
 | Updates | craft-launcher does all updates; vmcraft has no updater of its own | 7 Dec 2026 |
-| Release signing | SHA-256 checksums, plus Ed25519 signatures if the ArtCraft maintainers agree | 7 Dec 2026 |
+| Release signing | SHA-256 checksums (`SHA256SUMS`) signed with Ed25519 (`SHA256SUMS.sig`) on every release; can be turned off with one repository variable. No built-in updater. | 8 Dec 2026 |
 | GUI style | Layout and workflows similar to VMware Workstation (library tree, a tab per VM, summary page, Settings dialog), with vmcraft's own icons, colours and artwork and its extras on top; polished, light and responsive. Rust and egui: a native desktop app is the primary local experience; the same UI compiles to WebAssembly and is served by the host agent for browser access as a supported secondary mode; every action goes through the API | 7 Dec 2026 |
 
 Code conventions follow the ArtCraft Craft suite (see Joining the ArtCraft Craft suite), adopted 7 Dec 2026 so that vmcraft can be proposed to the ArtCraft team.
@@ -283,7 +283,7 @@ vmcraft ships on Linux as a single AppImage, as ShuttleSCP does. An AppImage run
 - **Updates:** craft-launcher does all updates; vmcraft has no updater of its own (decision, 7 Dec 2026). A built-in updater using libappimageupdate was considered and dropped, because calling that C++ library from Rust needs `unsafe`. After an update, if the bundled agent is newer than the installed one, vmcraft asks once to update system components (`pkexec` again). The agent API is versioned so a newer GUI works with an older agent until then.
 - **Uninstall:** "Remove system components" in settings, and `vmcraft --uninstall-system`.
 - **Desktop integration:** the app offers to add its menu entry and icon on first run.
-- **Later:** deb and rpm packages ship with v1.0, as the other Craft apps do, and releases publish SHA-256 checksums so craft-launcher can install and update vmcraft, plus Ed25519 signatures if the ArtCraft maintainers agree. Flatpak's sandbox makes the privileged agent harder, so a Flatpak would be client-only (desktop app talking to an agent installed another way).
+- **Later:** deb and rpm packages ship with v1.0, as the other Craft apps do, and releases publish SHA-256 checksums so craft-launcher can install and update vmcraft, with `SHA256SUMS` signed by the maintainers' Ed25519 release key (decided 8 Dec 2026), so vmcraft, and anyone with the published public key, can check a download came from the maintainers. Flatpak's sandbox makes the privileged agent harder, so a Flatpak would be client-only (desktop app talking to an agent installed another way).
 
 ### Polish
 

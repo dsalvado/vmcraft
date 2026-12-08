@@ -57,11 +57,17 @@ computer, and bugs in the programs and libraries vmcraft uses, including QEMU an
 ## How releases are checked
 
 vmcraft does not update itself: craft-launcher installs and updates it. Each release
-publishes `SHA256SUMS`, which craft-launcher reads. Releases may also be signed with an
-Ed25519 key; this is still to be agreed with the Craft suite maintainers.
+publishes `SHA256SUMS`, which craft-launcher reads, and `SHA256SUMS.sig`, an Ed25519
+signature over it made with the maintainers' release key. The public key is built into
+vmcraft and published in the repository as `packaging/release-key.pub`.
 
-To check a download by hand, compare it with the release's `SHA256SUMS`:
+To check a download by hand, first check the signature, then the checksums:
 
 ```sh
-sha256sum --check SHA256SUMS
+openssl pkeyutl -verify -pubin -inkey release-key.pub -rawin \
+    -in SHA256SUMS -sigfile SHA256SUMS.sig
+sha256sum --check --ignore-missing SHA256SUMS
 ```
+
+The first command must print `Signature Verified Successfully`. If it doesn't, don't use
+the download, and please report it as described above.

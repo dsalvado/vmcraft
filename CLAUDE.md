@@ -2,7 +2,7 @@
 
 vmcraft is a planned virtual machine manager written in Rust, built on QEMU (KVM on Linux). The goal is to propose it to the ArtCraft team as `storytold/vmcraft`, a "Craft" suite app alongside [wordcraft](https://github.com/storytold/wordcraft) and [gridcraft](https://github.com/storytold/gridcraft), installed through [craft-launcher](https://github.com/storytold/craft-launcher).
 
-**Status (7 Dec 2026): design only. No code has been written yet.** Don't scaffold code unless asked.
+**Status (8 Dec 2026): step 0 (repository skeleton) is done; M0 is next.** Progress is tracked in `plan/status.md`, tasks in `plan/execution-plan.md`, layout in `plan/architecture.md`.
 
 ## Reference files
 
@@ -26,7 +26,7 @@ vmcraft is a planned virtual machine manager written in Rust, built on QEMU (KVM
 | Console | Desktop: own Rust viewer on QEMU's D-Bus display (`qemu-display` crate), drawn as an egui texture. Fallback, and the web build's fallback: QEMU's VNC proxied through the host agent and **decoded in Rust** (no noVNC or other JS). Web standard: WebRTC console. **SPICE is dropped** (spice-gtk is GTK, C and LGPL); clipboard falls back to the guest agent channel. spice-vdagent may still run inside guests, since it is guest software, never linked. |
 | Suspend with passthrough | When a VM has a VFIO device whose host driver can't save its state, vmcraft says so up front: Suspend (and snapshots with memory) are turned off with the reason shown, instead of failing at suspend time. Disk-only snapshots, shut down and restart still work. Raised in the ArtCraft Discord, 7 Dec 2026. |
 | Updates | **craft-launcher does all updates.** vmcraft has no updater of its own: no built-in "Update" action, no libappimageupdate (C++, would need `unsafe`), no AppImageUpdate. |
-| Release signing | Releases publish SHA-256 checksums (suite rule) and, **if the maintainers agree**, are also signed with an Ed25519 key, as ShuttleSCP did. |
+| Release signing | Every release publishes `SHA256SUMS` (suite rule) **and** `SHA256SUMS.sig`, an Ed25519 signature over it (decided 8 Dec 2026, no longer waiting on the maintainers). The public key is built into vmcraft (`release-verify` crate) and published as `packaging/release-key.pub`. Signing is on by default; the repository variable `SIGN_RELEASES=false` turns it off. This is signing only: vmcraft still has no updater. See `docs/RELEASING.md`. |
 | Build approach | Build the full Workstation-style UI shell in M0 (about 0.5 developer-months): every menu, toolbar button and page present but disabled. A control is enabled only when its command is registered and implemented in the command registry; unimplemented items say "Not yet implemented". A hidden preview flag shows them in development builds, and release builds hide items not planned for that version. A CI test checks every control is bound to a known command ID. Detailed forms are built with their feature. |
 | Fallback if ArtCraft says no | Continue standalone under a new name (recommended: **Virtwright**; alternatives and ruled-out names in the design doc). The current choices stay the default; only the licence (GPL-3.0), GUI stack (Tauri) and distribution (no craft-launcher) would be reopened. To keep a rename cheap, the product name lives in one `branding` module in `core` (display name, app ID, directory names, URL scheme), crates get generic names (`core`, `qmp`, `engine`, `agent`, `ui-egui`), and only published binaries and the workspace carry a prefix. |
 | After v1.0 | Live migration, moving VMs to and from clouds, and easier cloud-init for Linux guests (own NoCloud seed, wizard page, templates, re-apply, status, SSH host key and `~/.ssh/config` tie-in; about 1.5 to 2 developer-months). None is a commitment. |
@@ -70,7 +70,7 @@ Summarised from gridcraft/wordcraft public `AGENTS.md` and READMEs; the shared `
 - Only the latest release gets security fixes. Vulnerabilities are reported privately (GitHub's **Report a vulnerability**), never as public issues, and published as a GitHub security advisory after the fix, crediting the reporter unless they decline. Under `storytold/vmcraft`, use the ArtCraft maintainers' process for reporting and reply times.
 - Secrets (SSH/RDP credentials for **Connect now**, host agent tokens, remote access keys) are kept in the OS keyring. They never appear in logs, VM bundles, exports or crash reports.
 - Always verify SSH host keys and TLS certificates (including the web build's connection to a remote host agent); never fall back to an unencrypted or unverified connection.
-- vmcraft never downloads or installs updates itself; craft-launcher does. Releases must give it what it needs to verify them: SHA-256 checksums, plus Ed25519 signatures if the maintainers agree. Keep the private signing key out of the repo.
+- vmcraft never downloads or installs updates itself; craft-launcher does. Releases give it what it needs to verify them: `SHA256SUMS`, signed with Ed25519 (`SHA256SUMS.sig`). The private signing key lives only in the maintainer's offline backup and the `RELEASE_SIGNING_KEY` repository secret, never in the repo.
 - Anything from outside is hostile: QMP replies, guest agent data, guest network traffic, VM bundles moved from another host, and API requests. Bundle import must never write outside the folder the user chose (no path traversal). The host agent checks every request against its polkit actions.
 - Never commit secrets. `.gitleaks.toml` configures gitleaks with its default rules; add allowlist entries only for verified false positives. `.gitignore` keeps local and private files out of git (`.claude/settings.local.json`, `/.agents/`, `/doc/`, `/docs/Technical.Specification/`, `/test_files/`).
 
@@ -82,8 +82,11 @@ Asked in the ArtCraft Discord on 8 Dec 2026; waiting for a reply.
 2. Where the Windows kernel drivers should live, since the suite forbids `unsafe` (likely a separate repo).
 3. Whether craft-launcher supports dependency packages (QEMU etc.) and a privileged first-run step.
 4. Whether launching with Linux hosts first is acceptable (the web build works as a remote client everywhere from day one).
-5. Whether vmcraft releases may add Ed25519 signatures on top of the suite's SHA-256 checksums, and whether craft-launcher could check them.
+5. vmcraft releases are Ed25519-signed on top of the suite's SHA-256 checksums: is that acceptable, and could craft-launcher check the signature?
 
-## First steps when coding starts
+## Working in the code
 
-See "Recommended path and first steps" and "v1.0 release plan" in `docs/design-doc.md`. M0 is: versioned VM spec, host agent, QEMU launcher, QMP client, command layer with CLI, VM bundle format (qcow2 disk, UEFI vars, swtpm state, spec).
+- Run `cargo xtask ci` before every commit; CI runs the same gate plus gitleaks.
+- Each crate declares `[package.metadata] layer` (`low`, `engine`, `ui`, `app`, `tool`), checked by `cargo xtask layers`; crates shared with the web build also set `wasm = true`.
+- Crates have generic names; the product name lives only in `vm-core::branding`. (`core` is not used as a crate name: it would shadow Rust's built-in `core`.)
+- Next work is M0, broken into tasks in `plan/execution-plan.md`; the reasoning is in "Recommended path and first steps" and "v1.0 release plan" in `docs/design-doc.md`.
