@@ -16,7 +16,9 @@ vm-core = { path = "crates/vm-core" }
 release-verify = { path = "crates/release-verify" }
 spec = { path = "crates/spec" }
 bundle = { path = "crates/bundle" }
+qmp = { path = "crates/qmp" }
 
+qapi = { version = "0.15", default-features = false, features = ["qmp"] }
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 sha2 = "0.11"
