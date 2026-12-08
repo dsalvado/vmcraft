@@ -43,7 +43,7 @@ Order: M1.1 first; then M1.2 and M1.3 in either order; M1.4 to M1.6 build the sn
 tree on a running VM; M1.7 and M1.8 can start once M1.2 is in. The interface for each
 command can land with its task, with M1.9 finishing the dialogs and the manager.
 
-Decision to confirm: a linked clone's base lives in the template's own bundle and is
+Decision (8 Dec 2026): a linked clone's base lives in the template's own bundle and is
 referenced by template id, so `verify_files` keeps refusing backing files outside a
 bundle. Moving a linked clone (M7) flattens it or copies the template too.
 

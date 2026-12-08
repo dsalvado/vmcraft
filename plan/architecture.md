@@ -99,11 +99,32 @@ A bundle is a folder (`<name>.vmcraft`) holding `vm.json`, the disks at the path
 names, `nvram/uefi-vars.fd` for UEFI VMs and `tpm/` for swtpm state. `Bundle::verify_files`
 is the gate before QEMU or an import touches a bundle: no symbolic links anywhere on a
 file's path, only regular files, and every qcow2 header read by vmcraft itself. Images
-with an external data file are refused, and a backing file is accepted only as a plain
-relative path inside the bundle (resolved from the image's own folder, as QEMU does), so
-a hostile bundle can't make QEMU open host files. `import` copies only the files
+with an external data file are refused, and a backing file is accepted only when it is
+exactly the one the snapshot tree implies (a plain relative name, resolved from the
+image's own folder as QEMU does), so a hostile bundle can't make QEMU open host files
+or follow a chain that loops. `import` copies only the files
 `verify_files` lists, into a staging folder that is renamed into place or removed.
 Specs are written through a temporary file and a rename.
+
+### Snapshots
+
+Snapshots are external (`bundle::snapshots`). `snapshots.json` holds the tree: each
+snapshot's id, parent, name, description, time and whether memory was saved, plus
+`current`, the snapshot the VM's state descends from. Each snapshot has a folder,
+`snapshots/<id>/`, with the spec at that moment (`vm.json`, whose disks name the frozen
+images, which stay where they were), and its UEFI variables, TPM state and
+`memory.state` when it has them. The rules `verify_files` enforces:
+
+- each frozen image is backed by its parent snapshot's image of the same disk, or by
+  nothing for a root snapshot or a disk the parent didn't have;
+- each disk the VM uses now is backed by the `current` snapshot's image of that disk;
+- no image is used twice, so a frozen image is never the one the VM writes to;
+- each snapshot's spec has the VM's id; memory saved means `memory.state` is there.
+
+The tree file is hostile input: 1 MiB, 256 snapshots and 32 levels at most, versioned,
+no unknown fields, unique ids, parents that exist, no loops. A VM with no tree has no
+backing files at all. Import copies the whole tree, since `verify_files` lists every
+file in it.
 
 Import opens each source file with `O_NOFOLLOW` and re-checks it is a regular file, so
 a file swapped for a link after `verify_files` can't redirect the copy. (Windows hosts

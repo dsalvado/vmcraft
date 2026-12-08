@@ -1,7 +1,7 @@
 # Status
 
-**8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is next, broken into
-M1.1 to M1.9 in execution-plan.md; M1.1 (snapshot tree in the bundle) comes first.**
+**8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is under way, broken into
+M1.1 to M1.9 in execution-plan.md; M1.1 is done, M1.2 (explicit backing chains) is next.**
 
 | Task | State |
 | --- | --- |
@@ -22,5 +22,6 @@ M1.1 to M1.9 in execution-plan.md; M1.1 (snapshot tree in the bundle) comes firs
 | M0.9 Desktop build info (`apps/desktop/build.rs`) | Done: commit (`-dirty`, `unknown` without git), build time (`SOURCE_DATE_EPOCH`), profile, target, compiler; in the status bar, Help › About (System tab) and `vmcraft --version` |
 | M0.10 Local REST API (`agent::rest`, `api.sock`) | Done: local Unix socket only; TCP with TLS and API tokens comes with the web build |
 | M0.11 Library (`engine::library`, `vm.open`, `library.list`, `library.remove`) | Done: `library.json` in the user's data folder; the desktop library panel and File › Open (native folder dialog) |
+| M1.1 Snapshot tree in the bundle (`bundle::snapshots`) | Done: `snapshots.json` and `snapshots/<id>/`; `verify_files` accepts a backing file only where the tree puts one; import carries the tree; `vm.verify` reports the count |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

@@ -459,7 +459,15 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
 fn verify(_engine: &mut Engine, params: &Params) -> Output {
     let bundle = open(params)?;
     let files = bundle.verify_files().map_err(CommandError::failed)?;
-    Ok(json!({"files": files.iter().map(|f| f.as_str()).collect::<Vec<_>>()}))
+    let snapshots = bundle
+        .snapshots()
+        .map_err(CommandError::failed)?
+        .snapshots()
+        .len();
+    Ok(json!({
+        "files": files.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
+        "snapshots": snapshots,
+    }))
 }
 
 fn power_on(engine: &mut Engine, params: &Params) -> Output {

@@ -170,7 +170,7 @@ fn stopped_vms_can_be_checked_but_not_powered_off() {
     );
     assert_eq!(
         registry.run(&mut engine, "vm.verify", &arguments).unwrap(),
-        json!({"files": ["vm.json"]})
+        json!({"files": ["vm.json"], "snapshots": 0})
     );
     assert_eq!(
         registry.availability(&engine, "vm.power-on", &arguments),

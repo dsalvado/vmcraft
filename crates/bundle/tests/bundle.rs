@@ -145,16 +145,16 @@ fn verify_lists_every_file_the_vm_uses() {
 }
 
 #[test]
-fn verify_follows_backing_files_inside_the_bundle() {
+fn verify_refuses_a_backing_file_no_snapshot_explains() {
+    // Inside the bundle, but the VM has no snapshots, so its disk can't have a base.
     let (_dir, bundle) = bundle_with_disk(BACKING_RELATIVE);
-    assert_eq!(
-        bundle.verify_files(),
-        Err(BundleError::Missing("disks/base.qcow2".into()))
-    );
     fs::write(bundle.root().join("disks/base.qcow2"), PLAIN).unwrap();
     assert_eq!(
-        names(&bundle.verify_files().unwrap()),
-        ["vm.json", "disks/disk0.qcow2", "disks/base.qcow2"]
+        bundle.verify_files(),
+        Err(BundleError::UnexpectedBacking {
+            path: "disks/disk0.qcow2".into(),
+            backing: "base.qcow2".into()
+        })
     );
 }
 
@@ -215,7 +215,10 @@ fn verify_refuses_a_backing_chain_that_loops() {
     fs::write(bundle.root().join("disks/loop.qcow2"), &looped).unwrap();
     assert_eq!(
         bundle.verify_files(),
-        Err(BundleError::BackingTooDeep("disks/loop.qcow2".into()))
+        Err(BundleError::UnexpectedBacking {
+            path: "disks/loop.qcow2".into(),
+            backing: "loop.qcow2".into()
+        })
     );
 }
 

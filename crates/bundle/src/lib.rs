@@ -6,26 +6,35 @@
 //!   disks/disk0.qcow2       disks, at the paths the spec names
 //!   nvram/uefi-vars.fd      UEFI variables, for UEFI VMs
 //!   tpm/                    swtpm state, for VMs with a TPM
+//!   snapshots.json          the snapshot tree, once there are snapshots
+//!   snapshots/<id>/         each snapshot's spec and state (see [`snapshots`])
 //! ```
 //!
 //! A bundle is what moves between hosts, so its contents are hostile until checked:
 //! [`Bundle::verify_files`] refuses symbolic links, anything that isn't a regular file,
-//! and qcow2 images whose backing or data files would lead QEMU outside the bundle.
+//! qcow2 images with external data files, and any backing file other than the one the
+//! snapshot tree says the image is based on.
 //! [`import`] copies a checked bundle into a folder the user chose and never writes
 //! anywhere else.
 
 mod import;
 mod qcow2;
+pub mod snapshots;
 
+use std::collections::HashSet;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use spec::{BundlePath, Firmware, MAX_SPEC_LEN, SpecError, VmSpec};
+use uuid::Uuid;
 use vm_core::branding::BUNDLE_EXTENSION;
 
 pub use import::import;
 pub use qcow2::{Header, Qcow2Error, parse_header, read_header};
+pub use snapshots::{
+    MEMORY_FILE, SNAPSHOTS_DIR, SNAPSHOTS_FILE, Snapshot, SnapshotTree, TreeError, snapshot_folder,
+};
 
 /// The spec's file name in the bundle.
 pub const SPEC_FILE: &str = "vm.json";
@@ -35,8 +44,8 @@ pub const UEFI_VARS_FILE: &str = "nvram/uefi-vars.fd";
 pub const TPM_DIR: &str = "tpm";
 
 const SPEC_TEMP_FILE: &str = "vm.json.tmp";
+const SNAPSHOTS_TEMP_FILE: &str = "snapshots.json.tmp";
 const MAX_TPM_FILES: usize = 64;
-const MAX_BACKING_DEPTH: usize = 16;
 
 /// Why a bundle could not be created, opened, checked or imported.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -57,12 +66,28 @@ pub enum BundleError {
     Missing(String),
     #[error("{path}: {error}")]
     Disk { path: String, error: Qcow2Error },
-    #[error("{path}: its backing file {backing:?} is outside the bundle")]
+    #[error("{path}: its backing file {backing:?} is not a relative name inside the bundle")]
     BackingOutside { path: String, backing: String },
-    #[error("{0}: the chain of backing files is longer than {MAX_BACKING_DEPTH}")]
-    BackingTooDeep(String),
-    #[error("{TPM_DIR}: holds more than {MAX_TPM_FILES} files")]
-    TooManyTpmFiles,
+    #[error("{path}: its backing file {backing:?} is not a snapshot of this disk")]
+    UnexpectedBacking { path: String, backing: String },
+    #[error("{path}: its backing file is {backing:?}, but its snapshot's image is {expected}")]
+    WrongBacking {
+        path: String,
+        backing: String,
+        expected: String,
+    },
+    #[error("{path} should be based on {expected}, its snapshot's image, but has no backing file")]
+    MissingBacking { path: String, expected: String },
+    #[error("{0} is used by more than one disk or snapshot")]
+    SharedImage(String),
+    #[error("{SNAPSHOTS_FILE}: {0}")]
+    Snapshots(#[from] TreeError),
+    #[error("snapshot {snapshot}: {SPEC_FILE}: {error}")]
+    SnapshotSpec { snapshot: Uuid, error: SpecError },
+    #[error("snapshot {0} belongs to another VM")]
+    ForeignSnapshot(Uuid),
+    #[error("{0}: holds more than {MAX_TPM_FILES} files")]
+    TooManyTpmFiles(String),
     #[error("{0:?} can't be used as a bundle folder name")]
     BadFolderName(String),
     #[error("a bundle's VM id can't change")]
@@ -189,54 +214,187 @@ impl Bundle {
     }
 
     /// Checks every file the bundle uses and returns their bundle paths: the spec, each
-    /// disk and its backing files, the UEFI variables and the TPM state (when present).
+    /// disk, the UEFI variables and the TPM state (when present), then the snapshot tree
+    /// and each snapshot's spec, images, memory and state.
     ///
     /// Fails on the first problem: a symbolic link anywhere on a file's path, something
-    /// other than a regular file, a missing disk, or a qcow2 image that would make QEMU
-    /// open a file outside the bundle.
+    /// other than a regular file, a missing disk, a qcow2 image with an external data
+    /// file, an image used twice, or a backing file other than the image of the snapshot
+    /// the tree says it is based on. So the backing chains QEMU follows are exactly the
+    /// tree's, inside the bundle, finite and without loops.
     pub fn verify_files(&self) -> Result<Vec<BundlePath>, BundleError> {
         let mut files = Vec::new();
-        let spec_file = fixed_path(SPEC_FILE).ok_or(BundleError::Missing(SPEC_FILE.into()))?;
+        let spec_file = fixed(SPEC_FILE)?;
         self.require_file(&spec_file)?;
         files.push(spec_file);
 
-        for disk in &self.spec.disks {
-            let mut current = disk.file.clone();
-            for depth in 0.. {
-                if depth >= MAX_BACKING_DEPTH {
-                    return Err(BundleError::BackingTooDeep(disk.file.to_string()));
-                }
-                self.require_file(&current)?;
-                let header =
-                    read_header(&self.path_of(&current)).map_err(|error| BundleError::Disk {
-                        path: current.to_string(),
-                        error,
-                    })?;
-                if !files.contains(&current) {
-                    files.push(current.clone());
-                }
-                let Some(backing) = header.backing_file else {
-                    break;
-                };
-                current = resolve_backing(&current, &backing).ok_or_else(|| {
-                    BundleError::BackingOutside {
-                        path: current.to_string(),
-                        backing: backing.clone(),
-                    }
-                })?;
+        let tree = self.snapshots()?;
+        let specs = tree
+            .snapshots()
+            .iter()
+            .map(|s| self.snapshot_spec(s.id))
+            .collect::<Result<Vec<_>, _>>()?;
+        // The image holding `disk` at `snapshot`, if that snapshot had the disk.
+        let image_of = |snapshot: Option<Uuid>, disk: &str| -> Option<&BundlePath> {
+            let at = tree
+                .snapshots()
+                .iter()
+                .position(|s| Some(s.id) == snapshot)?;
+            let disk = specs.get(at)?.disks.iter().find(|d| d.id == disk)?;
+            Some(&disk.file)
+        };
+        // Every image belongs to one disk of the VM or of one snapshot: a frozen image
+        // must never be the one the VM writes to.
+        let mut seen = HashSet::new();
+        for image in self
+            .spec
+            .disks
+            .iter()
+            .chain(specs.iter().flat_map(|spec| &spec.disks))
+            .map(|disk| &disk.file)
+        {
+            if !seen.insert(image.as_str().to_ascii_lowercase()) {
+                return Err(BundleError::SharedImage(image.to_string()));
             }
         }
 
-        if self.uefi_vars_path().is_some()
-            && let Some(vars) = fixed_path(UEFI_VARS_FILE)
-            && self.optional_file(&vars)?
-        {
-            files.push(vars);
+        for disk in &self.spec.disks {
+            let base = image_of(tree.current(), &disk.id);
+            self.check_image(&disk.file, base)?;
+            files.push(disk.file.clone());
         }
-        if self.spec.tpm {
-            files.extend(self.tpm_files()?);
+        self.state_files(None, &self.spec, &mut files)?;
+
+        let tree_file = fixed(SNAPSHOTS_FILE)?;
+        if self.optional_file(&tree_file)? {
+            files.push(tree_file);
+        }
+        for (snapshot, spec) in tree.snapshots().iter().zip(&specs) {
+            let folder = folder_of(snapshot.id)?;
+            files.push(join(Some(&folder), SPEC_FILE)?);
+            for disk in &spec.disks {
+                let base = image_of(snapshot.parent, &disk.id);
+                self.check_image(&disk.file, base)?;
+                files.push(disk.file.clone());
+            }
+            if snapshot.memory {
+                let memory = join(Some(&folder), MEMORY_FILE)?;
+                self.require_file(&memory)?;
+                files.push(memory);
+            }
+            self.state_files(Some(&folder), spec, &mut files)?;
         }
         Ok(files)
+    }
+
+    /// The bundle's snapshot tree; empty when it has none.
+    pub fn snapshots(&self) -> Result<SnapshotTree, BundleError> {
+        let path = fixed(SNAPSHOTS_FILE)?;
+        match self.read_text(&path, snapshots::MAX_TREE_FILE)? {
+            None => Ok(SnapshotTree::default()),
+            Some(text) => Ok(SnapshotTree::from_json(&text)?),
+        }
+    }
+
+    /// Replaces the snapshot tree, writing it safely (a crash leaves the old or the new
+    /// tree, never half of one).
+    pub fn save_snapshots(&self, tree: &SnapshotTree) -> Result<(), BundleError> {
+        tree.validate()?;
+        self.write_atomic(SNAPSHOTS_FILE, SNAPSHOTS_TEMP_FILE, &tree.to_json()?)
+    }
+
+    /// The spec saved with snapshot `id`: the VM's settings at that moment, whose disks
+    /// name the snapshot's frozen images.
+    pub fn snapshot_spec(&self, id: Uuid) -> Result<VmSpec, BundleError> {
+        let path = join(Some(&folder_of(id)?), SPEC_FILE)?;
+        let limit = u64::try_from(MAX_SPEC_LEN).unwrap_or(u64::MAX);
+        let text = self
+            .read_text(&path, limit)?
+            .ok_or_else(|| BundleError::Missing(path.to_string()))?;
+        let spec = VmSpec::from_json(&text).map_err(|error| BundleError::SnapshotSpec {
+            snapshot: id,
+            error,
+        })?;
+        if spec.id != self.spec.id {
+            return Err(BundleError::ForeignSnapshot(id));
+        }
+        Ok(spec)
+    }
+
+    /// Where snapshot `id`'s folder is on disk.
+    pub fn snapshot_dir(&self, id: Uuid) -> Option<PathBuf> {
+        snapshot_folder(id).map(|folder| self.path_of(&folder))
+    }
+
+    /// Checks the image at `image`: a regular qcow2 file backed by `base` (its snapshot's
+    /// image), or by nothing when `base` is `None`.
+    fn check_image(
+        &self,
+        image: &BundlePath,
+        base: Option<&BundlePath>,
+    ) -> Result<(), BundleError> {
+        self.require_file(image)?;
+        let header = read_header(&self.path_of(image)).map_err(|error| BundleError::Disk {
+            path: image.to_string(),
+            error,
+        })?;
+        let path = image.to_string();
+        match (header.backing_file, base) {
+            (None, None) => Ok(()),
+            (None, Some(expected)) => Err(BundleError::MissingBacking {
+                path,
+                expected: expected.to_string(),
+            }),
+            (Some(backing), base) => {
+                let Some(resolved) = resolve_backing(image, &backing) else {
+                    return Err(BundleError::BackingOutside { path, backing });
+                };
+                match base {
+                    Some(expected) if *expected == resolved => Ok(()),
+                    Some(expected) => Err(BundleError::WrongBacking {
+                        path,
+                        backing,
+                        expected: expected.to_string(),
+                    }),
+                    None => Err(BundleError::UnexpectedBacking { path, backing }),
+                }
+            }
+        }
+    }
+
+    /// Adds the UEFI variables and TPM state `spec` uses, in `folder` (the bundle's top
+    /// folder when `None`), to `files`. Both are optional: a VM that never ran has none.
+    fn state_files(
+        &self,
+        folder: Option<&BundlePath>,
+        spec: &VmSpec,
+        files: &mut Vec<BundlePath>,
+    ) -> Result<(), BundleError> {
+        if matches!(spec.firmware, Firmware::Uefi { .. }) {
+            let vars = join(folder, UEFI_VARS_FILE)?;
+            if self.optional_file(&vars)? {
+                files.push(vars);
+            }
+        }
+        if spec.tpm {
+            files.extend(self.tpm_files(&join(folder, TPM_DIR)?)?);
+        }
+        Ok(())
+    }
+
+    /// The text of `path`, read up to one byte past `limit` (the parsers refuse what is
+    /// longer); `None` when there is no such file.
+    fn read_text(&self, path: &BundlePath, limit: u64) -> Result<Option<String>, BundleError> {
+        if !self.optional_file(path)? {
+            return Ok(None);
+        }
+        let on_disk = self.path_of(path);
+        let file = File::open(&on_disk).map_err(|e| io_error(&on_disk, &e))?;
+        let mut text = String::new();
+        file.take(limit.saturating_add(1))
+            .read_to_string(&mut text)
+            .map_err(|e| io_error(&on_disk, &e))?;
+        Ok(Some(text))
     }
 
     fn parent_folder(&self, path: &BundlePath) -> Option<PathBuf> {
@@ -284,26 +442,25 @@ impl Bundle {
         }
     }
 
-    fn tpm_files(&self) -> Result<Vec<BundlePath>, BundleError> {
-        let dir = fixed_path(TPM_DIR).ok_or(BundleError::Missing(TPM_DIR.into()))?;
-        match self.metadata(&dir)? {
+    fn tpm_files(&self, dir: &BundlePath) -> Result<Vec<BundlePath>, BundleError> {
+        match self.metadata(dir)? {
             None => return Ok(Vec::new()),
             Some(m) if m.is_dir() => {}
-            Some(_) => return Err(BundleError::NotAFile(TPM_DIR.into())),
+            Some(_) => return Err(BundleError::NotAFile(dir.to_string())),
         }
-        let on_disk = self.path_of(&dir);
+        let on_disk = self.path_of(dir);
         let entries = fs::read_dir(&on_disk).map_err(|e| io_error(&on_disk, &e))?;
         let mut files = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|e| io_error(&on_disk, &e))?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            let path = BundlePath::new(&format!("{TPM_DIR}/{name}"))
-                .map_err(|_| BundleError::NotAFile(format!("{TPM_DIR}/{name}")))?;
+            let path = BundlePath::new(&format!("{dir}/{name}"))
+                .map_err(|_| BundleError::NotAFile(format!("{dir}/{name}")))?;
             self.require_file(&path)?;
             files.push(path);
             if files.len() > MAX_TPM_FILES {
-                return Err(BundleError::TooManyTpmFiles);
+                return Err(BundleError::TooManyTpmFiles(dir.to_string()));
             }
         }
         files.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -311,8 +468,12 @@ impl Bundle {
     }
 
     fn write_spec(&self) -> Result<(), BundleError> {
-        let text = self.spec.to_json()?;
-        let temp = self.root.join(SPEC_TEMP_FILE);
+        self.write_atomic(SPEC_FILE, SPEC_TEMP_FILE, &self.spec.to_json()?)
+    }
+
+    /// Writes `text` to the top-level file `name` through `temp` and a rename.
+    fn write_atomic(&self, name: &str, temp: &str, text: &str) -> Result<(), BundleError> {
+        let temp = self.root.join(temp);
         match fs::remove_file(&temp) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -326,9 +487,26 @@ impl Bundle {
         file.write_all(text.as_bytes())
             .and_then(|()| file.sync_all())
             .map_err(|e| io_error(&temp, &e))?;
-        let path = self.root.join(SPEC_FILE);
+        let path = self.root.join(name);
         fs::rename(&temp, &path).map_err(|e| io_error(&path, &e))
     }
+}
+
+/// One of the bundle's fixed paths, as a result.
+fn fixed(path: &str) -> Result<BundlePath, BundleError> {
+    fixed_path(path).ok_or_else(|| BundleError::Missing(path.to_owned()))
+}
+
+/// `rest` inside `folder`, or at the top of the bundle when `folder` is `None`.
+fn join(folder: Option<&BundlePath>, rest: &str) -> Result<BundlePath, BundleError> {
+    match folder {
+        None => fixed(rest),
+        Some(folder) => fixed(&format!("{folder}/{rest}")),
+    }
+}
+
+fn folder_of(id: Uuid) -> Result<BundlePath, BundleError> {
+    snapshot_folder(id).ok_or_else(|| BundleError::Missing(format!("{SNAPSHOTS_DIR}/{id}")))
 }
 
 /// One of the bundle's fixed paths. They are constants, so this only fails if one of
@@ -378,7 +556,15 @@ mod tests {
 
     #[test]
     fn the_fixed_paths_are_valid() {
-        for path in [SPEC_FILE, UEFI_VARS_FILE, TPM_DIR, SPEC_TEMP_FILE] {
+        for path in [
+            SPEC_FILE,
+            UEFI_VARS_FILE,
+            TPM_DIR,
+            SPEC_TEMP_FILE,
+            SNAPSHOTS_FILE,
+            SNAPSHOTS_TEMP_FILE,
+            SNAPSHOTS_DIR,
+        ] {
             assert!(fixed_path(path).is_some(), "{path}");
         }
     }
