@@ -28,7 +28,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-use spec::{BundlePath, Firmware, MAX_SPEC_LEN, SpecError, VmSpec};
+use spec::{BundlePath, Disk, Firmware, MAX_SPEC_LEN, SpecError, TemplateDisk, VmSpec};
 use uuid::Uuid;
 use vm_core::branding::BUNDLE_EXTENSION;
 
@@ -313,17 +313,28 @@ impl Bundle {
         // While a snapshot is being deleted, the images based on it may already be based
         // on its parent's.
         let deleted_parent = deleting.map(|id| tree.get(id).and_then(|s| s.parent));
-        let check = |image: &BundlePath, on: Option<Uuid>, disk: &str| {
-            let result = self.check_image(image, image_of(on, disk));
+        // What `disk`'s image must be based on when its snapshot is `on`: that snapshot's
+        // image of the disk, else the template disk of a linked clone, else nothing.
+        let below = |on: Option<Uuid>, disk: &Disk| match image_of(on, &disk.id) {
+            Some(image) => Below::Image(image),
+            None => match &disk.base {
+                Some(base) => Below::Template(template_marker(base)),
+                None => Below::Nothing,
+            },
+        };
+        let check = |image: &BundlePath, on: Option<Uuid>, disk: &Disk| {
+            let result = self.check_image(image, &below(on, disk), false);
             match (result, deleted_parent) {
+                // Already merged, or part-way: its header names a whole chain (`json:`)
+                // until the merge renames it, which never opens what it names.
                 (Err(_), Some(parent)) if on.is_some() && on == deleting => {
-                    self.check_image(image, image_of(parent, disk))
+                    self.check_image(image, &below(parent, disk), true)
                 }
                 (result, _) => result,
             }
         };
         for disk in &self.spec.disks {
-            check(&disk.file, tree.current(), &disk.id)?;
+            check(&disk.file, tree.current(), disk)?;
             files.push(disk.file.clone());
         }
         self.state_files(None, &self.spec, &mut files)?;
@@ -336,7 +347,7 @@ impl Bundle {
             let folder = folder_of(snapshot.id)?;
             files.push(join(Some(&folder), SPEC_FILE)?);
             for disk in &spec.disks {
-                check(&disk.file, snapshot.parent, &disk.id)?;
+                check(&disk.file, snapshot.parent, disk)?;
                 files.push(disk.file.clone());
             }
             if snapshot.memory {
@@ -496,12 +507,14 @@ impl Bundle {
         snapshot_folder(id).map(|folder| self.path_of(&folder))
     }
 
-    /// Checks the image at `image`: a regular qcow2 file backed by `base` (its snapshot's
-    /// image), or by nothing when `base` is `None`.
+    /// Checks the image at `image`: a regular qcow2 file backed by exactly what `below`
+    /// says. With `merging`, a whole-chain name (`json:`) is accepted too: a snapshot
+    /// deletion leaves one for a moment on an image of a linked clone.
     fn check_image(
         &self,
         image: &BundlePath,
-        base: Option<&BundlePath>,
+        below: &Below<'_>,
+        merging: bool,
     ) -> Result<(), BundleError> {
         self.require_file(image)?;
         let header = read_header(&self.path_of(image)).map_err(|error| BundleError::Disk {
@@ -509,24 +522,41 @@ impl Bundle {
             error,
         })?;
         let path = image.to_string();
-        match (header.backing_file, base) {
-            (None, None) => Ok(()),
-            (None, Some(expected)) => Err(BundleError::MissingBacking {
+        let expected = || match below {
+            Below::Nothing => String::new(),
+            Below::Image(expected) => expected.to_string(),
+            Below::Template(marker) => marker.clone(),
+        };
+        match (header.backing_file, below) {
+            (None, Below::Nothing) => Ok(()),
+            (None, _) => Err(BundleError::MissingBacking {
                 path,
-                expected: expected.to_string(),
+                expected: expected(),
             }),
-            (Some(backing), base) => {
+            (Some(backing), _) if merging && backing.starts_with("json:") => Ok(()),
+            (Some(backing), Below::Template(marker)) => {
+                if backing == *marker {
+                    Ok(())
+                } else {
+                    Err(BundleError::WrongBacking {
+                        path,
+                        backing,
+                        expected: expected(),
+                    })
+                }
+            }
+            (Some(backing), below) => {
                 let Some(resolved) = resolve_backing(image, &backing) else {
                     return Err(BundleError::BackingOutside { path, backing });
                 };
-                match base {
-                    Some(expected) if *expected == resolved => Ok(()),
-                    Some(expected) => Err(BundleError::WrongBacking {
+                match below {
+                    Below::Image(expected) if **expected == resolved => Ok(()),
+                    Below::Nothing => Err(BundleError::UnexpectedBacking { path, backing }),
+                    _ => Err(BundleError::WrongBacking {
                         path,
                         backing,
-                        expected: expected.to_string(),
+                        expected: expected(),
                     }),
-                    None => Err(BundleError::UnexpectedBacking { path, backing }),
                 }
             }
         }
@@ -706,6 +736,23 @@ fn resolve_backing(image: &BundlePath, backing: &str) -> Option<BundlePath> {
         None => backing.to_owned(),
     };
     BundlePath::new(&joined).ok()
+}
+
+/// What an image must be based on.
+enum Below<'a> {
+    Nothing,
+    /// An image in the bundle.
+    Image(&'a BundlePath),
+    /// A template's disk, by its marker ([`template_marker`]).
+    Template(String),
+}
+
+/// The backing name a linked clone's lowest image stores in place of a file name:
+/// `template:<template id>/<disk id>`. QEMU reads it as an unknown protocol, so a tool
+/// that follows image headers fails on it instead of finding some other file; vmcraft
+/// hands QEMU the template's images itself.
+pub fn template_marker(base: &TemplateDisk) -> String {
+    format!("template:{}/{}", base.template.hyphenated(), base.disk)
 }
 
 /// A folder name for a new bundle, made from the VM's name: characters other hosts

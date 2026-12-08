@@ -450,3 +450,89 @@ fn a_hostile_journal_never_removes_the_vms_files() {
     assert!(matches!(bundle.undo(&lock), Err(BundleError::Journal(_))));
     assert!(root.join("disks/disk0-0a0b0c0d.qcow2").exists());
 }
+
+/// A bundle whose disk0 is a linked clone's, on disk0 of template `id(9)`.
+fn linked_bundle() -> (TempDir, Bundle, String) {
+    let dir = TempDir::new().unwrap();
+    let mut spec = VmSpec::from_json(SPEC).unwrap();
+    let disk = spec.disks[0].id.clone();
+    spec.disks[0].base = Some(spec::TemplateDisk {
+        template: id(9),
+        disk,
+    });
+    let marker = bundle::template_marker(spec.disks[0].base.as_ref().unwrap());
+    let bundle = Bundle::create(&dir.path().join("vm.vmcraft"), spec).unwrap();
+    (dir, bundle, marker)
+}
+
+#[test]
+fn a_linked_disk_must_end_in_its_own_template_marker() {
+    let (_dir, bundle, marker) = linked_bundle();
+    let image = bundle.path_of(&bundle.spec().disks[0].file);
+    fs::write(&image, image_on(&marker)).unwrap();
+    bundle.verify_files().unwrap();
+    assert!(marker.starts_with("template:"));
+
+    let other = format!("template:{}/disk0", id(8));
+    for wrong in [
+        other.as_str(),
+        "disk0-base.qcow2",
+        "json:{\"driver\":\"qcow2\",\"file\":{\"driver\":\"file\",\"filename\":\"/etc/passwd\"}}",
+    ] {
+        fs::write(&image, image_on(wrong)).unwrap();
+        assert!(
+            matches!(bundle.verify_files(), Err(BundleError::WrongBacking { .. })),
+            "{wrong}"
+        );
+    }
+    fs::write(&image, PLAIN).unwrap();
+    assert!(matches!(
+        bundle.verify_files(),
+        Err(BundleError::MissingBacking { .. })
+    ));
+}
+
+#[test]
+fn only_a_linked_disk_may_name_a_template() {
+    let (_dir, bundle) = {
+        let dir = TempDir::new().unwrap();
+        let bundle = Bundle::create(
+            &dir.path().join("vm.vmcraft"),
+            VmSpec::from_json(SPEC).unwrap(),
+        )
+        .unwrap();
+        (dir, bundle)
+    };
+    let image = bundle.path_of(&bundle.spec().disks[0].file);
+    fs::write(&image, image_on(&format!("template:{}/disk0", id(9)))).unwrap();
+    assert!(bundle.verify_files().is_err());
+}
+
+#[test]
+fn a_linked_disks_snapshots_end_in_the_marker_too() {
+    let (_dir, bundle, marker) = linked_bundle();
+    // Snapshot 1 froze disks/disk0.qcow2; the VM now writes to an overlay on it.
+    let frozen = bundle.spec().disks[0].file.as_str().to_owned();
+    write_snapshot_spec(&bundle, 1, &frozen);
+    let mut tree = SnapshotTree::default();
+    tree.take(snapshot(1, None, false)).unwrap();
+    bundle.save_snapshots(&tree).unwrap();
+    let mut bundle = Bundle::open(bundle.root()).unwrap();
+    let overlay = "disks/disk0-01010101.qcow2";
+    let spec = with_disk(bundle.spec(), overlay);
+    bundle.save_spec(spec).unwrap();
+    fs::write(bundle.root().join(&frozen), image_on(&marker)).unwrap();
+    fs::write(bundle.root().join(overlay), image_on("disk0.qcow2")).unwrap();
+    bundle.verify_files().unwrap();
+
+    // A json: name is accepted only on a dependent of a snapshot being deleted.
+    let json = "json:{\"driver\":\"qcow2\"}";
+    fs::write(bundle.root().join(overlay), image_on(json)).unwrap();
+    assert!(bundle.verify_files().is_err());
+    let lock = bundle.lock().unwrap();
+    bundle.begin_delete(&lock, id(1)).unwrap();
+    bundle.verify_files_while_deleting(id(1)).unwrap();
+    // On the snapshot's own image it isn't.
+    fs::write(bundle.root().join(&frozen), image_on(json)).unwrap();
+    assert!(bundle.verify_files_while_deleting(id(1)).is_err());
+}

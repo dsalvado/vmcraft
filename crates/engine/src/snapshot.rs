@@ -60,6 +60,14 @@ pub enum SnapshotError {
     AlreadyTemplate,
     #[error("the VM is not a template")]
     NotTemplate,
+    #[error(transparent)]
+    Link(#[from] crate::linked::LinkError),
+    #[error("a linked clone becomes a template only with its disks flattened")]
+    LinkedTemplate,
+    #[error(
+        "{0} linked clone(s) are built on this template; delete them, or make full clones of them, first"
+    )]
+    HasClones(usize),
     #[error("internal: {0}")]
     Internal(&'static str),
 }
@@ -171,6 +179,7 @@ pub enum Repaired {
 pub fn repair(
     bundle: &mut Bundle,
     qemu_img: Option<&Path>,
+    library: &Path,
 ) -> Result<Option<Repaired>, SnapshotError> {
     let lock = bundle.lock()?;
     match bundle.journal()? {
@@ -181,7 +190,7 @@ pub fn repair(
         }
         Some(Journal::Delete { snapshot }) => {
             let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
-            crate::delete::finish(bundle, &lock, qemu_img, snapshot)?;
+            crate::delete::finish(bundle, &lock, qemu_img, library, snapshot)?;
             Ok(Some(Repaired::Finished))
         }
     }

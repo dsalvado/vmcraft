@@ -225,6 +225,26 @@ and a fresh TPM (so it never holds the source's TPM-sealed secrets); snapshots a
 suspended state stay with the source, which is refused while suspended. A failure
 removes the clone's folder, which the command made.
 
+A linked clone (`linked`, templates only) has an empty overlay per disk on the
+template's disk, and its spec names that disk by template id and disk id
+(`disks[].base`), never by path. Its lowest image stores the backing name
+`template:<template id>/<disk id>` (`bundle::template_marker`): QEMU reads that as an
+unknown protocol, so a tool that follows image headers fails on it rather than finding
+some other file. `verify_files` requires exactly that marker where a linked disk's
+chain ends, and still refuses any path outside the bundle. `engine::linked` finds the
+template in the library by id each time (it must be one entry, still a template, pass
+`verify_files`, and have no linked disks itself) and appends its images to the clone's
+chains (`linked::full_chains`). The launcher hands QEMU those chains; `qemu-img`
+gets them as `json:` names (`disk::chain_json`) for `convert` (full clones, flattening)
+and for deleting a linked clone's snapshots: a safe `rebase` with both chains whole,
+then `rebase -u` to store the proper name. Between the two the image stores a `json:`
+name, which `verify_files_while_deleting` accepts only on a dependent of the snapshot
+being deleted and which the redo never opens. The template records its clones in
+`clones.json` (written before the clone is made, under the template's lock), and
+Convert to VM is refused while a recorded clone is found, where it was made or in the
+library, still built on it. A linked clone becomes a template only flattened. Moving a
+linked clone (M7) flattens it or copies the template too.
+
 ### Suspend
 
 `vm.suspend` pauses the VM, saves its state with the same `file:` migration to

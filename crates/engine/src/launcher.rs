@@ -65,6 +65,8 @@ pub enum LaunchError {
     State(String),
     #[error("{TEMPLATE}")]
     Template,
+    #[error(transparent)]
+    Link(#[from] crate::linked::LinkError),
 }
 
 /// Why a template can't be started or changed.
@@ -173,11 +175,8 @@ fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, Lau
     // From here on, a failure must not leave swtpm running.
     let mut guard = ChildGuard(swtpm);
 
-    let disk_chains: Vec<Vec<PathBuf>> = bundle
-        .disk_chains()?
-        .iter()
-        .map(|chain| chain.iter().map(|image| bundle.path_of(image)).collect())
-        .collect();
+    // A linked clone's chains go on into its template's bundle.
+    let disk_chains = crate::linked::full_chains(bundle, &host.library)?;
     let disk_ssd = spec
         .disks
         .iter()

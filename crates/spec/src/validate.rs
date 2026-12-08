@@ -170,6 +170,20 @@ fn check_devices(p: &mut Problems, spec: &VmSpec) {
                 "another device has the same boot order",
             );
         }
+        if let Some(base) = &disk.base {
+            if !is_device_id(&base.disk) {
+                p.add(
+                    format!("disks[{i}].base.disk"),
+                    format!("must be 1 to {MAX_ID_LEN} lowercase letters, digits or '-'"),
+                );
+            }
+            if base.template == spec.id {
+                p.add(
+                    format!("disks[{i}].base.template"),
+                    "a VM can't be its own template",
+                );
+            }
+        }
     }
     for (i, cdrom) in spec.cdroms.iter().enumerate() {
         check_id(p, format!("cdroms[{i}].id"), &cdrom.id);

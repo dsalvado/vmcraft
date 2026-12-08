@@ -19,13 +19,14 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use bundle::{Bundle, BundleLock, snapshot_folder};
-use spec::BundlePath;
+use bundle::{Bundle, BundleLock, SnapshotTree, snapshot_folder, template_marker};
+use spec::{BundlePath, Disk};
 use uuid::Uuid;
 
-use crate::disk::rebase;
+use crate::disk::{rebase, rebase_explicit, set_backing_name};
+use crate::linked::Templates;
 use crate::snapshot::{SnapshotError, not_template, remove_unused};
 
 /// Deletes snapshot `target` from the VM in `bundle`. When the VM runs (`running`), the
@@ -33,6 +34,7 @@ use crate::snapshot::{SnapshotError, not_template, remove_unused};
 pub fn delete(
     bundle: &mut Bundle,
     qemu_img: Option<&Path>,
+    library: &Path,
     target: Uuid,
     running: bool,
 ) -> Result<(), SnapshotError> {
@@ -51,7 +53,7 @@ pub fn delete(
     }
     bundle.verify_files()?;
     bundle.begin_delete(&lock, target)?;
-    finish(bundle, &lock, qemu_img, target)
+    finish(bundle, &lock, qemu_img, library, target)
 }
 
 /// Carries the deletion of `target` through to the end. Every step can run again, so
@@ -60,6 +62,7 @@ pub(crate) fn finish(
     bundle: &mut Bundle,
     lock: &BundleLock,
     qemu_img: &Path,
+    library: &Path,
     target: Uuid,
 ) -> Result<(), SnapshotError> {
     // `qemu-img` reads the backing chains, so they are checked first, as they may be
@@ -101,16 +104,29 @@ pub(crate) fn finish(
                     .map(|d| (d.id.clone(), d.file.clone())),
             );
         }
+        let mut templates = Templates::new(library);
         for (disk, image) in dependents {
             // Only disks the snapshot had are based on it.
-            if !spec.disks.iter().any(|d| d.id == disk) {
+            let Some(disk) = spec.disks.iter().find(|d| d.id == disk) else {
                 continue;
-            }
+            };
             let new_base = parent_spec
                 .as_ref()
-                .and_then(|p| p.disks.iter().find(|d| d.id == disk))
+                .and_then(|p| p.disks.iter().find(|d| d.id == disk.id))
                 .map(|d| d.file.clone());
-            merge_into(bundle, qemu_img, &image, new_base.as_ref())?;
+            match &disk.base {
+                None => merge_into(bundle, qemu_img, &image, new_base.as_ref())?,
+                Some(base) => {
+                    let mut old = vec![bundle.path_of(&image)];
+                    old.extend(chain_at(bundle, &tree, Some(target), disk, &mut templates)?);
+                    let new = chain_at(bundle, &tree, snapshot.parent, disk, &mut templates)?;
+                    let name = match &new_base {
+                        Some(base) => file_name(base)?.to_owned(),
+                        None => template_marker(base),
+                    };
+                    merge_linked(bundle, qemu_img, &image, &old, &new, &name)?;
+                }
+            }
         }
         tree.remove(target)?;
         bundle.save_snapshots(&tree)?;
@@ -131,6 +147,60 @@ pub(crate) fn finish(
     }
     bundle.end_operation(lock)?;
     Ok(())
+}
+
+/// The whole chain of `disk` (a linked clone's) at snapshot `from`: that snapshot's
+/// image of it and each one under it in the bundle, then the template's.
+fn chain_at(
+    bundle: &Bundle,
+    tree: &SnapshotTree,
+    from: Option<Uuid>,
+    disk: &Disk,
+    templates: &mut Templates<'_>,
+) -> Result<Vec<PathBuf>, SnapshotError> {
+    let mut chain = Vec::new();
+    if let Some(from) = from {
+        for snapshot in tree.ancestors(from) {
+            let spec = bundle.snapshot_spec(snapshot.id)?;
+            match spec.disks.iter().find(|d| d.id == disk.id) {
+                Some(frozen) => chain.push(bundle.path_of(&frozen.file)),
+                None => break,
+            }
+        }
+    }
+    chain.extend(templates.under(disk)?);
+    Ok(chain)
+}
+
+/// Puts `image`, whose whole chain is `old`, on `new` (the new base's whole chain),
+/// keeping its contents, then stores `name` as its backing name. Each step is skipped
+/// when done already: a merged image stores a `json:` name until it is renamed.
+fn merge_linked(
+    bundle: &Bundle,
+    qemu_img: &Path,
+    image: &BundlePath,
+    old: &[PathBuf],
+    new: &[PathBuf],
+    name: &str,
+) -> Result<(), SnapshotError> {
+    let file = bundle.path_of(image);
+    let header = bundle::read_header(&file)
+        .map_err(|e| SnapshotError::Image(image.to_string(), e.to_string()))?;
+    match header.backing_file.as_deref() {
+        Some(stored) if stored == name => return Ok(()),
+        Some(stored) if stored.starts_with("json:") => {}
+        _ => rebase_explicit(qemu_img, old, new)?,
+    }
+    set_backing_name(qemu_img, &file, name)?;
+    Ok(())
+}
+
+/// The file name of `path`.
+fn file_name(path: &BundlePath) -> Result<&str, SnapshotError> {
+    path.as_str()
+        .rsplit('/')
+        .next()
+        .ok_or(SnapshotError::Internal("base name"))
 }
 
 /// Puts `image` on `new_base`, keeping its contents; skipped when it is there already.

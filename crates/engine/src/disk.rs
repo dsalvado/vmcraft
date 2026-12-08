@@ -1,6 +1,6 @@
 //! Creating disk images with `qemu-img`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The smallest disk accepted.
@@ -44,24 +44,72 @@ pub fn rebase(qemu_img: &Path, file: &Path, backing: Option<&str>) -> Result<(),
     run(command.arg(file))
 }
 
-/// Copies what the guest sees through `from` and its backing chain into a new standalone
-/// qcow2 image at `to`, which must not exist (`qemu-img convert` would overwrite it).
-/// Unwritten space stays unallocated. The caller checks `from`'s chain first, since
-/// `qemu-img` reads it.
-pub fn convert(qemu_img: &Path, from: &Path, to: &Path) -> Result<(), DiskError> {
-    for file in [from, to] {
-        if !file.is_absolute() {
-            return Err(DiskError::NotAbsolute(file.display().to_string()));
-        }
+/// Copies what the guest sees through `chain` (an image, then each image under it, as
+/// vmcraft worked them out) into a new standalone qcow2 image at `to`, which must not
+/// exist (`qemu-img convert` would overwrite it). Unwritten space stays unallocated.
+/// The chain is handed to `qemu-img` whole, so the names stored in the images are never
+/// followed.
+pub fn convert(qemu_img: &Path, chain: &[PathBuf], to: &Path) -> Result<(), DiskError> {
+    if !to.is_absolute() {
+        return Err(DiskError::NotAbsolute(to.display().to_string()));
     }
     if std::fs::symlink_metadata(to).is_ok() {
         return Err(DiskError::Exists(to.display().to_string()));
     }
     run(Command::new(qemu_img)
-        .args(["convert", "-q", "-f", "qcow2", "-O", "qcow2"])
+        .args(["convert", "-q", "-O", "qcow2"])
         .args(["-o", "cluster_size=65536,lazy_refcounts=on"])
-        .arg(from)
+        .arg(chain_json(chain)?)
         .arg(to))
+}
+
+/// Merges into the image at the top of `old` (the image and each image under it)
+/// whatever `old` provides and `new` (the new base and each image under it) doesn't, and
+/// bases it on `new` (`qemu-img rebase` in safe mode, with both chains handed over
+/// whole). The image then stores `new` as a `json:` name; [`set_backing_name`] gives it
+/// its proper one.
+pub fn rebase_explicit(qemu_img: &Path, old: &[PathBuf], new: &[PathBuf]) -> Result<(), DiskError> {
+    run(Command::new(qemu_img)
+        .args(["rebase", "-q", "-F", "qcow2", "-b"])
+        .arg(chain_json(new)?)
+        .arg(chain_json(old)?))
+}
+
+/// Changes the backing name stored in `file` to `name` (a file in the same folder, or a
+/// template marker), without opening it or changing any data (`qemu-img rebase -u`).
+pub fn set_backing_name(qemu_img: &Path, file: &Path, name: &str) -> Result<(), DiskError> {
+    if !file.is_absolute() {
+        return Err(DiskError::NotAbsolute(file.display().to_string()));
+    }
+    if !backing_name(name) {
+        return Err(DiskError::BadBacking(name.to_owned()));
+    }
+    run(Command::new(qemu_img)
+        .args([
+            "rebase", "-q", "-u", "-f", "qcow2", "-F", "qcow2", "-b", name,
+        ])
+        .arg(file))
+}
+
+/// `chain` as one `json:` filename: each image a qcow2 node whose backing is the next,
+/// the last with none, so QEMU follows no name stored in an image.
+pub fn chain_json(chain: &[PathBuf]) -> Result<String, DiskError> {
+    let mut node = serde_json::Value::Null;
+    for file in chain.iter().rev() {
+        let filename = file
+            .to_str()
+            .filter(|_| file.is_absolute())
+            .ok_or_else(|| DiskError::NotAbsolute(file.display().to_string()))?;
+        node = serde_json::json!({
+            "driver": "qcow2",
+            "file": {"driver": "file", "filename": filename},
+            "backing": node,
+        });
+    }
+    if node.is_null() {
+        return Err(DiskError::QemuImg("no image to read".into()));
+    }
+    Ok(format!("json:{node}"))
 }
 
 fn run(command: &mut Command) -> Result<(), DiskError> {
@@ -90,8 +138,24 @@ fn plain_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+/// A name an image may store for its backing file: a plain file name, or a template
+/// marker (`template:<uuid>/<disk id>`, [`bundle::template_marker`]).
+fn backing_name(name: &str) -> bool {
+    plain_name(name)
+        || name.strip_prefix("template:").is_some_and(|rest| {
+            rest.split_once('/').is_some_and(|(id, disk)| {
+                uuid::Uuid::parse_str(id).is_ok()
+                    && !disk.is_empty()
+                    && disk
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            })
+        })
+}
+
 /// Creates an empty qcow2 overlay at `file` (which must not exist) on top of `backing`,
-/// a qcow2 image in the same folder named by its file name, as a snapshot does.
+/// a qcow2 image in the same folder named by its file name (as a snapshot does) or a
+/// template disk named by its marker (as a linked clone does).
 ///
 /// `size_bytes` is the backing image's size, read from its header by vmcraft, so
 /// `qemu-img` runs with `-u` and never opens the backing file (or anything that file
@@ -106,7 +170,7 @@ pub fn create_overlay(
     if !file.is_absolute() {
         return Err(DiskError::NotAbsolute(shown));
     }
-    if !plain_name(backing) {
+    if !backing_name(backing) {
         return Err(DiskError::BadBacking(backing.to_owned()));
     }
     if std::fs::symlink_metadata(file).is_ok() {

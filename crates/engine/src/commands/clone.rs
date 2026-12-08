@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use super::vm::{ELSEWHERE, open_repaired, vm_id};
 use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params, library};
 use crate::Engine;
-use crate::clone::{default_folder, default_name, full_clone};
+use crate::clone::{default_folder, default_name, full_clone, linked_clone};
 use crate::snapshot::SnapshotError;
 
 const PARAMS: &[ParamSpec] = &[
@@ -24,13 +24,19 @@ const PARAMS: &[ParamSpec] = &[
         ParamKind::Path,
         "The folder to put the clone's bundle in. Default: the source's folder.",
     ),
+    ParamSpec::with_default(
+        "linked",
+        ParamKind::Bool,
+        "false",
+        "Make a linked clone of a template: its disks are thin layers on the template's, so it is made at once and takes little space, but it needs the template to run.",
+    ),
 ];
 
 pub fn commands() -> Vec<Command> {
     vec![Command {
         id: "vm.clone",
         label: "Clone",
-        description: "Makes a new VM from the shut-down VM's or template's current state: a full copy of its disks, with its own name, network addresses and TPM. Snapshots are not copied.",
+        description: "Makes a new VM from the shut-down VM's or template's current state, with its own name, network addresses and TPM: a full copy of its disks, or for a template, a linked clone built on them. Snapshots are not copied.",
         shortcut: None,
         params: PARAMS,
         enabled: when_stopped,
@@ -56,16 +62,27 @@ fn clone(engine: &mut Engine, params: &Params) -> Output {
         .path("folder")
         .or_else(|| default_folder(&source))
         .ok_or_else(|| CommandError::Failed("the clone needs a folder".into()))?;
-    let cloned = full_clone(&source, engine.host.qemu_img.as_deref(), &folder, &name).map_err(
-        |error| match error {
-            SnapshotError::Suspended => CommandError::Disabled(
-                "The VM is suspended: resume and shut it down, or discard its saved state, to clone it."
-                    .into(),
-            ),
-            other => CommandError::failed(other),
-        },
-    )?;
+    let linked = params.flag("linked").unwrap_or(false);
+    let qemu_img = engine.host.qemu_img.as_deref();
+    let library_path = &engine.host.library;
+    let cloned = if linked {
+        linked_clone(&source, qemu_img, library_path, &folder, &name)
+    } else {
+        full_clone(&source, qemu_img, library_path, &folder, &name)
+    }
+    .map_err(|error| match error {
+        SnapshotError::Suspended => CommandError::Disabled(
+            "The VM is suspended: resume and shut it down, or discard its saved state, to clone it."
+                .into(),
+        ),
+        SnapshotError::NotTemplate => CommandError::Disabled(
+            "Linked clones are made from templates: make this VM a template first, or make a full clone."
+                .into(),
+        ),
+        other => CommandError::failed(other),
+    })?;
     let mut result = Map::new();
+    result.insert("linked".into(), json!(linked));
     result.insert("bundle".into(), json!(cloned.bundle.root()));
     result.insert("id".into(), json!(cloned.bundle.spec().id));
     result.insert("name".into(), json!(cloned.bundle.spec().name));

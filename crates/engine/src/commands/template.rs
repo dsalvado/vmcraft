@@ -93,7 +93,9 @@ fn refusal(error: SnapshotError) -> CommandError {
         SnapshotError::AlreadyTemplate
         | SnapshotError::NotTemplate
         | SnapshotError::Suspended
-        | SnapshotError::Template => CommandError::Disabled(sentence(&error.to_string())),
+        | SnapshotError::Template
+        | SnapshotError::LinkedTemplate
+        | SnapshotError::HasClones(_) => CommandError::Disabled(sentence(&error.to_string())),
         other => CommandError::failed(other),
     }
 }
@@ -110,8 +112,13 @@ fn sentence(text: &str) -> String {
 fn make(engine: &mut Engine, params: &Params) -> Output {
     let (mut bundle, _) = open_repaired(engine, params)?;
     let flatten = params.flag("flatten").unwrap_or(false);
-    let made =
-        make_template(&mut bundle, engine.host.qemu_img.as_deref(), flatten).map_err(refusal)?;
+    let made = make_template(
+        &mut bundle,
+        engine.host.qemu_img.as_deref(),
+        &engine.host.library,
+        flatten,
+    )
+    .map_err(refusal)?;
     Ok(json!({
         "template": true,
         "images": made.images.iter().map(|i| i.as_str()).collect::<Vec<_>>(),
@@ -121,8 +128,8 @@ fn make(engine: &mut Engine, params: &Params) -> Output {
 
 fn to_vm(engine: &mut Engine, params: &Params) -> Output {
     let (mut bundle, _) = open_repaired(engine, params)?;
-    convert_to_vm(&mut bundle).map_err(refusal)?;
-    Ok(json!({"template": false}))
+    let missing = convert_to_vm(&mut bundle, &engine.host.library).map_err(refusal)?;
+    Ok(json!({"template": false, "clones_not_found": missing}))
 }
 
 fn list(engine: &mut Engine, _params: &Params) -> Output {

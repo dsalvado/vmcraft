@@ -402,8 +402,12 @@ pub(super) fn open_repaired(
     {
         return Ok((bundle, None));
     }
-    let repaired =
-        repair(&mut bundle, engine.host.qemu_img.as_deref()).map_err(CommandError::failed)?;
+    let repaired = repair(
+        &mut bundle,
+        engine.host.qemu_img.as_deref(),
+        &engine.host.library,
+    )
+    .map_err(CommandError::failed)?;
     // The repair may have put back an older spec.
     let bundle = open(params)?;
     Ok((bundle, repaired))
@@ -450,6 +454,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             report_ssd: SsdReport::Automatic,
             discard: true,
             boot_order: Some(1),
+            base: None,
         });
     }
     let spec = VmSpec {
@@ -576,10 +581,24 @@ fn verify(engine: &mut Engine, params: &Params) -> Output {
         .map_err(CommandError::failed)?
         .snapshots()
         .len();
+    // A linked clone's template is checked too, as starting the VM would.
+    let mut templates: Vec<Uuid> = bundle
+        .spec()
+        .disks
+        .iter()
+        .filter_map(|d| d.base.as_ref().map(|b| b.template))
+        .collect();
+    templates.dedup();
     let mut result = json!({
         "files": files.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
         "snapshots": snapshots,
     });
+    if !templates.is_empty() {
+        crate::linked::full_chains(&bundle, &engine.host.library).map_err(CommandError::failed)?;
+        if let Some(object) = result.as_object_mut() {
+            object.insert("templates".into(), json!(templates));
+        }
+    }
     if let (Some(repaired), Some(object)) = (repaired, result.as_object_mut()) {
         let what = match repaired {
             Repaired::Undone => "An interrupted operation was undone.",

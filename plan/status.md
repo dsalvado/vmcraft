@@ -1,7 +1,7 @@
 # Status
 
 **8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is under way, broken into
-M1.1 to M1.9 in execution-plan.md; M1.1 to M1.7 are done, M1.8 (full and linked clones) is next.**
+M1.1 to M1.9 in execution-plan.md; M1.1 to M1.8 are done, M1.9 (the snapshot and clone interface) is next.**
 
 | Task | State |
 | --- | --- |
@@ -29,6 +29,6 @@ M1.1 to M1.9 in execution-plan.md; M1.1 to M1.7 are done, M1.8 (full and linked 
 | M1.5 Suspend and resume (`vm.suspend`, `vm.discard-state`, `launcher::resume`) | Done: state saved to `suspend/memory.state`, made to count by `suspend/info.json`; Power On resumes (QEMU started with `-S -incoming defer`, state loaded, saved state deleted before the guest runs); snapshots refused while suspended; checked on real QEMU that the guest's memory comes back as it was |
 | M1.6 Revert, delete and merge | Done: bundle lock, journal and repair (Check Files, Power On, Take Snapshot, Revert and Delete repair first); `snapshot.revert` (memory snapshots resume, checked byte for byte on real QEMU); `snapshot.delete` (dependents rebased in safe mode, then the snapshot removed; an interrupted deletion is finished, not undone; data patterns checked through every chain). Deleting a snapshot the running VM's current state is built on is refused; live `block-stream` jobs are deferred |
 | M1.7 Templates (`engine::template`, `vm.make-template`, `template.list`, `template.to-vm`) | Done: a `template` flag in the spec (written only when set); the engine refuses to start, snapshot, revert or delete snapshots of a template, and the UI greys those out; Make Template keeps the disks and snapshots, or flattens each chain into one image (`qemu-img convert`, under the undo journal) and removes the snapshots; Convert to VM turns it back (M1.8 will refuse it while linked clones exist) |
-| M1.8 Clones (`engine::clone`, `vm.clone`) | In progress: full clones done (each disk's chain copied into one standalone image with `qemu-img convert`; new id, name and MAC addresses, UEFI variables copied, fresh TPM, no snapshots; suspended source refused; a failure removes the half-made clone); linked clones next |
+| M1.8 Clones (`engine::clone`, `engine::linked`, `vm.clone`) | Done: full clones (each disk's whole chain copied into one standalone image; new id, name and MAC addresses, UEFI variables copied, fresh TPM, no snapshots; suspended source refused; a failure removes the half-made clone) and linked clones of templates (`linked`: overlays whose lowest image stores the marker `template:<id>/<disk>`; the template is found in the library by id and checked each time; every chain is handed to QEMU and `qemu-img` whole, as `json:` names; snapshots of a linked clone, deleting them included, and a crash part-way through; the template records its clones and Convert to VM is refused while one is built on it; a linked clone becomes a template only flattened). New VM from template is `vm.clone` on a template, in the CLI and REST API like every command |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

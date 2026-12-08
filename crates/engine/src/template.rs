@@ -2,7 +2,7 @@
 //!
 //! A template is a shut-down VM whose spec says `template: true`. It is never started,
 //! suspended or snapshotted, and its snapshots are never reverted or deleted, so its
-//! disks never change: linked clones (M1.8) are built on them. Making one either keeps
+//! disks never change: linked clones ([`crate::clone`]) are built on them. Making one either keeps
 //! the disks as they are, snapshots and all, or flattens them: each disk's backing chain
 //! is copied into one new image (`qemu-img convert`) and the snapshots are removed.
 //!
@@ -19,6 +19,7 @@ use spec::BundlePath;
 use uuid::Uuid;
 
 use crate::disk::convert;
+use crate::linked::{CLONES_FILE, full_chains, live_clones};
 use crate::snapshot::{SnapshotError, overlay_name, remove_unused};
 
 /// A template just made.
@@ -35,6 +36,7 @@ pub struct Made {
 pub fn make_template(
     bundle: &mut Bundle,
     qemu_img: Option<&Path>,
+    library: &Path,
     flatten: bool,
 ) -> Result<Made, SnapshotError> {
     let lock = bundle.lock()?;
@@ -49,8 +51,14 @@ pub fn make_template(
     let tree = bundle.snapshots()?;
     let mut spec = bundle.spec().clone();
     spec.template = true;
-    // Without snapshots the disks have no backing files: there is nothing to flatten.
-    if !flatten || tree.is_empty() {
+    // A template's disks are its own: its clones' chains end in it.
+    let linked = spec.disks.iter().any(|d| d.base.is_some());
+    if linked && !flatten {
+        return Err(SnapshotError::LinkedTemplate);
+    }
+    // Without snapshots or a template under them, the disks have no backing files:
+    // there is nothing to flatten.
+    if !flatten || (tree.is_empty() && !linked) {
         bundle.save_spec(spec)?;
         return Ok(Made {
             images: bundle.spec().disks.iter().map(|d| d.file.clone()).collect(),
@@ -58,6 +66,7 @@ pub fn make_template(
         });
     }
     let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
+    let chains = full_chains(bundle, library)?;
 
     let tag = Uuid::new_v4();
     let mut old = Vec::new();
@@ -70,8 +79,9 @@ pub fn make_template(
         })
         .map_err(|_| SnapshotError::Internal("flattened image name"))?;
         old.push(disk.file.clone());
-        copies.push((disk.file.clone(), image.clone()));
+        copies.push(image.clone());
         disk.file = image;
+        disk.base = None;
     }
     for snapshot in tree.snapshots() {
         old.extend(
@@ -85,8 +95,8 @@ pub fn make_template(
     let images: Vec<BundlePath> = spec.disks.iter().map(|d| d.file.clone()).collect();
     bundle.begin_undoable(&lock, images.clone(), false)?;
     let result = (|| {
-        for (from, to) in &copies {
-            convert(qemu_img, &bundle.path_of(from), &bundle.path_of(to))?;
+        for (chain, to) in chains.iter().zip(&copies) {
+            convert(qemu_img, chain, &bundle.path_of(to))?;
         }
         bundle.save_snapshots(&SnapshotTree::default())?;
         bundle.save_spec(spec)?;
@@ -115,14 +125,28 @@ pub fn make_template(
 }
 
 /// Turns the template in `bundle` back into an ordinary VM, which can be started and
-/// changed again.
-pub fn convert_to_vm(bundle: &mut Bundle) -> Result<(), SnapshotError> {
+/// changed again; refused while a linked clone it recorded is still built on it (found
+/// where it was made, or in the library at `library`). Returns how many recorded clones
+/// were found nowhere: their record is dropped.
+pub fn convert_to_vm(bundle: &mut Bundle, library: &Path) -> Result<usize, SnapshotError> {
     let _lock = bundle.lock()?;
     if !bundle.spec().template {
         return Err(SnapshotError::NotTemplate);
     }
+    let (live, missing) = live_clones(bundle, library)?;
+    if !live.is_empty() {
+        return Err(SnapshotError::HasClones(live.len()));
+    }
     let mut spec = bundle.spec().clone();
     spec.template = false;
     bundle.save_spec(spec)?;
-    Ok(())
+    // Nothing is built on it now.
+    let record = bundle.root().join(CLONES_FILE);
+    if record.exists() {
+        fs::remove_file(&record).map_err(|e| SnapshotError::Io {
+            path: record,
+            message: e.to_string(),
+        })?;
+    }
+    Ok(missing)
 }

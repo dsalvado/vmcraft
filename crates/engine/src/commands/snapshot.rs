@@ -211,6 +211,7 @@ fn delete_snapshot(engine: &mut Engine, params: &Params) -> Output {
     delete(
         &mut bundle,
         engine.host.qemu_img.as_deref(),
+        &engine.host.library,
         target,
         running,
     )

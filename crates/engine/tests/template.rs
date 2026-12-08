@@ -159,6 +159,7 @@ fn a_template_is_never_started_or_changed_until_converted_back() {
         engine::delete::delete(
             &mut bundle,
             Some(Path::new("/nonexistent")),
+            &vm.engine.host.library,
             snapshot.parse().unwrap(),
             false
         ),

@@ -151,6 +151,19 @@ pub struct Disk {
     /// Position in the boot order (lower boots first), if the VM may boot from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_order: Option<u32>,
+    /// For a linked clone's disk: the template disk under it. The disk's lowest image
+    /// is an overlay on that disk's images, which stay in the template's own bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<TemplateDisk>,
+}
+
+/// A disk of a template, by the template's id and the disk's id: never by host path,
+/// so either bundle can move.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateDisk {
+    pub template: Uuid,
+    pub disk: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -19,6 +19,7 @@ pub mod host;
 #[cfg(unix)]
 pub mod launcher;
 pub mod library;
+pub mod linked;
 pub mod snapshot;
 pub mod template;
 
