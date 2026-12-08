@@ -47,6 +47,41 @@ Decision (8 Dec 2026): a linked clone's base lives in the template's own bundle 
 referenced by template id, so `verify_files` keeps refusing backing files outside a
 bundle. Moving a linked clone (M7) flattens it or copies the template too.
 
+## M2: networking phase 1 (about 2 developer-months)
+
+Named networks, NAT, bridged, host-only and private on Linux; vmcraft's own DHCP; IP
+display; Connect now with SSH keys through cloud-init.
+
+| Id | Task | Depends on |
+| --- | --- | --- |
+| M2.1 | Guest agent channel: every VM gets a virtio-serial port `org.qemu.guest_agent.0` on its own socket in the run folder; a `qga` client (sync handshake, `guest-ping`, `guest-info`, `guest-network-get-interfaces`), whose replies are hostile (size caps, timeouts, a guest that never answers); `vm.status` reports whether the agent answers | M0 |
+| M2.2 | Named networks: a host-wide registry (`networks.json` in the config folder, versioned, read as hostile) of networks with a name, mode, subnet, DHCP on or off and port forwards; `network.list`, `network.create`, `network.edit`, `network.delete` (refused while a VM uses it). The spec names networks, never host details: bridged and shared NAT adapters move to a network name (spec version 2, version 1 read and upgraded) | M0 |
+| M2.3 | Per-VM NAT on passt: vmcraft starts `passt` for each NAT adapter and connects QEMU to it with `-netdev stream` (QEMU 7.2 and later), with slirp (`-netdev user`) when passt is missing; port forwards per adapter (TCP/UDP, bound to 127.0.0.1 unless the user opts in), shown and changed through `vm.forward-add` and `vm.forward-remove`; `host.availability` reports passt | M2.2 |
+| M2.4 | DHCP server (`dhcp` crate, low layer, no I/O): DHCPv4 packets parsed and built clean-room from RFC 2131 and 2132, leases keyed by MAC with a fixed address per VM, every packet hostile (fuzz-style tests); lease table readable for IP display | M0 |
+| M2.5 | Private networks without root: an Ethernet switch in the host agent (MAC learning, frame and table size caps, one per private network) that QEMU joins with `-netdev stream` on a socket in the run folder; DHCP from M2.4 on the switch when the network has it on. The same design serves Windows phase 1 | M2.2, M2.4 |
+| M2.6 | Privileged network helper and first run: a small root service (`netd`) that only creates and removes vmcraft's bridges, user-owned persistent taps and its own nftables table, checked against polkit actions; installed once with `pkexec` after a screen that explains each item (`host.setup`); tested in user and network namespaces (`unshare -rn`), never on the real host | M2.2 |
+| M2.7 | Host-only and shared NAT networks: a bridge with a host address, DHCP from M2.4 served by the helper on it, and for NAT an nftables masquerade rule and IP forwarding; QEMU attaches with `-netdev tap,ifname=…,script=no`; port forwards on shared NAT networks | M2.4, M2.6 |
+| M2.8 | Bridged networks: a bridged network names a host adapter (kept in the host's network registry, never in the spec); macvtap first (no change to the host's own connection), with the reason shown when the host can't reach the VM; Wi-Fi adapters refused with the explanation; a Linux bridge with the physical NIC only as an opt-in | M2.6 |
+| M2.9 | Addresses: `vm.addresses` per adapter (network, mode, MAC, IPv4 and IPv6) from the guest agent, then DHCP leases, then the neighbour table, each labelled with its source; "Waiting for address" with a hint; the forwarded form (`ssh -p 2222 user@localhost`) for NAT | M2.1, M2.3, M2.4 |
+| M2.10 | Connect now: a per-user SSH key pair; a NoCloud seed disk (`cidata`, built in Rust, no `genisoimage`) at creation with the public key and a host key vmcraft made, so the host key is known before the first connection and is always verified; a localhost port forward made on demand for NAT; `vm.connect` opens the host's terminal with `ssh` (RDP client for Windows guests); the states table in the design doc | M2.3, M2.9 |
+| M2.11 | Interface: network adapter settings (each mode with its one-line description, unavailable modes greyed with the reason and a setup button), the network editor, the Network panel on the summary page (addresses with copy buttons, Connect now), Copy IP | M2.2 to M2.10 |
+
+Order: M2.1, M2.2 and M2.4 in any order; M2.3 and M2.5 need no root and come before the
+helper (M2.6); then M2.7 and M2.8; M2.9 and M2.10 last before the interface.
+
+Decisions (8 Dec 2026):
+
+- Root work runs in a small separate helper (`netd`), never in the host agent, which
+  stays unprivileged and runs QEMU as the user. The helper only makes and removes
+  vmcraft's bridges, user-owned taps and its own nftables table, and checks polkit.
+- Private networks are a user-space switch in the host agent (`-netdev stream`), so they
+  need no root; the same design serves Windows phase 1.
+- vmcraft's SSH private key for Connect now lives only in the OS keyring; Connect now
+  hands it to the user's ssh-agent with a short lifetime (`ssh-add -t`), so it never
+  touches disk. Without a running ssh-agent, vmcraft says so.
+- Spec version 2: bridged and shared NAT adapters name a network from the host's
+  registry instead of a host adapter; version 1 specs are read and upgraded.
+
 ## Done
 
 Step 0 (skeleton): see status.md. M0 (foundation, M0.1 to M0.11): done 8 Dec 2026, see

@@ -2,7 +2,8 @@
 
 **8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is under way, broken into
 M1.1 to M1.9 in execution-plan.md; all nine are done except status-bar job progress, deferred
-(see M1.9 below). M2 (networking phase 1) is next.**
+(see M1.9 below). M2 (networking phase 1) is next, broken into M2.1 to M2.11 in
+execution-plan.md.**
 
 | Task | State |
 | --- | --- |
