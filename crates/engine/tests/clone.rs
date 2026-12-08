@@ -231,3 +231,38 @@ fn a_failed_clone_leaves_nothing_behind() {
     let library = lab.run("library.list", json!({})).unwrap();
     assert_eq!(library["vms"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+#[ignore = "needs qemu-img and qemu-io; run with --ignored"]
+fn a_snapshot_is_cloned_as_it_was() {
+    let mut lab = Lab::new(false);
+    write(&active(&lab.source), 0, 0x11);
+    let taken = lab
+        .run("vm.snapshot", json!({"bundle": lab.source}))
+        .unwrap();
+    let snapshot = taken["snapshot"]["id"].as_str().unwrap().to_owned();
+    write(&active(&lab.source), 0, 0x33);
+    write(&active(&lab.source), 1, 0x22);
+    fs::write(lab.source.join("nvram/uefi-vars.fd"), b"newer entries").unwrap();
+
+    let cloned = lab
+        .clone(json!({"snapshot": snapshot, "name": "Then"}))
+        .unwrap();
+    let root = PathBuf::from(cloned["bundle"].as_str().unwrap());
+    let image = active(&root);
+    assert!(reads(&image, 0, 0x11) && reads(&image, 1, 0));
+    assert_eq!(
+        fs::read(root.join("nvram/uefi-vars.fd")).unwrap(),
+        b"boot entries",
+        "the snapshot's UEFI variables"
+    );
+
+    assert!(matches!(
+        lab.clone(json!({"snapshot": snapshot, "linked": true, "name": "No"})),
+        Err(CommandError::Disabled(_))
+    ));
+    assert!(matches!(
+        lab.clone(json!({"snapshot": uuid::Uuid::new_v4().to_string(), "name": "No"})),
+        Err(CommandError::Disabled(why)) if why.contains("no snapshot")
+    ));
+}

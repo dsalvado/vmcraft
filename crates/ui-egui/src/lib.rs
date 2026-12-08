@@ -4,6 +4,7 @@ pub mod about;
 pub mod app;
 pub mod backend;
 pub mod commands;
+pub mod dialogs;
 pub mod menus;
 
 pub use about::BuildInfo;

@@ -20,12 +20,12 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use bundle::{Bundle, folder_name_for, read_header, template_marker};
+use bundle::{Bundle, UEFI_VARS_FILE, folder_name_for, read_header, template_marker};
 use spec::{BundlePath, MacAddress, TemplateDisk, VmSpec};
 use uuid::Uuid;
 
 use crate::disk::{convert, create_overlay};
-use crate::linked::{CloneRecord, full_chains, recorded_clones, save_clones};
+use crate::linked::{CloneRecord, Templates, chain_at, full_chains, recorded_clones, save_clones};
 use crate::snapshot::SnapshotError;
 
 /// A clone just made.
@@ -34,26 +34,50 @@ pub struct Cloned {
     pub bundle: Bundle,
 }
 
-/// Makes a full clone of the shut-down VM in `source`, named `name`, in a new bundle
-/// folder inside `folder`. `library` finds the template of a linked clone. The caller
-/// makes sure no process runs the source.
+/// Makes a full clone of the VM in `source` as it is now, or as it was at snapshot
+/// `snapshot`, named `name`, in a new bundle folder inside `folder`. `library` finds the
+/// template of a linked clone. From its current state the source must be shut down,
+/// which the caller makes sure of; a snapshot's images are frozen, so a snapshot can
+/// be cloned whatever the VM is doing.
 pub fn full_clone(
     source: &Bundle,
     qemu_img: Option<&Path>,
     library: &Path,
+    snapshot: Option<Uuid>,
     folder: &Path,
     name: &str,
 ) -> Result<Cloned, SnapshotError> {
     let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
     let _lock = source.lock()?;
-    check_source(source)?;
-    let chains = full_chains(source, library)?;
+    let (from, chains, vars) = match snapshot {
+        None => {
+            check_source(source)?;
+            let chains = full_chains(source, library)?;
+            (source.spec().clone(), chains, source.uefi_vars_path())
+        }
+        Some(id) => {
+            source.verify_files()?;
+            let tree = source.snapshots()?;
+            if tree.get(id).is_none() {
+                return Err(SnapshotError::Unknown(id));
+            }
+            let spec = source.snapshot_spec(id)?;
+            let mut templates = Templates::new(library);
+            let chains = spec
+                .disks
+                .iter()
+                .map(|disk| chain_at(source, &tree, Some(id), disk, &mut templates))
+                .collect::<Result<Vec<_>, _>>()?;
+            let vars = source.snapshot_dir(id).map(|dir| dir.join(UEFI_VARS_FILE));
+            (spec, chains, vars)
+        }
+    };
 
-    let mut spec = cloned_spec(source.spec(), name)?;
+    let mut spec = cloned_spec(&from, name)?;
     for disk in &mut spec.disks {
         disk.base = None;
     }
-    make(source, spec, folder, |clone| {
+    make(vars, spec, folder, |clone| {
         for (chain, to) in chains.iter().zip(&clone.spec().disks) {
             convert(qemu_img, chain, &clone.path_of(&to.file))?;
         }
@@ -108,7 +132,7 @@ pub fn linked_clone(
     });
     save_clones(template, records)?;
 
-    make(template, spec, folder, |clone| {
+    make(template.uefi_vars_path(), spec, folder, |clone| {
         for (disk, size) in clone.spec().disks.iter().zip(&sizes) {
             let base = disk
                 .base
@@ -136,10 +160,10 @@ fn check_source(source: &Bundle) -> Result<(), SnapshotError> {
 }
 
 /// Creates the clone's bundle with `spec` in `folder`, fills its disks with `disks`,
-/// copies the source's UEFI variables and checks the result. A failure removes the
-/// bundle, which this made.
+/// copies the UEFI variables at `vars` (the source's, when it has any) and checks the
+/// result. A failure removes the bundle, which this made.
 fn make(
-    source: &Bundle,
+    vars: Option<PathBuf>,
     spec: VmSpec,
     folder: &Path,
     disks: impl FnOnce(&Bundle) -> Result<(), SnapshotError>,
@@ -148,8 +172,8 @@ fn make(
     let clone = Bundle::create(&root, spec)?;
     let made = (|| {
         disks(&clone)?;
-        if let (Some(from), Some(to)) = (source.uefi_vars_path(), clone.uefi_vars_path())
-            && from.exists()
+        if let (Some(from), Some(to)) = (vars, clone.uefi_vars_path())
+            && from.is_file()
         {
             fs::copy(&from, &to).map_err(|e| SnapshotError::Io {
                 path: to.clone(),

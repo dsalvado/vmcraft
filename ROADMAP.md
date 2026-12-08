@@ -7,8 +7,8 @@ Estimates are for one experienced developer; details are in
 | --- | --- | --- |
 | Step 0 | Repository skeleton, quality gate, release signing | Done (8 Dec 2026) |
 | M0 | Foundations: VM spec, bundles, QMP, QEMU launcher, command registry, CLI, host agent, UI shell, REST API, library | Done (8 Dec 2026) |
-| M1 | Disks: templates, linked clones, snapshot tree | Next |
-| M2 | Networking phase 1 | |
+| M1 | Disks: templates, linked clones, snapshot tree | Done (8 Dec 2026; status-bar job progress deferred) |
+| M2 | Networking phase 1 | Next |
 | M3 | Viewer and desktop integration | |
 | M4 | Guest tools package | |
 | M5 | Unattended installs | |

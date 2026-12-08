@@ -36,6 +36,15 @@ it over the REST API later.
   `VMCRAFT_PREVIEW=1` show everything and add a sample VM to the library.
 - `ui-egui/tests/bindings.rs` checks that every menu, toolbar and page control is bound to a
   known command id, and that interface ids never collide with engine ids.
+- Dialogs (`ui-egui::dialogs`: Take Snapshot, the Snapshot Manager, Clone, Make Template,
+  confirmations) only gather arguments: each answers with an `Outcome`, and the window runs
+  the command it names through the backend like any other control, then reads the library
+  and the VM's state again. A dialog opened from the Snapshot Manager brings it back when
+  it closes. Tests drive dialogs through `Vmcraft::dialog`, `accept_dialog` and
+  `manager_action` (`ui-egui/tests/snapshots.rs`).
+- The summary page's buttons follow the VM's state: power controls and snapshots for a VM
+  that is running or off; Resume and Discard Saved State when suspended; Clone and
+  Convert to VM for a template. Resume runs `vm.power-on`, which restores the saved state.
 
 ## Library
 
@@ -244,6 +253,12 @@ being deleted and which the redo never opens. The template records its clones in
 Convert to VM is refused while a recorded clone is found, where it was made or in the
 library, still built on it. A linked clone becomes a template only flattened. Moving a
 linked clone (M7) flattens it or copies the template too.
+
+With `snapshot`, `vm.clone` makes a full clone of a snapshot instead of the current
+state: the snapshot's spec, each disk's chain from that snapshot down
+(`linked::chain_at`), and the UEFI variables saved with it. Snapshots never change, so
+this works while the VM runs or is suspended. A linked clone is made only from a
+template's current state.
 
 ### Suspend
 

@@ -16,7 +16,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-use bundle::{Bundle, BundleError};
+use bundle::{Bundle, BundleError, SnapshotTree};
 use serde::{Deserialize, Serialize};
 use spec::Disk;
 use uuid::Uuid;
@@ -153,6 +153,30 @@ pub fn full_chains(bundle: &Bundle, library: &Path) -> Result<Vec<Vec<PathBuf>>,
         chains.push(full);
     }
     Ok(chains)
+}
+
+/// The whole chain of `disk` (a disk of the VM in `bundle`) at snapshot `from`, or
+/// under nothing when `from` is `None`: that snapshot's image of the disk and each one
+/// under it in the bundle, then, for a linked clone's disk, the template's.
+pub fn chain_at(
+    bundle: &Bundle,
+    tree: &SnapshotTree,
+    from: Option<Uuid>,
+    disk: &Disk,
+    templates: &mut Templates<'_>,
+) -> Result<Vec<PathBuf>, LinkError> {
+    let mut chain = Vec::new();
+    if let Some(from) = from {
+        for snapshot in tree.ancestors(from) {
+            let spec = bundle.snapshot_spec(snapshot.id)?;
+            match spec.disks.iter().find(|d| d.id == disk.id) {
+                Some(frozen) => chain.push(bundle.path_of(&frozen.file)),
+                None => break,
+            }
+        }
+    }
+    chain.extend(templates.under(disk)?);
+    Ok(chain)
 }
 
 /// One linked clone, as the template records it.

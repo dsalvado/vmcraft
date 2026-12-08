@@ -98,9 +98,16 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     (
         "vm.snapshot-manager",
         "Snapshot Manager",
-        "Shows the VM's snapshots, to go back to one or delete it.",
+        "Shows the VM's snapshots, to go back to one, delete it or clone it.",
         Some("Ctrl+Shift+M"),
-        Some("M1"),
+        None,
+    ),
+    (
+        "vm.resume",
+        "Resume",
+        "Starts the suspended VM where it was.",
+        None,
+        None,
     ),
     (
         "vm.settings",
@@ -218,7 +225,14 @@ pub struct Context {
     pub library_shown: bool,
     /// The app can ask for a folder (Open VM Bundle).
     pub can_pick: bool,
+    /// The selected VM is a template.
+    pub template: bool,
+    /// The selected VM is suspended.
+    pub suspended: bool,
 }
+
+/// Why a template refuses a command.
+const TEMPLATE: &str = "This VM is a template: clone it, or convert it back to a VM, first.";
 
 /// The commands, by id, in the order the backend and the interface list them.
 #[derive(Debug, Clone, Default)]
@@ -289,6 +303,13 @@ impl Commands {
         if info.local {
             return match id {
                 "file.close-tab" if context.bundle.is_none() => Err("No VM tab is open.".into()),
+                "vm.snapshot-manager" | "vm.resume" if context.bundle.is_none() => {
+                    Err("Select a VM first.".into())
+                }
+                "vm.snapshot-manager" | "vm.resume" if context.sample => {
+                    Err("This is the preview's sample VM, not a real one.".into())
+                }
+                "vm.resume" if !context.suspended => Err("The VM is not suspended.".into()),
                 _ => Ok(()),
             };
         }
@@ -305,12 +326,23 @@ impl Commands {
             if context.sample {
                 return Err("This is the preview's sample VM, not a real one.".into());
             }
-            match (id, context.running) {
-                ("vm.power-on", Some(true)) => return Err("The VM is already running.".into()),
-                ("vm.shut-down" | "vm.power-off", Some(false)) => {
-                    return Err("The VM is not running.".into());
+            let running = context.running == Some(true);
+            let why = match id {
+                "vm.power-on" if running => Some("The VM is already running."),
+                "vm.shut-down" | "vm.power-off" | "vm.suspend"
+                    if context.running == Some(false) =>
+                {
+                    Some("The VM is not running.")
                 }
-                _ => {}
+                "vm.power-on" | "vm.snapshot" | "vm.suspend" if context.template => Some(TEMPLATE),
+                "vm.discard-state" if !context.suspended => Some("The VM is not suspended."),
+                "vm.make-template" if context.template => Some("The VM is already a template."),
+                "vm.make-template" if running => Some("Shut the VM down first."),
+                "template.to-vm" if !context.template => Some("The VM is not a template."),
+                _ => None,
+            };
+            if let Some(why) = why {
+                return Err(why.into());
             }
         }
         Ok(())
@@ -352,6 +384,7 @@ pub fn icon(id: &str) -> Option<&'static str> {
         "vm.restart" => "refresh",
         "vm.snapshot" => "camera",
         "vm.snapshot-manager" => "clock",
+        "vm.resume" => "play",
         "vm.connect" | "vm.power-on-connect" => "link",
         "vm.console" | "view.full-screen-console" => "app_window",
         "vm.settings" | "edit.preferences" => "settings",

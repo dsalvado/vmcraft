@@ -53,6 +53,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.power-on",
             "vm.power-on-connect",
             "vm.suspend",
+            "vm.resume",
             "vm.shut-down",
             "vm.power-off",
             "vm.restart",
@@ -89,14 +90,27 @@ pub const TOOLBAR: &[&[&str]] = &[
 /// The Home tab's buttons.
 pub const HOME: &[&str] = &["vm.create", "vm.open", "host.add", "edit.network-editor"];
 
-/// The summary page's power buttons.
+/// The summary page's buttons.
 pub const SUMMARY: &[&str] = &[
     "vm.power-on",
     "vm.shut-down",
     "vm.suspend",
     "vm.restart",
+    "vm.snapshot",
+    "vm.snapshot-manager",
     "vm.settings",
 ];
+
+/// The summary page's buttons for a suspended VM.
+pub const SUMMARY_SUSPENDED: &[&str] = &[
+    "vm.resume",
+    "vm.discard-state",
+    "vm.snapshot-manager",
+    "vm.settings",
+];
+
+/// The summary page's buttons for a template.
+pub const SUMMARY_TEMPLATE: &[&str] = &["vm.clone", "template.to-vm", "vm.snapshot-manager"];
 
 /// Every command id a control is bound to.
 pub fn bound_ids() -> impl Iterator<Item = &'static str> {
@@ -109,6 +123,8 @@ pub fn bound_ids() -> impl Iterator<Item = &'static str> {
         .chain(toolbar)
         .chain(HOME.iter().copied())
         .chain(SUMMARY.iter().copied())
+        .chain(SUMMARY_SUSPENDED.iter().copied())
+        .chain(SUMMARY_TEMPLATE.iter().copied())
 }
 
 /// Whether a build of this kind shows `id`: release builds leave out commands planned for a

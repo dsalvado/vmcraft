@@ -24,6 +24,11 @@ const PARAMS: &[ParamSpec] = &[
         ParamKind::Path,
         "The folder to put the clone's bundle in. Default: the source's folder.",
     ),
+    ParamSpec::optional(
+        "snapshot",
+        ParamKind::Text { max_len: 36 },
+        "Clone the VM as it was at this snapshot (an id from snapshot.list) instead of as it is now; possible while the VM runs. Full clones only.",
+    ),
     ParamSpec::with_default(
         "linked",
         ParamKind::Bool,
@@ -44,7 +49,12 @@ pub fn commands() -> Vec<Command> {
     }]
 }
 
+/// A clone of the VM's current state needs it shut down; a snapshot's images are
+/// frozen, so a snapshot can be cloned while it runs.
 fn when_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+    if arguments.get("snapshot").is_some_and(|s| !s.is_null()) {
+        return Ok(());
+    }
     match vm_id(arguments) {
         Some(id) if engine.is_running(&id) => Err("Shut the VM down to clone it.".into()),
         Some(id) if engine.is_running_elsewhere(&id) => Err(ELSEWHERE.into()),
@@ -63,18 +73,30 @@ fn clone(engine: &mut Engine, params: &Params) -> Output {
         .or_else(|| default_folder(&source))
         .ok_or_else(|| CommandError::Failed("the clone needs a folder".into()))?;
     let linked = params.flag("linked").unwrap_or(false);
+    let snapshot = match params.text("snapshot") {
+        None => None,
+        Some(text) => Some(text.parse().map_err(|_| {
+            CommandError::BadArguments(vec!["snapshot must be a snapshot id".into()])
+        })?),
+    };
+    if linked && snapshot.is_some() {
+        return Err(CommandError::Disabled(
+            "Linked clones are made from a template's current state, not from a snapshot.".into(),
+        ));
+    }
     let qemu_img = engine.host.qemu_img.as_deref();
     let library_path = &engine.host.library;
     let cloned = if linked {
         linked_clone(&source, qemu_img, library_path, &folder, &name)
     } else {
-        full_clone(&source, qemu_img, library_path, &folder, &name)
+        full_clone(&source, qemu_img, library_path, snapshot, &folder, &name)
     }
     .map_err(|error| match error {
         SnapshotError::Suspended => CommandError::Disabled(
             "The VM is suspended: resume and shut it down, or discard its saved state, to clone it."
                 .into(),
         ),
+        SnapshotError::Unknown(id) => CommandError::Disabled(format!("The VM has no snapshot {id}.")),
         SnapshotError::NotTemplate => CommandError::Disabled(
             "Linked clones are made from templates: make this VM a template first, or make a full clone."
                 .into(),

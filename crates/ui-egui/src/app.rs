@@ -27,6 +27,9 @@ use serde_json::{Map, Value};
 use crate::about::{About, BuildInfo};
 use crate::backend::{Backend, FolderPicker};
 use crate::commands::{CommandInfo, Commands, Context};
+use crate::dialogs::{
+    CloneForm, Confirm, MakeTemplate, Manager, Outcome, TakeSnapshot, Target as DialogTarget,
+};
 use crate::menus;
 
 /// The library's least width, in points.
@@ -45,6 +48,10 @@ pub struct VmTab {
     pub present: bool,
     /// The preview's sample, not a real VM.
     pub sample: bool,
+    /// A template, never started or changed.
+    pub template: bool,
+    /// Suspended, as far as known.
+    pub suspended: bool,
 }
 
 impl VmTab {
@@ -55,6 +62,8 @@ impl VmTab {
             running: Some(false),
             present: true,
             sample: true,
+            template: false,
+            suspended: false,
         }
     }
 
@@ -75,6 +84,11 @@ impl VmTab {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             sample: false,
+            template: entry
+                .get("template")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            suspended: false,
         })
     }
 }
@@ -108,6 +122,20 @@ pub struct Vmcraft {
     backend_error: Option<String>,
     about: About,
     about_open: bool,
+    /// The dialog open over the window, if any.
+    dialog: Option<Open>,
+    /// The Snapshot Manager comes back when the dialog opened from it finishes.
+    back_to_manager: bool,
+}
+
+/// A dialog open over the window ([`crate::dialogs`]).
+#[derive(Debug, Clone)]
+pub enum Open {
+    Take(TakeSnapshot),
+    Manager(Manager),
+    Clone(CloneForm),
+    Template(MakeTemplate),
+    Confirm(Confirm),
 }
 
 impl Vmcraft {
@@ -139,6 +167,8 @@ impl Vmcraft {
             backend_error,
             about: About::new(build),
             about_open: false,
+            dialog: None,
+            back_to_manager: false,
         };
         app.refresh_library();
         app
@@ -170,7 +200,9 @@ impl Vmcraft {
         // Open tabs follow their VM's newer name and state.
         for tab in &mut self.tabs {
             if let Some(listed) = library.iter().find(|vm| vm.bundle == tab.bundle) {
+                let suspended = tab.suspended;
                 *tab = listed.clone();
+                tab.suspended = suspended;
             }
         }
         self.library = library;
@@ -196,6 +228,150 @@ impl Vmcraft {
             sample: current.is_some_and(|tab| tab.sample),
             library_shown: self.library_shown,
             can_pick: self.picker.is_some(),
+            template: current.is_some_and(|tab| tab.template),
+            suspended: current.is_some_and(|tab| tab.suspended),
+        }
+    }
+
+    /// The VM in front, for a dialog about it.
+    fn target(&self) -> Option<DialogTarget> {
+        self.current().map(|tab| DialogTarget {
+            bundle: tab.bundle.clone(),
+            name: tab.name.clone(),
+            running: tab.running == Some(true),
+            template: tab.template,
+        })
+    }
+
+    /// What the window has told the user, oldest first.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// The dialog open over the window, for a script or a test to fill in.
+    pub fn dialog(&mut self) -> Option<&mut Open> {
+        self.dialog.as_mut()
+    }
+
+    /// Answers the open dialog as its OK button would.
+    pub fn accept_dialog(&mut self) {
+        let outcome = match &self.dialog {
+            Some(Open::Take(take)) => Ok(take.accept()),
+            Some(Open::Clone(form)) => form.accept(),
+            Some(Open::Template(form)) => Ok(form.accept()),
+            Some(Open::Confirm(confirm)) => Ok(confirm.outcome.clone()),
+            Some(Open::Manager(_)) | None => return,
+        };
+        self.finish(outcome);
+    }
+
+    /// Answers the Snapshot Manager as its buttons would.
+    pub fn manager_action(&mut self, outcome: Outcome) {
+        if matches!(self.dialog, Some(Open::Manager(_))) {
+            self.finish(Ok(outcome));
+        }
+    }
+
+    /// Opens the Snapshot Manager over the VM in front, listing its snapshots afresh.
+    fn open_manager(&mut self) {
+        let Some(target) = self.target() else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(target.bundle.clone()));
+        let listed = self.backend.run("snapshot.list", &arguments);
+        self.dialog = Some(Open::Manager(Manager::new(target, listed)));
+    }
+
+    /// Acts on what a dialog answered: runs its command, opens the next dialog, or brings
+    /// the Snapshot Manager back. A form that can't run yet stays open, saying why.
+    fn finish(&mut self, outcome: Result<Outcome, String>) {
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(why) => {
+                self.notes.push(why);
+                if let Some(Open::Clone(form)) = &mut self.dialog {
+                    form.reopen();
+                }
+                return;
+            }
+        };
+        self.dialog = None;
+        let from_manager = std::mem::take(&mut self.back_to_manager);
+        let target = self.target();
+        match (outcome, target) {
+            (Outcome::Run { id, arguments }, _) => {
+                let made = self.run_with(&id, &arguments);
+                if from_manager {
+                    self.open_manager();
+                } else if id == "vm.clone"
+                    && let Some(bundle) = made
+                        .as_ref()
+                        .and_then(|m| m.get("bundle"))
+                        .and_then(Value::as_str)
+                    && let Some(at) = self.library.iter().position(|vm| vm.bundle == bundle)
+                {
+                    self.show_vm(at);
+                }
+            }
+            (Outcome::Take, Some(target)) => {
+                self.back_to_manager = true;
+                self.dialog = Some(Open::Take(TakeSnapshot::new(target)));
+            }
+            (Outcome::Clone { id, name }, Some(target)) => {
+                self.back_to_manager = true;
+                self.dialog = Some(Open::Clone(CloneForm::new(target, Some((id, name)))));
+            }
+            (Outcome::Revert { id, name }, Some(target)) => {
+                self.back_to_manager = true;
+                let then = if target.running {
+                    " The VM is powered off first; if the snapshot saved its memory, it runs again from there."
+                } else {
+                    ""
+                };
+                self.dialog = Some(Open::Confirm(Confirm::new(
+                    format!("Revert to {name}?"),
+                    format!(
+                        "{} goes back to its disks, settings and firmware state at {name}. What it has now is lost.{then}",
+                        target.name
+                    ),
+                    "Revert",
+                    Outcome::Run {
+                        id: "snapshot.revert".into(),
+                        arguments: snapshot_arguments(&target.bundle, &id),
+                    },
+                )));
+            }
+            (Outcome::Delete { id, name }, Some(target)) => {
+                self.back_to_manager = true;
+                self.dialog = Some(Open::Confirm(Confirm::new(
+                    format!("Delete {name}?"),
+                    "Its space is freed. Snapshots taken after it, and the VM's current state, keep everything they have.".into(),
+                    "Delete",
+                    Outcome::Run {
+                        id: "snapshot.delete".into(),
+                        arguments: snapshot_arguments(&target.bundle, &id),
+                    },
+                )));
+            }
+            (Outcome::Closed, _) if from_manager => self.open_manager(),
+            _ => {}
+        }
+        self.states_for = None;
+    }
+
+    /// Shows the open dialog and acts on its answer.
+    fn dialogs(&mut self, ui: &mut Ui) {
+        let answer = match &mut self.dialog {
+            None => return,
+            Some(Open::Take(dialog)) => dialog.show(ui).map(Ok),
+            Some(Open::Manager(dialog)) => dialog.show(ui).map(Ok),
+            Some(Open::Clone(dialog)) => dialog.show(ui),
+            Some(Open::Template(dialog)) => dialog.show(ui).map(Ok),
+            Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
+        };
+        if let Some(answer) = answer {
+            self.finish(answer);
         }
     }
 
@@ -243,6 +419,21 @@ impl Vmcraft {
                     picker.ask("Open VM Bundle");
                 }
             }
+            "vm.snapshot" | "vm.snapshot-manager" | "vm.clone" | "vm.make-template" => {
+                self.back_to_manager = false;
+                self.dialog = match (id, self.target()) {
+                    ("vm.snapshot", Some(target)) => Some(Open::Take(TakeSnapshot::new(target))),
+                    ("vm.clone", Some(target)) => Some(Open::Clone(CloneForm::new(target, None))),
+                    ("vm.make-template", Some(target)) => {
+                        Some(Open::Template(MakeTemplate::new(target)))
+                    }
+                    _ => None,
+                };
+                if id == "vm.snapshot-manager" {
+                    self.open_manager();
+                }
+            }
+            "vm.resume" => self.run_backend("vm.power-on", &context),
             _ if self.commands.get(id).is_some_and(|info| !info.local) => {
                 self.run_backend(id, &context)
             }
@@ -256,18 +447,35 @@ impl Vmcraft {
         if let Some(bundle) = &context.bundle {
             arguments.insert("bundle".into(), Value::String(bundle.clone()));
         }
-        match self.backend.run(id, &arguments) {
-            Ok(_) => {
+        if self.run_with(id, &arguments).is_some() && id == "library.remove" {
+            self.close_tab(self.selected);
+            self.refresh_library();
+        }
+    }
+
+    /// Runs backend command `id` with `arguments`, tells the user how it went (and what
+    /// it warned about), and reads the library and the VM's state again.
+    fn run_with(&mut self, id: &str, arguments: &Map<String, Value>) -> Option<Value> {
+        let result = self.backend.run(id, arguments);
+        let done = match result {
+            Ok(done) => {
                 let label = self.commands.get(id).map_or(id, |info| info.label.as_str());
                 self.notes.push(format!("{label}: done."));
-                if id == "library.remove" {
-                    self.close_tab(self.selected);
+                for key in ["warning", "memory_skipped"] {
+                    if let Some(text) = done.get(key).and_then(Value::as_str) {
+                        self.notes.push(text.chars().take(500).collect());
+                    }
                 }
-                self.refresh_library();
-                self.refresh_status();
+                Some(done)
             }
-            Err(error) => self.notes.push(error),
-        }
+            Err(error) => {
+                self.notes.push(error);
+                None
+            }
+        };
+        self.refresh_library();
+        self.refresh_status();
+        done
     }
 
     /// Adds the bundle at `folder` to the library and shows its tab.
@@ -320,13 +528,17 @@ impl Vmcraft {
         };
         let mut arguments = Map::new();
         arguments.insert("bundle".into(), Value::String(tab.bundle.clone()));
-        let running = self
-            .backend
-            .run("vm.status", &arguments)
-            .ok()
+        let status = self.backend.run("vm.status", &arguments).ok();
+        let running = status
+            .as_ref()
             .and_then(|status| status.get("running").and_then(Value::as_bool));
+        let suspended = status
+            .as_ref()
+            .and_then(|status| status.get("state").and_then(Value::as_str))
+            == Some("suspended");
         if let Some(tab) = self.tabs.get_mut(at) {
             tab.running = running;
+            tab.suspended = suspended;
         }
         self.states_for = None;
     }
@@ -346,7 +558,7 @@ impl Vmcraft {
     }
 
     /// Shows the tab of the VM at `index` in the library, opening one if needed.
-    fn show_vm(&mut self, index: usize) {
+    pub fn show_vm(&mut self, index: usize) {
         let Some(vm) = self.library.get(index).cloned() else {
             return;
         };
@@ -396,6 +608,7 @@ impl Vmcraft {
             self.about.show(ui, &mut open);
             self.about_open = open;
         }
+        self.dialogs(ui);
     }
 
     fn menu_ui(&mut self, ui: &mut Ui) {
@@ -441,6 +654,7 @@ impl Vmcraft {
                 let label = match (vm.present, vm.running) {
                     (false, _) => format!("{} (missing)", vm.name),
                     (true, Some(true)) => format!("{} (running)", vm.name),
+                    _ if vm.template => format!("{} (template)", vm.name),
                     _ => vm.name.clone(),
                 };
                 if Button::new(label).show(ui).clicked() {
@@ -516,15 +730,24 @@ impl Vmcraft {
     }
 
     fn summary(&mut self, ui: &mut Ui, tab: &VmTab) {
-        let ids: Vec<&str> = menus::SUMMARY
+        let buttons = if tab.template {
+            menus::SUMMARY_TEMPLATE
+        } else if tab.suspended {
+            menus::SUMMARY_SUSPENDED
+        } else {
+            menus::SUMMARY
+        };
+        let ids: Vec<&str> = buttons
             .iter()
             .copied()
             .filter(|id| menus::shown(&self.commands, id, self.preview))
             .collect();
-        let state = match tab.running {
-            Some(true) => "Running",
-            Some(false) => "Powered off",
-            None => "State unknown",
+        let state = match (tab.template, tab.suspended, tab.running) {
+            (true, _, _) => "Template: clone it to make VMs from it",
+            (_, true, _) => "Suspended",
+            (_, _, Some(true)) => "Running",
+            (_, _, Some(false)) => "Powered off",
+            (_, _, None) => "State unknown",
         };
         Stack::new()
             .pad(Pad::Page)
@@ -545,6 +768,14 @@ impl Vmcraft {
                 Text::new(format!("Bundle: {}", tab.bundle)).show(ui);
             });
     }
+}
+
+/// The arguments of a command on snapshot `id` of the VM in `bundle`.
+fn snapshot_arguments(bundle: &str, id: &str) -> Map<String, Value> {
+    let mut arguments = Map::new();
+    arguments.insert("bundle".into(), Value::String(bundle.into()));
+    arguments.insert("snapshot".into(), Value::String(id.into()));
+    arguments
 }
 
 #[cfg(test)]

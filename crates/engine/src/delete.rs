@@ -21,12 +21,12 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use bundle::{Bundle, BundleLock, SnapshotTree, snapshot_folder, template_marker};
-use spec::{BundlePath, Disk};
+use bundle::{Bundle, BundleLock, snapshot_folder, template_marker};
+use spec::BundlePath;
 use uuid::Uuid;
 
 use crate::disk::{rebase, rebase_explicit, set_backing_name};
-use crate::linked::Templates;
+use crate::linked::{Templates, chain_at};
 use crate::snapshot::{SnapshotError, not_template, remove_unused};
 
 /// Deletes snapshot `target` from the VM in `bundle`. When the VM runs (`running`), the
@@ -147,29 +147,6 @@ pub(crate) fn finish(
     }
     bundle.end_operation(lock)?;
     Ok(())
-}
-
-/// The whole chain of `disk` (a linked clone's) at snapshot `from`: that snapshot's
-/// image of it and each one under it in the bundle, then the template's.
-fn chain_at(
-    bundle: &Bundle,
-    tree: &SnapshotTree,
-    from: Option<Uuid>,
-    disk: &Disk,
-    templates: &mut Templates<'_>,
-) -> Result<Vec<PathBuf>, SnapshotError> {
-    let mut chain = Vec::new();
-    if let Some(from) = from {
-        for snapshot in tree.ancestors(from) {
-            let spec = bundle.snapshot_spec(snapshot.id)?;
-            match spec.disks.iter().find(|d| d.id == disk.id) {
-                Some(frozen) => chain.push(bundle.path_of(&frozen.file)),
-                None => break,
-            }
-        }
-    }
-    chain.extend(templates.under(disk)?);
-    Ok(chain)
 }
 
 /// Puts `image`, whose whole chain is `old`, on `new` (the new base's whole chain),
