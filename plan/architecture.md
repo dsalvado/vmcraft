@@ -133,7 +133,21 @@ next to the frozen image, made with `qemu-img create -u` and the size vmcraft re
 the header, so `qemu-img` opens no backing file), save the tree, then switch the spec to
 the overlays. A failure removes everything made and restores the tree. Only a crash
 between the last two writes leaves the bundle inconsistent (`vm.verify` reports the
-shared image); repair comes with M1.6. Snapshots of a running VM are refused until M1.4.
+shared image); repair comes with M1.6.
+
+A running VM (`take_running`) gets its overlays made while it runs, then is paused.
+While paused: its UEFI variables and TPM state are copied; with memory, its RAM and
+device state are saved to `snapshots/<id>/memory.state` by QMP `migrate` to a `file:`
+URI (QEMU 8.2 or newer; QEMU makes the file mode 0600, and it holds guest secrets); each
+overlay is added with `blockdev-add` (no backing; node `d<i>s<8 hex>`); the snapshot is
+recorded in the bundle; and one `transaction` of `blockdev-snapshot` actions moves every
+disk onto its overlay at once. Then the VM resumes. Memory is saved before the disks
+move, so a failed save changes nothing. Recording comes before the switch, so a crash in
+between loses no data: QEMU keeps writing to the image the new overlay sits on. A failed
+switch is undone, records included. `RunningVm` tracks each disk's top node.
+`memory_blocker` says why memory can't be saved (old QEMU; later, passthrough devices
+whose drivers can't save state); `vm.snapshot` then skips memory and says so, or refuses
+when memory was asked for.
 
 Import opens each source file with `O_NOFOLLOW` and re-checks it is a regular file, so
 a file swapped for a link after `verify_files` can't redirect the copy. (Windows hosts

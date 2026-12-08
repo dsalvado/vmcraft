@@ -269,9 +269,7 @@ fn a_vm_runs_from_creation_to_power_off_through_commands() {
     assert_eq!(status, json!({"state": "running", "running": true}));
     assert_eq!(
         registry.availability(&engine, "vm.snapshot", &arguments),
-        Availability::Disabled(
-            "Shut down the VM first: this version takes snapshots of shut-down VMs only.".into()
-        )
+        Availability::Enabled
     );
 
     // Another process (here, another engine) sees it running but can't control it.

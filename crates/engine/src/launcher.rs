@@ -72,6 +72,9 @@ pub struct RunningVm {
     swtpm: Option<Child>,
     qmp: Client<UnixStream>,
     runtime_dir: PathBuf,
+    /// Each disk's id and the QEMU node at the top of its chain: the image the VM writes
+    /// to. A snapshot of the running VM puts a new node on top.
+    disk_nodes: Vec<(String, String)>,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
@@ -170,11 +173,18 @@ pub fn start(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
             return Err(e);
         }
     };
+    let disk_nodes = spec
+        .disks
+        .iter()
+        .enumerate()
+        .map(|(index, disk)| (disk.id.clone(), cmdline::disk_node(index)))
+        .collect();
     Ok(RunningVm {
         qemu,
         swtpm: guard.0.take(),
         qmp,
         runtime_dir,
+        disk_nodes,
         _lock: lock,
     })
 }
@@ -183,6 +193,21 @@ impl RunningVm {
     /// The QMP connection, for commands this type doesn't wrap.
     pub fn qmp(&mut self) -> &mut Client<UnixStream> {
         &mut self.qmp
+    }
+
+    /// The QEMU node the VM writes `disk` to.
+    pub fn top_node(&self, disk: &str) -> Option<&str> {
+        self.disk_nodes
+            .iter()
+            .find(|(id, _)| id == disk)
+            .map(|(_, node)| node.as_str())
+    }
+
+    /// Records that `node` is now at the top of `disk`'s chain.
+    pub fn set_top_node(&mut self, disk: &str, node: String) {
+        if let Some(entry) = self.disk_nodes.iter_mut().find(|(id, _)| id == disk) {
+            entry.1 = node;
+        }
     }
 
     /// QEMU's process id.

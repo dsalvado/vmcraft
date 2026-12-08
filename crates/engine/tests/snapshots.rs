@@ -254,3 +254,137 @@ fn a_bundle_that_fails_its_check_is_not_snapshotted() {
     );
     assert!(!root.join("snapshots").exists());
 }
+
+/// An engine on this host's QEMU, with a small BIOS VM to run.
+fn running_setup(dir: &TempDir, qemu_version: Option<(u32, u32)>) -> (Registry, Engine, Value) {
+    let registry = Registry::default();
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
+    if qemu_version.is_some() {
+        host.qemu_version = qemu_version;
+    }
+    let mut engine = Engine::new(host);
+    let created = registry
+        .run(
+            &mut engine,
+            "vm.create",
+            &args(json!({"folder": dir.path(), "name": "Live", "disk-gib": 1,
+                "memory-mib": 256, "cpus": 1, "cpu-model": "x86-64-v2", "firmware": "bios"})),
+        )
+        .unwrap();
+    let bundle = created["bundle"].clone();
+    registry
+        .run(&mut engine, "vm.power-on", &args(json!({"bundle": bundle})))
+        .unwrap();
+    (registry, engine, bundle)
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_running_vm_is_snapshotted_with_its_memory() {
+    let dir = TempDir::new().unwrap();
+    let (registry, mut engine, bundle_arg) = running_setup(&dir, None);
+    let on = args(json!({"bundle": bundle_arg}));
+    let root = PathBuf::from(bundle_arg.as_str().unwrap());
+
+    let first = registry.run(&mut engine, "vm.snapshot", &on).unwrap();
+    assert_eq!(first["snapshot"]["memory"], true, "{first}");
+    assert!(first.get("warning").is_none(), "{first}");
+    let id = first["snapshot"]["id"].as_str().unwrap().to_owned();
+    let state = root.join(format!("snapshots/{id}/memory.state"));
+    let metadata = fs::metadata(&state).unwrap();
+    assert!(metadata.len() > 0);
+    assert_eq!(
+        metadata.permissions().mode() & 0o077,
+        0,
+        "the guest's memory is this user's only"
+    );
+    assert_eq!(
+        registry.run(&mut engine, "vm.status", &on).unwrap()["state"],
+        "running",
+        "the VM resumes after the snapshot"
+    );
+
+    let second = registry
+        .run(
+            &mut engine,
+            "vm.snapshot",
+            &args(json!({"bundle": bundle_arg, "memory": false, "name": "Disks only"})),
+        )
+        .unwrap();
+    assert_eq!(second["snapshot"]["memory"], false);
+    assert_eq!(second["snapshot"]["parent"].as_str(), Some(id.as_str()));
+    let verified = registry.run(&mut engine, "vm.verify", &on).unwrap();
+    assert_eq!(verified["snapshots"], 2);
+    assert!(
+        verified["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f.as_str() == Some(&format!("snapshots/{id}/memory.state")))
+    );
+
+    // Started cold, the VM runs on the chain the tree describes.
+    registry.run(&mut engine, "vm.power-off", &on).unwrap();
+    registry.run(&mut engine, "vm.power-on", &on).unwrap();
+    assert_eq!(
+        Bundle::open(&root).unwrap().disk_chains().unwrap()[0].len(),
+        3
+    );
+    registry.run(&mut engine, "vm.power-off", &on).unwrap();
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn memory_is_skipped_or_refused_when_it_cant_be_saved() {
+    let dir = TempDir::new().unwrap();
+    let (registry, mut engine, bundle_arg) = running_setup(&dir, Some((8, 1)));
+    let taken = registry
+        .run(
+            &mut engine,
+            "vm.snapshot",
+            &args(json!({"bundle": bundle_arg})),
+        )
+        .unwrap();
+    assert_eq!(taken["snapshot"]["memory"], false);
+    assert_eq!(
+        taken["memory_skipped"],
+        "Saving memory needs QEMU 8.2 or newer."
+    );
+    assert_eq!(
+        registry.run(
+            &mut engine,
+            "vm.snapshot",
+            &args(json!({"bundle": bundle_arg, "memory": true})),
+        ),
+        Err(CommandError::Disabled(
+            "Saving memory needs QEMU 8.2 or newer.".into()
+        ))
+    );
+    registry
+        .run(
+            &mut engine,
+            "vm.power-off",
+            &args(json!({"bundle": bundle_arg})),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_shut_down_vm_has_no_memory_to_save() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, None);
+    let root = vm(&registry, &mut engine, &dir);
+    assert_eq!(
+        registry.run(
+            &mut engine,
+            "vm.snapshot",
+            &args(json!({"bundle": root, "memory": true})),
+        ),
+        Err(CommandError::Disabled(
+            "The VM is shut down, so there is no memory to save.".into()
+        ))
+    );
+}

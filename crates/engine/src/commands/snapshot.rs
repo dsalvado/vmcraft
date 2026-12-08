@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use super::vm::{ELSEWHERE, open, vm_id};
 use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params};
 use crate::Engine;
-use crate::snapshot::{NewSnapshot, take_offline};
+use crate::snapshot::{NewSnapshot, memory_blocker, take_offline, take_running};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
@@ -21,6 +21,11 @@ const TAKE_PARAMS: &[ParamSpec] = &[
         ParamKind::Text { max_len: 4096 },
         "What the snapshot is for.",
     ),
+    ParamSpec::optional(
+        "memory",
+        ParamKind::Bool,
+        "Save the running VM's memory too, so returning to the snapshot resumes it where it was. Default: on for a running VM when its memory can be saved.",
+    ),
 ];
 
 pub fn commands() -> Vec<Command> {
@@ -28,10 +33,10 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "vm.snapshot",
             label: "Take Snapshot",
-            description: "Saves the VM's disks as they are now, as a snapshot you can return to. The VM must be shut down.",
+            description: "Saves the VM's disks, and a running VM's memory, as they are now: a snapshot you can return to.",
             shortcut: Some("Ctrl+M"),
             params: TAKE_PARAMS,
-            enabled: when_shut_down,
+            enabled: here_or_stopped,
             implementation: Implementation::Ready(take),
         },
         Command {
@@ -46,13 +51,12 @@ pub fn commands() -> Vec<Command> {
     ]
 }
 
-/// Snapshots of a running VM, with or without its memory, come in M1.4.
-fn when_shut_down(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+/// Snapshots are taken by the process that runs the VM.
+fn here_or_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
     match vm_id(arguments) {
-        Some(id) if engine.is_running(&id) => Err(
-            "Shut down the VM first: this version takes snapshots of shut-down VMs only.".into(),
-        ),
-        Some(id) if engine.is_running_elsewhere(&id) => Err(ELSEWHERE.into()),
+        Some(id) if !engine.is_running(&id) && engine.is_running_elsewhere(&id) => {
+            Err(ELSEWHERE.into())
+        }
         _ => Ok(()),
     }
 }
@@ -63,12 +67,47 @@ fn take(engine: &mut Engine, params: &Params) -> Output {
         name: params.text("name").map(str::to_owned),
         description: params.text("description").unwrap_or_default().to_owned(),
     };
-    let taken = take_offline(&mut bundle, engine.host.qemu_img.as_deref(), new)
-        .map_err(CommandError::failed)?;
-    Ok(json!({
+    let id = bundle.spec().id;
+    let qemu_img = engine.host.qemu_img.clone();
+    let blocker = memory_blocker(bundle.spec(), engine.host.qemu_version);
+    let asked = params.flag("memory");
+    let mut skipped = None;
+    let taken = match engine.running_mut(&id) {
+        None => {
+            if asked == Some(true) {
+                return Err(CommandError::Disabled(
+                    "The VM is shut down, so there is no memory to save.".into(),
+                ));
+            }
+            take_offline(&mut bundle, qemu_img.as_deref(), new)
+        }
+        Some(vm) => {
+            let memory = match (asked, blocker) {
+                (Some(true), Some(why)) => return Err(CommandError::Disabled(why)),
+                (None, Some(why)) => {
+                    skipped = Some(why);
+                    false
+                }
+                (Some(false), _) => false,
+                (_, None) => true,
+            };
+            take_running(&mut bundle, vm, qemu_img.as_deref(), new, memory)
+        }
+    }
+    .map_err(CommandError::failed)?;
+    let mut result = json!({
         "snapshot": describe(&taken.snapshot),
         "images": taken.images.iter().map(|i| i.as_str()).collect::<Vec<_>>(),
-    }))
+    });
+    if let Some(object) = result.as_object_mut() {
+        if let Some(why) = skipped {
+            object.insert("memory_skipped".into(), json!(why));
+        }
+        if let Some(warning) = taken.warning {
+            object.insert("warning".into(), json!(warning));
+        }
+    }
+    Ok(result)
 }
 
 fn list(_engine: &mut Engine, params: &Params) -> Output {

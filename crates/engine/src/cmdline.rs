@@ -67,6 +67,13 @@ pub enum CmdlineError {
     Internal(&'static str),
 }
 
+/// The QEMU node name of the disk at `index` in the spec, as the VM starts. Node names
+/// are made from the disk's place, not its id: QEMU allows 31 characters and a disk id
+/// may have 32. The device keeps the id.
+pub fn disk_node(index: usize) -> String {
+    format!("d{index}")
+}
+
 /// The arguments after the QEMU program name.
 pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     let spec = launch.spec;
@@ -260,9 +267,7 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
             .filter(|chain| !chain.is_empty())
             .ok_or(CmdlineError::Internal("missing disk file"))?;
         let ssd = launch.disk_ssd.get(index).copied().unwrap_or(false);
-        // Node names are made from the disk's place, not its id: QEMU allows 31
-        // characters and a disk id may have 32. The device keeps the id.
-        let node = format!("d{index}");
+        let node = disk_node(index);
         let discard = if disk.discard { "unmap" } else { "ignore" };
         // From the base up, so each layer's backing node already exists. Every layer
         // under the VM's own image is read-only, and the base has no backing at all.

@@ -249,3 +249,95 @@ fn a_vm_with_a_snapshot_runs_on_the_chain_vmcraft_gives() {
     assert_eq!(base["backing_file_depth"], 0);
     vm.power_off().unwrap();
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_running_snapshot_moves_every_disk_onto_its_overlay() {
+    let dir = TempDir::new().unwrap();
+    let (mut bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+        }),
+    );
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    let qemu_img = host.qemu_img.as_deref();
+    let mut depths = Vec::new();
+    for memory in [true, false] {
+        let taken = engine::snapshot::take_running(
+            &mut bundle,
+            &mut vm,
+            qemu_img,
+            engine::snapshot::NewSnapshot::default(),
+            memory,
+        )
+        .unwrap();
+        assert_eq!(taken.warning, None);
+        let top = vm.top_node("disk0").unwrap().to_owned();
+        assert!(top.starts_with("d0s"), "{top}");
+        let nodes = vm
+            .qmp()
+            .execute_raw("query-named-block-nodes", json!({}))
+            .unwrap();
+        let node = nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["node-name"] == top.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(node["ro"], false);
+        assert!(
+            node["file"]
+                .as_str()
+                .unwrap()
+                .contains(taken.images[0].as_str())
+        );
+        depths.push(node["backing_file_depth"].as_u64().unwrap());
+        let block = vm.qmp().execute_raw("query-block", json!({})).unwrap();
+        let device = block
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["inserted"]["node-name"] == top.as_str());
+        assert!(device.is_some(), "the disk device now uses {top}: {block}");
+    }
+    assert_eq!(depths, [1, 2]);
+    assert_eq!(vm.status().unwrap().status, RunState::running);
+    bundle.verify_files().unwrap();
+
+    // A write after the snapshots lands in the newest overlay; the frozen images keep
+    // what they had (nothing: the disk was new).
+    let wrote = vm
+        .qmp()
+        .execute_raw(
+            "human-monitor-command",
+            json!({"command-line": "qemu-io -d disk0 \"write -P 0xab 0 64k\""}),
+        )
+        .unwrap();
+    assert!(!wrote.as_str().unwrap_or("").contains("rror"), "{wrote}");
+    vm.power_off().unwrap();
+    let allocated = |image: &str| {
+        let out = std::process::Command::new(host.qemu_img.as_deref().unwrap())
+            .args(["map", "--output=json", "-U"])
+            .arg(bundle.root().join(image))
+            .output()
+            .unwrap();
+        let map: Value = serde_json::from_slice(&out.stdout).unwrap();
+        map.as_array()
+            .unwrap()
+            .iter()
+            .any(|extent| extent["start"] == 0 && extent["data"] == true && extent["depth"] == 0)
+    };
+    let bundle = Bundle::open(bundle.root()).unwrap();
+    let chain = bundle.disk_chains().unwrap()[0].clone();
+    assert!(
+        allocated(chain[0].as_str()),
+        "the newest overlay has the write"
+    );
+    for frozen in &chain[1..] {
+        assert!(!allocated(frozen.as_str()), "{frozen} is untouched");
+    }
+}
