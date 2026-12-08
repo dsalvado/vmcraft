@@ -54,8 +54,23 @@ pub enum SnapshotError {
     Qmp(String),
     #[error("the VM's memory could not be saved: {0}")]
     Memory(String),
+    #[error("{}", crate::launcher::TEMPLATE)]
+    Template,
+    #[error("the VM is already a template")]
+    AlreadyTemplate,
+    #[error("the VM is not a template")]
+    NotTemplate,
     #[error("internal: {0}")]
     Internal(&'static str),
+}
+
+/// Refuses to change a template.
+pub(crate) fn not_template(bundle: &Bundle) -> Result<(), SnapshotError> {
+    if bundle.spec().template {
+        Err(SnapshotError::Template)
+    } else {
+        Ok(())
+    }
 }
 
 fn io(path: &Path, error: &std::io::Error) -> SnapshotError {
@@ -195,6 +210,7 @@ pub fn revert(
 ) -> Result<Reverted, SnapshotError> {
     let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
     let lock = bundle.lock()?;
+    not_template(bundle)?;
     let mut tree = bundle.snapshots()?;
     let snapshot = tree
         .get(target)
@@ -388,6 +404,7 @@ struct Plan {
 impl Plan {
     fn new(bundle: &Bundle, new: NewSnapshot, memory: bool) -> Result<Self, SnapshotError> {
         let lock = bundle.lock()?;
+        not_template(bundle)?;
         if bundle.suspended()?.is_some() {
             return Err(SnapshotError::Suspended);
         }
@@ -539,7 +556,7 @@ fn short_id(snapshot: Uuid) -> String {
 
 /// `<disk id>-<first 8 hex digits of the snapshot id>.qcow2`: short, and new for each
 /// snapshot.
-fn overlay_name(disk: &str, snapshot: Uuid) -> String {
+pub(crate) fn overlay_name(disk: &str, snapshot: Uuid) -> String {
     format!("{disk}-{}.qcow2", short_id(snapshot))
 }
 

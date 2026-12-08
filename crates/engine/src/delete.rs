@@ -26,7 +26,7 @@ use spec::BundlePath;
 use uuid::Uuid;
 
 use crate::disk::rebase;
-use crate::snapshot::{SnapshotError, remove_unused};
+use crate::snapshot::{SnapshotError, not_template, remove_unused};
 
 /// Deletes snapshot `target` from the VM in `bundle`. When the VM runs (`running`), the
 /// snapshot must not be one its current state is built on: those images are open.
@@ -38,6 +38,7 @@ pub fn delete(
 ) -> Result<(), SnapshotError> {
     let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
     let lock = bundle.lock()?;
+    not_template(bundle)?;
     let tree = bundle.snapshots()?;
     if tree.get(target).is_none() {
         return Err(SnapshotError::Unknown(target));

@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::vm::{ELSEWHERE, open, open_repaired, vm_id};
+use super::vm::{ELSEWHERE, not_template, open, open_repaired, vm_id};
 use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params};
 use crate::Engine;
 use uuid::Uuid;
@@ -84,13 +84,13 @@ pub fn commands() -> Vec<Command> {
     ]
 }
 
-/// Snapshots are taken by the process that runs the VM.
+/// Snapshots are taken by the process that runs the VM, and never of a template.
 fn here_or_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
     match vm_id(arguments) {
         Some(id) if !engine.is_running(&id) && engine.is_running_elsewhere(&id) => {
             Err(ELSEWHERE.into())
         }
-        _ => Ok(()),
+        _ => not_template(arguments),
     }
 }
 

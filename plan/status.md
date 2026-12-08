@@ -1,7 +1,7 @@
 # Status
 
 **8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is under way, broken into
-M1.1 to M1.9 in execution-plan.md; M1.1 to M1.6 are done, M1.7 (templates and linked clones) is next.**
+M1.1 to M1.9 in execution-plan.md; M1.1 to M1.7 are done, M1.8 (full and linked clones) is next.**
 
 | Task | State |
 | --- | --- |
@@ -15,7 +15,7 @@ M1.1 to M1.9 in execution-plan.md; M1.1 to M1.6 are done, M1.7 (templates and li
 | M0.2 VM bundle format (`bundle` crate) | Done |
 | M0.3 QMP client (`qmp` crate) | Done |
 | M0.4 QEMU launcher (`engine` crate) | Done |
-| M0.5 Command registry (`engine::commands`) | Done (29 commands since M1.6: 19 ready, 10 planned) |
+| M0.5 Command registry (`engine::commands`) | Done (32 commands since M1.7: 22 ready, 10 planned) |
 | M0.6 CLI (`apps/cli`, binary `vmcraft-cli` since M0.8) | Done; VMs run in the foreground until M0.7 |
 | M0.7 Host agent (`agent` crate, `vmcraft-agent` binary) | Done; polkit checks moved to M2 (see architecture.md) |
 | M0.8 UI shell (`ui-egui`, `apps/desktop`, binary `vmcraft`) on craft-ui | Done: menus, toolbar, library, Home and VM tabs, summary page, status bar; every control bound to a command id (checked by `ui-egui/tests/bindings.rs`). Build info moved to M0.9 |
@@ -28,5 +28,6 @@ M1.1 to M1.9 in execution-plan.md; M1.1 to M1.6 are done, M1.7 (templates and li
 | M1.4 Snapshots of a running VM (`engine::snapshot::take_running`) | Done: paused for the moment of the snapshot; memory saved with `file:` migration (QEMU 8.2 or newer, else skipped with the reason, or refused if asked for); every disk moved in one QMP transaction; checked on real QEMU that later writes land in the new overlay. Reverting to a snapshot's memory comes with M1.6 |
 | M1.5 Suspend and resume (`vm.suspend`, `vm.discard-state`, `launcher::resume`) | Done: state saved to `suspend/memory.state`, made to count by `suspend/info.json`; Power On resumes (QEMU started with `-S -incoming defer`, state loaded, saved state deleted before the guest runs); snapshots refused while suspended; checked on real QEMU that the guest's memory comes back as it was |
 | M1.6 Revert, delete and merge | Done: bundle lock, journal and repair (Check Files, Power On, Take Snapshot, Revert and Delete repair first); `snapshot.revert` (memory snapshots resume, checked byte for byte on real QEMU); `snapshot.delete` (dependents rebased in safe mode, then the snapshot removed; an interrupted deletion is finished, not undone; data patterns checked through every chain). Deleting a snapshot the running VM's current state is built on is refused; live `block-stream` jobs are deferred |
+| M1.7 Templates (`engine::template`, `vm.make-template`, `template.list`, `template.to-vm`) | Done: a `template` flag in the spec (written only when set); the engine refuses to start, snapshot, revert or delete snapshots of a template, and the UI greys those out; Make Template keeps the disks and snapshots, or flattens each chain into one image (`qemu-img convert`, under the undo journal) and removes the snapshots; Convert to VM turns it back (M1.8 will refuse it while linked clones exist) |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

@@ -63,7 +63,12 @@ pub enum LaunchError {
     SavedByNewer { saved: String, has: String },
     #[error("the VM's state could not be saved or loaded: {0}")]
     State(String),
+    #[error("{TEMPLATE}")]
+    Template,
 }
+
+/// Why a template can't be started or changed.
+pub const TEMPLATE: &str = "this VM is a template, which is never started or changed: clone it, or convert it back to a VM";
 
 fn io(path: &Path, error: &std::io::Error) -> LaunchError {
     LaunchError::Io {
@@ -130,6 +135,9 @@ pub fn start_from_state(
 
 fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, LaunchError> {
     let spec = bundle.spec();
+    if spec.template {
+        return Err(LaunchError::Template);
+    }
     bundle.verify_files()?;
 
     let qemu_program = host

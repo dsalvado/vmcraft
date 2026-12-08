@@ -56,6 +56,10 @@ pub struct VmSpec {
     pub nics: Vec<Nic>,
     #[serde(default)]
     pub isolation: Isolation,
+    /// A template is never started or changed: it is the master copy clones are made
+    /// from. Written only when set, so other specs stay as they were.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub template: bool,
 }
 
 /// The guest operating system, used for defaults and guest-preparation profiles.
@@ -236,6 +240,12 @@ pub enum Isolation {
 
 fn default_true() -> bool {
     true
+}
+
+// serde's skip_serializing_if passes a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Why a spec could not be read or written.

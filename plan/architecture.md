@@ -198,6 +198,21 @@ input too: what it restores is validated like any spec or tree, and it only remo
 overlays (`<disk id>-<8 hex>.qcow2`) and snapshot folders that the restored records
 don't use. This replaces M1.3's crash window between saving the tree and the spec.
 
+### Templates
+
+A template is a shut-down VM whose spec has `template: true` (written only when set,
+so other specs don't change). It is a master copy for clones, so its disks never
+change: `launcher::launch` refuses it, and so do taking, reverting and deleting
+snapshots (`snapshot::not_template`), whichever front end calls them; the commands'
+enabled checks grey them out. `vm.make-template` (`engine::template`) refuses a
+suspended VM. By default it only sets the flag, keeping disks and snapshots. With
+`flatten`, each disk's chain is copied into one new standalone image
+(`qemu-img convert`, named like an overlay) under the undo journal; the empty tree and
+the spec on the new images are saved and the journal ends; then the old images and
+snapshot folders are removed, best effort. `template.to-vm` clears the flag; with
+linked clones (M1.8) it will be refused, since their overlays are built on the
+template's images. `template.list` and `library.list` read the flag from each bundle.
+
 ### Suspend
 
 `vm.suspend` pauses the VM, saves its state with the same `file:` migration to

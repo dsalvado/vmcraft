@@ -44,6 +44,26 @@ pub fn rebase(qemu_img: &Path, file: &Path, backing: Option<&str>) -> Result<(),
     run(command.arg(file))
 }
 
+/// Copies what the guest sees through `from` and its backing chain into a new standalone
+/// qcow2 image at `to`, which must not exist (`qemu-img convert` would overwrite it).
+/// Unwritten space stays unallocated. The caller checks `from`'s chain first, since
+/// `qemu-img` reads it.
+pub fn convert(qemu_img: &Path, from: &Path, to: &Path) -> Result<(), DiskError> {
+    for file in [from, to] {
+        if !file.is_absolute() {
+            return Err(DiskError::NotAbsolute(file.display().to_string()));
+        }
+    }
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(DiskError::Exists(to.display().to_string()));
+    }
+    run(Command::new(qemu_img)
+        .args(["convert", "-q", "-f", "qcow2", "-O", "qcow2"])
+        .args(["-o", "cluster_size=65536,lazy_refcounts=on"])
+        .arg(from)
+        .arg(to))
+}
+
 fn run(command: &mut Command) -> Result<(), DiskError> {
     let output = command
         .output()

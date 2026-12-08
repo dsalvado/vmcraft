@@ -66,6 +66,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.snapshot-manager",
             SEPARATOR,
             "vm.clone",
+            "vm.make-template",
+            "template.to-vm",
             "vm.move",
             "vm.guest-tools",
             SEPARATOR,

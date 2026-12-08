@@ -91,6 +91,7 @@ fn list(engine: &mut Engine, _params: &Params) -> Output {
                 "id": entry.id,
                 "name": name,
                 "present": opened.is_some(),
+                "template": opened.as_ref().is_some_and(|bundle| bundle.spec().template),
                 "running": running,
             })
         })

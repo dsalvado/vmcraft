@@ -142,7 +142,7 @@ pub fn commands() -> Vec<Command> {
             description: "Starts the VM, or resumes it where it was if it is suspended.",
             shortcut: Some("Ctrl+B"),
             params: &[BUNDLE],
-            enabled: when_stopped,
+            enabled: when_startable,
             implementation: Implementation::Ready(power_on),
         },
         Command {
@@ -287,6 +287,27 @@ pub(super) fn vm_id(arguments: &Map<String, Value>) -> Option<Uuid> {
 
 pub(super) const ELSEWHERE: &str =
     "The VM is running in another vmcraft process; control it from there.";
+
+/// Refuses when the `bundle` argument names a template, which is never started or
+/// changed.
+pub(super) fn not_template(arguments: &Map<String, Value>) -> Result<(), String> {
+    let template = arguments
+        .get("bundle")
+        .and_then(Value::as_str)
+        .and_then(|path| Bundle::open(Path::new(path)).ok())
+        .is_some_and(|b| b.spec().template);
+    if template {
+        Err("This VM is a template: clone it, or convert it back to a VM, first.".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Stopped, and not a template.
+fn when_startable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+    when_stopped(engine, arguments)?;
+    not_template(arguments)
+}
 
 /// Running in this process, with memory that can be saved.
 fn when_suspendable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
@@ -476,6 +497,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             network: NetworkAttachment::Nat {},
         }],
         isolation: Isolation::Regular,
+        template: false,
     };
 
     let root = folder.join(folder_name_for(&name));
