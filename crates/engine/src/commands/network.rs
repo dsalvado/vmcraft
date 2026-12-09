@@ -183,7 +183,10 @@ const FORWARD_REMOVE_PARAMS: &[ParamSpec] = &[
 ];
 
 /// Shut down (not suspended, not running anywhere) and not a template.
-fn when_changeable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+pub(super) fn when_changeable(
+    engine: &Engine,
+    arguments: &Map<String, Value>,
+) -> Result<(), String> {
     not_template(arguments)?;
     match vm_id(arguments) {
         Some(id) if engine.is_running(&id) => return Err("Shut the VM down first.".into()),

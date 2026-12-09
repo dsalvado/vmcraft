@@ -66,7 +66,8 @@ fn main() -> ExitCode {
     match run(spec, move |ctx| {
         Desktop(
             Vmcraft::new(backend::connect(), BUILD, preview)
-                .with_picker(Box::new(backend::NativePicker::new(ctx))),
+                .with_picker(Box::new(backend::NativePicker::new(ctx)))
+                .with_host_clipboard(Box::new(backend::SystemClipboard::default())),
         )
     }) {
         Ok(()) => ExitCode::SUCCESS,

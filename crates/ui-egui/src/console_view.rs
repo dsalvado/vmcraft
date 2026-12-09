@@ -8,6 +8,11 @@
 //! The view draws the screen fitted to the room it has or at one guest pixel per
 //! screen pixel, and a small live copy for the summary page.
 //!
+//! The clipboard is shared while Share Clipboard is on: text the guest copies goes on
+//! the host's clipboard (through craft's `ClipboardHandle`), and the window offers the
+//! host's text to the guest each time the console takes the keyboard, the moment before
+//! a paste into the guest. The guest needs spice-vdagent for either.
+//!
 //! Only Linux hosts have QEMU's D-Bus display; elsewhere, and in the browser, the view
 //! says why there is no console.
 
@@ -137,6 +142,29 @@ pub struct ConsoleView {
     room_asked: Option<[u32; 2]>,
     #[cfg(target_os = "linux")]
     room_seen: Option<([u32; 2], std::time::Instant)>,
+    /// The clipboard, shared with the guest while on.
+    #[cfg(target_os = "linux")]
+    clipboard: Clipboard,
+}
+
+/// What the console knows of the shared clipboard.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+struct Clipboard {
+    /// Off: nothing goes either way.
+    off: bool,
+    /// The guest's last copy taken (its number on the screen).
+    serial: u64,
+    /// Guest text waiting to go on the host's clipboard.
+    to_host: Option<String>,
+    /// What the guest last copied, once on the host's clipboard: never offered back.
+    from_guest: Option<String>,
+    /// The host's text last offered to the guest.
+    offered: Option<String>,
+    /// The keyboard was captured last frame.
+    was_captured: bool,
+    /// The keyboard was captured since [`ConsoleView::take_capture_started`] last ran.
+    capture_started: bool,
 }
 
 /// The guest's pointer shape.
@@ -235,6 +263,95 @@ impl ConsoleView {
             room_asked: None,
             #[cfg(target_os = "linux")]
             room_seen: None,
+            #[cfg(target_os = "linux")]
+            clipboard: Clipboard::default(),
+        }
+    }
+
+    /// Turns clipboard sharing with the guest on or off.
+    pub fn share_clipboard(&mut self, on: bool) {
+        #[cfg(target_os = "linux")]
+        {
+            if self.clipboard.off == on {
+                self.clipboard.off = !on;
+                self.clipboard.to_host = None;
+                self.clipboard.offered = None;
+                if let State::Open(console) = &self.state {
+                    console.share_clipboard(on);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = on;
+    }
+
+    /// Why the clipboard isn't shared, when QEMU refused to share it.
+    pub fn clipboard_refused(&self) -> Option<&'static str> {
+        #[cfg(target_os = "linux")]
+        if let State::Open(console) = &self.state
+            && !self.clipboard.off
+            && console.with_screen(|screen| screen.clipboard == Some(false))
+        {
+            return Some("This VM's display doesn't share its clipboard.");
+        }
+        None
+    }
+
+    /// Whether the console took the keyboard since the last call, while sharing the
+    /// clipboard: the moment to [`offer_host_text`](Self::offer_host_text), since the
+    /// user may be about to paste.
+    pub fn take_capture_started(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let started = std::mem::take(&mut self.clipboard.capture_started);
+            started && !self.clipboard.off && matches!(self.state, State::Open(_))
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// Offers the host's clipboard text to the guest. Text that came from the guest, or
+    /// that was offered already, isn't sent again.
+    pub fn offer_host_text(&mut self, text: String) {
+        #[cfg(target_os = "linux")]
+        {
+            let State::Open(console) = &self.state else {
+                return;
+            };
+            if self.clipboard.off
+                || text.is_empty()
+                || Some(&text) == self.clipboard.from_guest.as_ref()
+                || Some(&text) == self.clipboard.offered.as_ref()
+            {
+                return;
+            }
+            console.offer_clipboard(text.clone());
+            self.clipboard.offered = Some(text);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = text;
+    }
+
+    /// Puts what the guest copied on the host's clipboard.
+    #[cfg(target_os = "linux")]
+    fn deliver_guest_text(&mut self, ctx: &egui::Context) {
+        use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
+
+        // A measuring run writes nothing: the next real one does.
+        if craft::ui::runtime::measure::active(ctx) {
+            return;
+        }
+        let Some(text) = self.clipboard.to_host.take() else {
+            return;
+        };
+        // When there is nowhere to put it, the next copy tries again.
+        if ClipboardHandle::of(ctx)
+            .offer(&[ClipItem::Text(text.as_str().into())])
+            .is_ok()
+        {
+            self.clipboard.from_guest = Some(text);
+            // The host's text may be offered again after the guest's.
+            self.clipboard.offered = None;
         }
     }
 
@@ -373,6 +490,11 @@ impl ConsoleView {
         };
         let events = self.once.events(ui);
         let inputs = self.capture.handle(&events, area);
+        let captured = self.capture.captured();
+        if captured && !self.clipboard.was_captured {
+            self.clipboard.capture_started = true;
+        }
+        self.clipboard.was_captured = captured;
         self.send(inputs);
         self.update_lock();
     }
@@ -413,7 +535,11 @@ impl ConsoleView {
 
         if let State::Connecting(started) = &self.state {
             self.state = match started.try_recv() {
-                Ok(Ok(console)) => State::Open(console),
+                Ok(Ok(console)) => {
+                    console.share_clipboard(!self.clipboard.off);
+                    self.clipboard.serial = 0;
+                    State::Open(console)
+                }
                 Ok(Err(why)) => State::Failed {
                     why,
                     at: now,
@@ -433,8 +559,15 @@ impl ConsoleView {
         let surface = self.surface;
         let whole = self.texture.is_none();
         let cursor_serial = self.cursor_serial;
+        let clipboard = &mut self.clipboard;
         // Copy under the lock, upload after it: QEMU's messages wait while it is held.
         let (picture, closed) = console.with_screen(|screen| {
+            if screen.guest_clipboard_serial != clipboard.serial {
+                clipboard.serial = screen.guest_clipboard_serial;
+                if !clipboard.off {
+                    clipboard.to_host = screen.guest_clipboard.clone();
+                }
+            }
             let changed = screen.take_changed();
             let size = [screen.frame.width, screen.frame.height];
             let picture = if screen.surface != surface || whole {
@@ -464,6 +597,7 @@ impl ConsoleView {
         });
         let (picture, surface, size, enabled, cursor) = picture;
         self.enabled = enabled;
+        self.deliver_guest_text(ctx);
         if let Some((serial, shape)) = cursor {
             self.cursor_serial = serial;
             self.cursor = shape.map(|shape| GuestCursor {

@@ -6,27 +6,45 @@ use std::sync::mpsc;
 
 use futures::channel::{mpsc as channel, oneshot};
 use futures::{FutureExt as _, StreamExt as _};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use qemu_display::{
-    ConsoleListenerHandler, Cursor as QemuCursor, MouseSet, Scanout, ScanoutDMABUF, Update,
-    UpdateDMABUF,
+    ClipboardHandler, ClipboardSelection, ConsoleListenerHandler, Cursor as QemuCursor, MouseSet,
+    Scanout, ScanoutDMABUF, Update, UpdateDMABUF,
 };
 
 use crate::frame::MAX_SIDE;
 use crate::frame::{Cursor, Frame, Pixels};
-use crate::{Button, ConsoleError, Input, MAX_QNUM, Pointer, Room, Screen};
+use crate::{Button, ConsoleError, Input, MAX_CLIPBOARD, MAX_QNUM, Pointer, Room, Screen};
 
-/// What the front end asks of QEMU, in order.
+/// What the console's thread does with QEMU, in order: the front end's requests, and
+/// what the clipboard handler passes on.
 enum Request {
     Input(Input),
     Resize(Room),
+    /// Text the host's clipboard holds, for the guest.
+    HostClipboard(String),
+    /// The guest copied something (`serial` is its grab's number); `text` if it
+    /// offers text.
+    GuestCopied {
+        serial: u32,
+        text: bool,
+    },
+    /// QEMU started clipboard numbering again.
+    ClipboardReset,
 }
 
 /// How long QEMU gets to answer while the console starts.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long QEMU gets to answer a clipboard call: it may wait on the guest.
+const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The clipboard's text type, the only one QEMU's clipboard carries.
+const TEXT: &str = "text/plain;charset=utf-8";
 
 /// Tells the front end something changed (such as `egui::Context::request_repaint`).
 type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -37,6 +55,7 @@ pub struct Console {
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
     inputs: channel::UnboundedSender<Request>,
+    sharing: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Console {
@@ -61,11 +80,17 @@ impl Console {
         let (started, started_rx) = mpsc::channel();
         let (stop, stop_rx) = oneshot::channel::<()>();
         let (inputs, inputs_rx) = channel::unbounded();
+        let sharing = Arc::new(AtomicBool::new(true));
         let thread = {
-            let screen = Arc::clone(&screen);
+            let thread = Thread {
+                screen: Arc::clone(&screen),
+                notify,
+                requests: inputs.clone(),
+                sharing: Arc::clone(&sharing),
+            };
             std::thread::Builder::new()
                 .name("console".into())
-                .spawn(move || run(stream, screen, notify, &started, stop_rx, inputs_rx))
+                .spawn(move || run(stream, thread, &started, stop_rx, inputs_rx))
                 .map_err(|e| ConsoleError::Thread(e.to_string()))?
         };
         let mut console = Console {
@@ -73,6 +98,7 @@ impl Console {
             stop: Some(stop),
             thread: Some(thread),
             inputs,
+            sharing,
         };
         match started_rx.recv_timeout(START_TIMEOUT) {
             Ok(Ok(())) => Ok(console),
@@ -97,6 +123,20 @@ impl Console {
         let _ = self.inputs.unbounded_send(Request::Resize(room));
     }
 
+    /// Offers the host's clipboard text to the guest, which asks for it when it pastes.
+    /// Ignored while sharing is off.
+    pub fn offer_clipboard(&self, text: String) {
+        if self.sharing.load(Ordering::Relaxed) {
+            let _ = self.inputs.unbounded_send(Request::HostClipboard(text));
+        }
+    }
+
+    /// Turns clipboard sharing on or off (on at first). While off, what the guest
+    /// copies isn't fetched, and the guest gets nothing it asks for.
+    pub fn share_clipboard(&self, on: bool) {
+        self.sharing.store(on, Ordering::Relaxed);
+    }
+
     /// Reads or updates the screen under its lock (keep it short: QEMU's messages wait).
     pub fn with_screen<R>(&self, read: impl FnOnce(&mut Screen) -> R) -> R {
         read(&mut lock(&self.screen))
@@ -116,16 +156,28 @@ impl Drop for Console {
 /// until told to stop (or the front end is gone), or until QEMU closes the display.
 fn run(
     stream: UnixStream,
-    screen: Arc<Mutex<Screen>>,
-    notify: Notify,
+    thread: Thread,
     started: &mpsc::Sender<Result<(), String>>,
     stop: oneshot::Receiver<()>,
     mut inputs: channel::UnboundedReceiver<Request>,
 ) {
+    let Thread {
+        screen,
+        notify,
+        requests,
+        sharing,
+    } = thread;
     let watched = Arc::clone(&screen);
     let handler = Listener {
         screen: Arc::clone(&screen),
         notify: Arc::clone(&notify),
+    };
+    // What the guest gets when it pastes: the host's text last offered.
+    let host_text: Arc<Mutex<Option<String>>> = Arc::default();
+    let clip = Clip {
+        requests,
+        host_text: Arc::clone(&host_text),
+        sharing: Arc::clone(&sharing),
     };
     let connected = futures::executor::block_on(async move {
         let connection = zbus::connection::Builder::async_io_unix_stream(stream)
@@ -142,6 +194,28 @@ fn run(
             .map_err(|e| e.to_string())?;
         Ok::<_, String>((connection, console))
     });
+    // The clipboard is extra: a display without one still shows.
+    let clipboard = match &connected {
+        Ok((connection, _)) => futures::executor::block_on(async {
+            let clipboard = qemu_display::Clipboard::new(connection).await?;
+            within(CLIPBOARD_TIMEOUT, clipboard.register(clip))
+                .await
+                .unwrap_or_else(|| Err(qemu_display::Error::Failed("no answer".into())))?;
+            Ok::<_, qemu_display::Error>(clipboard)
+        }),
+        Err(_) => Err(qemu_display::Error::Failed("no display".into())),
+    };
+    {
+        let mut screen = lock(&screen);
+        match &clipboard {
+            Ok(_) => screen.clipboard = Some(true),
+            Err(why) => {
+                screen.clipboard = Some(false);
+                screen.clipboard_failed(format!("QEMU didn't share its clipboard: {why}"));
+            }
+        }
+    }
+    let clipboard = clipboard.ok();
     let held = match connected {
         Ok(held) => {
             let _ = started.send(Ok(()));
@@ -159,6 +233,8 @@ fn run(
         let (connection, console) = &held;
         let mut messages = zbus::MessageStream::from(connection);
         let closed = async move { while messages.next().await.is_some() {} };
+        // The last clipboard grab's number, QEMU's or ours: a grab must go past it.
+        let mut serial: u32 = 0;
         let send = async {
             while let Some(request) = inputs.next().await {
                 match request {
@@ -173,6 +249,51 @@ fn run(
                         let resizes = resize(console, room).await;
                         lock(&watched).resizes = Some(resizes);
                         (notify)();
+                    }
+                    Request::ClipboardReset => serial = 0,
+                    Request::GuestCopied {
+                        serial: theirs,
+                        text,
+                    } => {
+                        serial = theirs;
+                        if let (Some(clipboard), true) = (&clipboard, text) {
+                            if !sharing.load(Ordering::Relaxed) {
+                                continue;
+                            }
+                            let fetched = fetch(clipboard).await;
+                            let mut screen = lock(&watched);
+                            match fetched {
+                                Ok(text) => {
+                                    screen.guest_clipboard = Some(text);
+                                    screen.guest_clipboard_serial =
+                                        screen.guest_clipboard_serial.wrapping_add(1);
+                                }
+                                Err(why) => screen.clipboard_failed(why),
+                            }
+                            drop(screen);
+                            (notify)();
+                        }
+                    }
+                    Request::HostClipboard(text) => {
+                        let Some(clipboard) = &clipboard else {
+                            continue;
+                        };
+                        *lock_text(&host_text) = Some(text);
+                        serial = serial.wrapping_add(1);
+                        let grabbed = within(
+                            CLIPBOARD_TIMEOUT,
+                            clipboard
+                                .proxy
+                                .grab(ClipboardSelection::Clipboard, serial, &[TEXT]),
+                        )
+                        .await;
+                        match grabbed {
+                            Some(Ok(())) => {}
+                            Some(Err(why)) => lock(&watched)
+                                .clipboard_failed(format!("QEMU refused the host's text: {why}")),
+                            None => lock(&watched)
+                                .clipboard_failed("QEMU didn't take the host's text".into()),
+                        }
                     }
                 }
             }
@@ -200,10 +321,119 @@ fn run(
         ])
         .await;
     });
+    // QEMU takes one clipboard peer at a time: give the place back for the next console.
+    if let Some(clipboard) = &clipboard {
+        futures::executor::block_on(within(Duration::from_secs(1), clipboard.proxy.unregister()));
+    }
     // Dropping the listener tells the handler (`disconnected`), which marks the screen
     // closed for the front end.
     held.1.unregister_listener();
     drop(held);
+}
+
+/// What the console's thread is given.
+struct Thread {
+    screen: Arc<Mutex<Screen>>,
+    notify: Notify,
+    /// For the clipboard handler, which passes QEMU's calls on to the thread.
+    requests: channel::UnboundedSender<Request>,
+    sharing: Arc<AtomicBool>,
+}
+
+/// `future`'s result, or `None` when it takes longer than `limit`.
+async fn within<T>(limit: Duration, future: impl std::future::Future<Output = T>) -> Option<T> {
+    let timer = async_io::Timer::after(limit);
+    match futures::future::select(std::pin::pin!(future), timer).await {
+        futures::future::Either::Left((value, _)) => Some(value),
+        futures::future::Either::Right(_) => None,
+    }
+}
+
+/// Asks QEMU for the guest's clipboard text; QEMU is hostile, so the answer is checked.
+async fn fetch(clipboard: &qemu_display::Clipboard) -> Result<String, String> {
+    let answer = within(
+        CLIPBOARD_TIMEOUT,
+        clipboard
+            .proxy
+            .request(ClipboardSelection::Clipboard, &[TEXT]),
+    )
+    .await
+    .ok_or_else(|| "the guest's clipboard didn't come in time".to_string())?
+    .map_err(|e| format!("QEMU didn't give the guest's clipboard: {e}"))?;
+    guest_text(&answer.0, answer.1)
+}
+
+/// The guest's clipboard as text: only the text type, at most [`MAX_CLIPBOARD`] bytes,
+/// with NULs (which spice-vdagent may end text with) left out and anything not UTF-8
+/// replaced.
+pub(crate) fn guest_text(mime: &str, data: Vec<u8>) -> Result<String, String> {
+    if mime != TEXT {
+        return Err(format!("the guest's clipboard came as {mime:?}, not text"));
+    }
+    if data.len() > MAX_CLIPBOARD {
+        return Err(format!(
+            "the guest's clipboard holds {} bytes; at most {MAX_CLIPBOARD} are taken",
+            data.len()
+        ));
+    }
+    let text = match String::from_utf8(data) {
+        Ok(text) => text,
+        Err(bad) => String::from_utf8_lossy(bad.as_bytes()).into_owned(),
+    };
+    Ok(text.replace('\0', ""))
+}
+
+/// What QEMU calls on the clipboard. Calls are passed on to the console's thread, which
+/// talks to QEMU in order; a paste is answered here, from the host's text last offered.
+struct Clip {
+    requests: channel::UnboundedSender<Request>,
+    host_text: Arc<Mutex<Option<String>>>,
+    sharing: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl ClipboardHandler for Clip {
+    async fn register(&mut self) {
+        let _ = self.requests.unbounded_send(Request::ClipboardReset);
+    }
+
+    async fn unregister(&mut self) {}
+
+    async fn grab(&mut self, selection: ClipboardSelection, serial: u32, mimes: Vec<String>) {
+        // Only the clipboard: the primary selection (what's highlighted) stays put.
+        if selection == ClipboardSelection::Clipboard {
+            let text = mimes.iter().any(|mime| mime == TEXT);
+            let _ = self
+                .requests
+                .unbounded_send(Request::GuestCopied { serial, text });
+        }
+    }
+
+    async fn release(&mut self, _selection: ClipboardSelection) {}
+
+    async fn request(
+        &mut self,
+        selection: ClipboardSelection,
+        mimes: Vec<String>,
+    ) -> qemu_display::Result<(String, Vec<u8>)> {
+        let text = lock_text(&self.host_text).clone();
+        match text {
+            Some(text)
+                if selection == ClipboardSelection::Clipboard
+                    && mimes.iter().any(|mime| mime == TEXT)
+                    && self.sharing.load(Ordering::Relaxed) =>
+            {
+                Ok((TEXT.into(), text.into_bytes()))
+            }
+            _ => Err(qemu_display::Error::Failed(
+                "the host's clipboard has no text for the guest".into(),
+            )),
+        }
+    }
+}
+
+fn lock_text(text: &Mutex<Option<String>>) -> MutexGuard<'_, Option<String>> {
+    text.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Passes the front end's room to QEMU; whether QEMU took it. A room outside the
@@ -354,5 +584,25 @@ impl ConsoleListenerHandler for Listener {
     /// No optional interfaces: QEMU then sends plain 2D frames only.
     fn interfaces(&self) -> Vec<String> {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_bounded_text_comes_from_the_guest() {
+        assert_eq!(guest_text(TEXT, b"hello\0".to_vec()), Ok("hello".into()));
+        assert_eq!(
+            guest_text(TEXT, vec![b'a', 0xff, b'b']),
+            Ok("a\u{fffd}b".into())
+        );
+        assert!(guest_text("image/png", b"png".to_vec()).is_err());
+        assert!(guest_text(TEXT, vec![b'x'; MAX_CLIPBOARD + 1]).is_err());
+        assert_eq!(
+            guest_text(TEXT, vec![b'x'; MAX_CLIPBOARD]).map(|t| t.len()),
+            Ok(MAX_CLIPBOARD)
+        );
     }
 }

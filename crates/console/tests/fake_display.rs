@@ -311,3 +311,190 @@ fn the_room_reaches_qemu_and_a_refusal_is_noted() {
         screen.resizes == Some(false)
     });
 }
+
+const CLIPBOARD: &str = "/org/qemu/Display1/Clipboard";
+const CLIPBOARD_IFACE: &str = "org.qemu.Display1.Clipboard";
+const TEXT: &str = "text/plain;charset=utf-8";
+
+/// What the fake clipboard was told, in order.
+type Calls = Arc<Mutex<Vec<String>>>;
+
+/// QEMU's side of the clipboard: logs the console's calls and answers a request with
+/// whatever `guest` holds.
+struct FakeClipboard {
+    calls: Calls,
+    guest: Arc<Mutex<Vec<u8>>>,
+}
+
+#[zbus::interface(name = "org.qemu.Display1.Clipboard")]
+impl FakeClipboard {
+    fn register(&self) {
+        self.calls.lock().unwrap().push("register".into());
+    }
+
+    fn unregister(&self) {
+        self.calls.lock().unwrap().push("unregister".into());
+    }
+
+    fn grab(&self, selection: u32, serial: u32, mimes: Vec<String>) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("grab {selection} {serial} {}", mimes.join(",")));
+    }
+
+    fn release(&self, selection: u32) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("release {selection}"));
+    }
+
+    fn request(&self, selection: u32, mimes: Vec<String>) -> (String, Vec<u8>) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("request {selection} {}", mimes.join(",")));
+        (TEXT.into(), self.guest.lock().unwrap().clone())
+    }
+}
+
+#[test]
+fn the_clipboard_goes_both_ways_and_hostile_text_is_refused() {
+    let calls: Calls = Arc::default();
+    let guest = Arc::new(Mutex::new(b"from the guest\0".to_vec()));
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (sender, _listeners) = mpsc::channel();
+    let fake = FakeConsole {
+        listeners: Mutex::new(sender),
+        rooms: None,
+    };
+    let clipboard = FakeClipboard {
+        calls: Arc::clone(&calls),
+        guest: Arc::clone(&guest),
+    };
+    let server = std::thread::spawn(move || {
+        zbus::blocking::connection::Builder::async_io_unix_stream(theirs)
+            .server(zbus::Guid::generate())
+            .unwrap()
+            .p2p()
+            .serve_at("/org/qemu/Display1/Console_0", fake)
+            .unwrap()
+            .serve_at(CLIPBOARD, clipboard)
+            .unwrap()
+            .build()
+            .unwrap()
+    });
+    let console = Console::connect(ours, || {}).unwrap();
+    let display = server.join().unwrap();
+    wait_for(&console, "the clipboard is shared", |screen| {
+        screen.clipboard == Some(true)
+    });
+    assert_eq!(*calls.lock().unwrap(), ["register"]);
+    let qemu = |method: &str, body: &dyn erased::Body| body.call(&display, method);
+
+    // The guest copies: the console asks for the text, and drops the NUL.
+    qemu("Register", &());
+    qemu("Grab", &(0_u32, 7_u32, vec![TEXT]));
+    wait_for(&console, "the guest's text arrives", |screen| {
+        screen.guest_clipboard_serial == 1
+    });
+    console.with_screen(|screen| {
+        assert_eq!(screen.guest_clipboard.as_deref(), Some("from the guest"));
+    });
+    assert_eq!(
+        calls.lock().unwrap().last().unwrap(),
+        &format!("request 0 {TEXT}")
+    );
+    // The primary selection and other types are left alone.
+    qemu("Grab", &(1_u32, 8_u32, vec![TEXT]));
+    qemu("Grab", &(0_u32, 9_u32, vec!["image/png"]));
+
+    // The host's text: announced past the guest's last number, then given on a paste.
+    console.offer_clipboard("from the host".into());
+    let started = std::time::Instant::now();
+    while calls.lock().unwrap().len() < 3 {
+        assert!(started.elapsed() < Duration::from_secs(10), "no grab");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(calls.lock().unwrap()[2], format!("grab 0 10 {TEXT}"));
+    let pasted: (String, Vec<u8>) = display
+        .call_method(
+            None::<&str>,
+            CLIPBOARD,
+            Some(CLIPBOARD_IFACE),
+            "Request",
+            &(0_u32, vec![TEXT]),
+        )
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap();
+    assert_eq!(pasted, (TEXT.to_string(), b"from the host".to_vec()));
+    assert!(
+        display
+            .call_method(
+                None::<&str>,
+                CLIPBOARD,
+                Some(CLIPBOARD_IFACE),
+                "Request",
+                &(0_u32, vec!["image/png"])
+            )
+            .is_err()
+    );
+
+    // Too much text from the guest is refused, never taken.
+    *guest.lock().unwrap() = vec![b'x'; console::MAX_CLIPBOARD + 1];
+    qemu("Grab", &(0_u32, 11_u32, vec![TEXT]));
+    wait_for(&console, "the flood is refused", |screen| {
+        screen.clipboard_errors == 1
+    });
+    console.with_screen(|screen| {
+        assert_eq!(screen.guest_clipboard.as_deref(), Some("from the guest"));
+        assert_eq!(screen.guest_clipboard_serial, 1);
+    });
+
+    // Sharing off: nothing is fetched, the guest gets nothing, and offers are dropped.
+    console.share_clipboard(false);
+    let before = calls.lock().unwrap().len();
+    qemu("Grab", &(0_u32, 12_u32, vec![TEXT]));
+    assert!(
+        display
+            .call_method(
+                None::<&str>,
+                CLIPBOARD,
+                Some(CLIPBOARD_IFACE),
+                "Request",
+                &(0_u32, vec![TEXT])
+            )
+            .is_err()
+    );
+    console.offer_clipboard("secret".into());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(calls.lock().unwrap().len(), before);
+
+    // QEMU takes one clipboard peer: the console gives its place back when it goes.
+    drop(console);
+    assert_eq!(calls.lock().unwrap().last().unwrap(), "unregister");
+}
+
+/// Calls the console's clipboard as QEMU does, with any body.
+mod erased {
+    pub trait Body {
+        fn call(&self, display: &zbus::blocking::Connection, method: &str);
+    }
+
+    impl<T: serde::Serialize + zbus::zvariant::DynamicType> Body for T {
+        fn call(&self, display: &zbus::blocking::Connection, method: &str) {
+            display
+                .call_method(
+                    None::<&str>,
+                    super::CLIPBOARD,
+                    Some(super::CLIPBOARD_IFACE),
+                    method,
+                    self,
+                )
+                .unwrap();
+        }
+    }
+}

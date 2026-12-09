@@ -65,6 +65,8 @@ egui = "0.37"
 qemu-display = { path = "third_party/qemu-display", default-features = false }
 async-trait = "0.1"
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+# Timers for the console's calls to QEMU (already zbus's runtime).
+async-io = "2"
 libc = "0.2"
 tempfile = "3"
 uuid = { version = "1", default-features = false, features = ["serde", "std"] }

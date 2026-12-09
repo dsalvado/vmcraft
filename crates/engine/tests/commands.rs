@@ -269,7 +269,9 @@ fn a_vm_runs_from_creation_to_power_off_through_commands() {
     let status = registry.run(&mut engine, "vm.status", &arguments).unwrap();
     assert_eq!(
         status,
-        json!({"state": "running", "running": true, "guest_agent": false})
+        json!({"state": "running", "running": true, "guest_agent": false,
+                "clipboard": info_clipboard_on(&registry, &mut engine, &arguments),
+                "clipboard_agent": false})
     );
     assert_eq!(
         registry.availability(&engine, "vm.snapshot", &arguments),
@@ -426,4 +428,71 @@ fn an_unreadable_library_fails_open_but_not_create() {
         std::fs::read_to_string(&engine.host.library).unwrap(),
         "not json"
     );
+}
+
+#[test]
+fn clipboard_sharing_is_asked_for_where_it_stops_memory_being_saved() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let arguments = args(json!({"bundle": bundle.to_str().unwrap()}));
+    let info = registry.run(&mut engine, "vm.info", &arguments).unwrap();
+    assert_eq!(info["spec"]["machine"]["version"], "8.2");
+    assert_eq!(
+        info["clipboard"],
+        json!({"on": false, "always": false, "blocks_saving": false})
+    );
+    let on = args(json!({"bundle": bundle.to_str().unwrap(), "on": true}));
+    assert_eq!(
+        registry.run(&mut engine, "vm.clipboard", &on).unwrap(),
+        json!({"on": true, "always": false, "blocks_saving": true})
+    );
+    let opened = bundle::Bundle::open(&bundle).unwrap();
+    assert!(opened.spec().clipboard);
+    let why = engine::snapshot::memory_blocker(opened.spec(), Some((8, 2))).unwrap();
+    assert!(why.contains("Clipboard sharing is on"), "{why}");
+    let off = args(json!({"bundle": bundle.to_str().unwrap(), "on": false}));
+    registry.run(&mut engine, "vm.clipboard", &off).unwrap();
+    let opened = bundle::Bundle::open(&bundle).unwrap();
+    assert!(!opened.spec().clipboard);
+    assert_eq!(
+        engine::snapshot::memory_blocker(opened.spec(), Some((8, 2))),
+        None
+    );
+
+    // Machine version 10.1 always shares it, and still saves memory.
+    let newer = TempDir::new().unwrap();
+    let mut host = Host::empty(newer.path().join("run"));
+    host.qemu_version = Some((10, 1));
+    let mut engine = Engine::new(host);
+    let bundle = create(&registry, &mut engine, &newer, json!({}));
+    let info = registry
+        .run(
+            &mut engine,
+            "vm.info",
+            &args(json!({"bundle": bundle.to_str().unwrap()})),
+        )
+        .unwrap();
+    assert_eq!(
+        info["clipboard"],
+        json!({"on": true, "always": true, "blocks_saving": false})
+    );
+    let off = args(json!({"bundle": bundle.to_str().unwrap(), "on": false}));
+    assert!(matches!(
+        registry.run(&mut engine, "vm.clipboard", &off),
+        Err(CommandError::Disabled(why)) if why.contains("always shares")
+    ));
+}
+
+/// Whether the VM has clipboard sharing, as `vm.info` says (it follows the machine
+/// version, so the host's QEMU).
+fn info_clipboard_on(
+    registry: &Registry,
+    engine: &mut Engine,
+    arguments: &Map<String, Value>,
+) -> bool {
+    registry.run(engine, "vm.info", arguments).unwrap()["clipboard"]["on"]
+        .as_bool()
+        .unwrap()
 }

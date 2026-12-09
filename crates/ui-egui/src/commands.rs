@@ -96,6 +96,13 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         None,
     ),
     (
+        "view.share-clipboard",
+        "Share Clipboard",
+        "Shares the clipboard's text with the VM in the console, both ways: what the guest copies can be pasted here, and what was copied here can be pasted in the guest. The guest needs spice-vdagent.",
+        None,
+        None,
+    ),
+    (
         "edit.copy-ip",
         "Copy IP Address",
         "Copies the VM's main IP address: one this computer reaches when it has one.",
@@ -262,6 +269,8 @@ pub struct Context {
     pub full_screen: bool,
     /// The guest is asked to follow the console's size.
     pub console_autofit: bool,
+    /// The clipboard is shared with the guest.
+    pub clipboard_shared: bool,
 }
 
 /// Whether toggle `id` is on, for the toggles; `None` for other commands.
@@ -270,6 +279,7 @@ pub fn checked(id: &str, context: &Context) -> Option<bool> {
         "view.library" => Some(context.library_shown),
         "view.fit-console" => Some(context.console_fit),
         "view.autofit-guest" => Some(context.console_autofit),
+        "view.share-clipboard" => Some(context.clipboard_shared),
         "view.full-screen-console" => Some(context.full_screen),
         _ => None,
     }
@@ -462,6 +472,7 @@ pub fn icon(id: &str) -> Option<&'static str> {
         "view.summary" => "info",
         "view.fit-console" => "scan",
         "view.autofit-guest" => "monitor",
+        "view.share-clipboard" => "copy",
         "help.about" | "help.contents" => "info",
         _ => return None,
     })

@@ -50,6 +50,13 @@ impl Backend for Offline {
     }
 }
 
+/// Reads the host's clipboard: the desktop app's system clipboard. egui's own can only
+/// be written, and the window's writes still go through craft's `ClipboardHandle`.
+pub trait HostClipboard {
+    /// The clipboard's text, if it holds any.
+    fn read_text(&mut self) -> Option<String>;
+}
+
 /// Asks the user for a folder, without blocking the window: the desktop app's native
 /// dialog. The web build has none, and Open VM Bundle is disabled there.
 pub trait FolderPicker {

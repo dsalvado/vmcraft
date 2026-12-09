@@ -44,6 +44,15 @@ pub struct AdapterRow {
     pub forwards: Vec<ForwardRow>,
 }
 
+/// The VM's clipboard sharing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipboardRow {
+    /// The VM has it.
+    pub on: bool,
+    /// Its machine version always has it (and still saves memory).
+    pub always: bool,
+}
+
 /// One choice for an adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
@@ -73,6 +82,10 @@ pub struct NetworkSettings {
     pub setup_blocked: Option<String>,
     /// A backend answer that couldn't be read.
     pub error: Option<String>,
+    /// The VM's clipboard sharing, as `vm.info` reports it.
+    pub clipboard: Option<ClipboardRow>,
+    /// The clipboard checkbox.
+    pub clipboard_wanted: bool,
     /// The new forward's fields.
     pub host_port: String,
     pub guest_port: String,
@@ -272,11 +285,19 @@ impl NetworkSettings {
                     .to_owned(),
             )
         } else if target.running || info.get("running").and_then(Value::as_bool) == Some(true) {
-            Some("Shut the VM down to change its network adapters.".to_owned())
+            Some("Shut the VM down to change its settings.".to_owned())
         } else {
             None
         };
+        let clipboard = info.get("clipboard").and_then(|c| {
+            Some(ClipboardRow {
+                on: c.get("on")?.as_bool()?,
+                always: c.get("always")?.as_bool()?,
+            })
+        });
         Self {
+            clipboard,
+            clipboard_wanted: clipboard.is_some_and(|c| c.on),
             choices: choices(&networks, helper_problem.as_deref()),
             offer_setup: helper_problem.is_some() && can_set_up,
             setup_blocked: helper_problem
@@ -360,6 +381,42 @@ impl NetworkSettings {
         Ok(run("vm.forward-remove", arguments))
     }
 
+    /// Turns the VM's clipboard sharing to the checkbox's state.
+    pub fn set_clipboard(&self) -> Result<Outcome, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        Ok(run(
+            "vm.clipboard",
+            json!({"bundle": self.target.bundle, "on": self.clipboard_wanted}),
+        ))
+    }
+
+    /// The Clipboard section; what the checkbox asks, when it changed.
+    fn clipboard_section(
+        &mut self,
+        ui: &mut Ui,
+        changeable: bool,
+    ) -> Option<Result<Outcome, String>> {
+        let clipboard = self.clipboard?;
+        Text::new("Clipboard").role(TypeRole::Title).show(ui);
+        if clipboard.always {
+            Text::new("This VM shares the clipboard with its console, and its memory can still be saved. Share Clipboard in the View menu turns sharing off in this window.")
+                .shade(Shade::Faint)
+                .show(ui);
+            return None;
+        }
+        let before = self.clipboard_wanted;
+        craft::ui::choice::Checkbox::new(Bind::bound(&mut self.clipboard_wanted))
+            .label("Share the clipboard with the console")
+            .enabled(changeable)
+            .show(ui);
+        Text::new("This VM's machine version can't save the clipboard with its memory: while sharing is on, it can't be suspended, and its snapshots leave its memory out. The guest needs spice-vdagent.")
+            .shade(Shade::Faint)
+            .show(ui);
+        (self.clipboard_wanted != before).then(|| self.set_clipboard())
+    }
+
     /// Runs the system components' setup.
     pub fn set_up(&self) -> Outcome {
         Outcome::Run {
@@ -396,6 +453,9 @@ impl NetworkSettings {
                         Text::new("The VM has no network adapter.")
                             .shade(Shade::Muted)
                             .show(ui);
+                        if let Some(asked) = self.clipboard_section(ui, changeable) {
+                            answer.get_or_insert(asked);
+                        }
                         return;
                     }
                     if self.adapters.len() > 1 {
@@ -493,6 +553,9 @@ impl NetworkSettings {
                         )
                         .shade(Shade::Faint)
                         .show(ui);
+                    }
+                    if let Some(asked) = self.clipboard_section(ui, changeable) {
+                        answer.get_or_insert(asked);
                     }
                     Text::new("Other hardware and options come with their features.")
                         .shade(Shade::Faint)
@@ -680,5 +743,57 @@ mod tests {
         );
         assert_eq!(broken.error.as_deref(), Some("no VM"));
         assert!(broken.connect().is_err());
+    }
+
+    #[test]
+    fn clipboard_sharing_is_offered_where_the_machine_cant_save_it() {
+        let with = |clipboard: Value, running: bool| {
+            let mut info = info();
+            info["clipboard"] = clipboard;
+            NetworkSettings::new(
+                target(running),
+                Ok(info),
+                Ok(networks()),
+                Ok(helper(true)),
+                None,
+            )
+        };
+        let mut dialog = with(
+            json!({"on": false, "always": false, "blocks_saving": false}),
+            false,
+        );
+        assert_eq!(
+            dialog.clipboard,
+            Some(ClipboardRow {
+                on: false,
+                always: false
+            })
+        );
+        assert!(!dialog.clipboard_wanted);
+        dialog.clipboard_wanted = true;
+        let Ok(Outcome::Run { id, arguments }) = dialog.set_clipboard() else {
+            panic!("no command");
+        };
+        assert_eq!(id, "vm.clipboard");
+        assert_eq!(arguments["on"], true);
+        assert_eq!(arguments["bundle"], "/vms/Web.vmcraft");
+
+        let on = with(
+            json!({"on": true, "always": false, "blocks_saving": true}),
+            false,
+        );
+        assert!(on.clipboard_wanted);
+        let running = with(
+            json!({"on": true, "always": false, "blocks_saving": true}),
+            true,
+        );
+        assert!(
+            running
+                .set_clipboard()
+                .unwrap_err()
+                .contains("Shut the VM down")
+        );
+        // An answer without it (an older backend) shows no section.
+        assert_eq!(with(Value::Null, false).clipboard, None);
     }
 }

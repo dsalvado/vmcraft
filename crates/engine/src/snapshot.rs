@@ -213,7 +213,7 @@ pub struct Reverted {
     /// The snapshot's saved memory, to start the VM from, when it has one that this
     /// vmcraft's devices can load.
     pub memory: Option<PathBuf>,
-    /// The snapshot saved memory, but with other devices ([`crate::cmdline::DEVICE_LAYOUT`]),
+    /// The snapshot saved memory, but with other devices ([`crate::cmdline::device_layout`]),
     /// so the VM is left shut down.
     pub memory_unusable: bool,
 }
@@ -244,6 +244,7 @@ pub fn revert(
     let spec = bundle.snapshot_spec(target)?;
     let folder = snapshot_folder(target).ok_or(SnapshotError::Internal("snapshot folder"))?;
     let (spec, overlays) = overlays_on(&spec, Uuid::new_v4())?;
+    let layout = crate::cmdline::device_layout(&spec);
     let left: Vec<BundlePath> = bundle.spec().disks.iter().map(|d| d.file.clone()).collect();
     let created = overlays.iter().map(|o| o.image.clone()).collect();
     bundle.begin_undoable(&lock, created, true)?;
@@ -262,7 +263,7 @@ pub fn revert(
         return Err(error);
     }
     remove_unused(bundle, &left, false);
-    let usable = snapshot.devices == crate::cmdline::DEVICE_LAYOUT;
+    let usable = snapshot.devices == layout;
     let memory = (snapshot.memory && usable)
         .then(|| bundle.snapshot_dir(target).map(|dir| dir.join(MEMORY_FILE)))
         .flatten();
@@ -308,10 +309,17 @@ pub(crate) fn remove_unused(bundle: &Bundle, images: &[BundlePath], any_name: bo
 }
 
 /// Why the running VM's memory can't be saved, or `None` when it can.
-pub fn memory_blocker(_spec: &VmSpec, qemu_version: Option<(u32, u32)>) -> Option<String> {
+pub fn memory_blocker(spec: &VmSpec, qemu_version: Option<(u32, u32)>) -> Option<String> {
     // Saving to a file (`file:` migration) came in QEMU 8.2.
     if qemu_version.is_none_or(|version| version < (8, 2)) {
         return Some("Saving memory needs QEMU 8.2 or newer.".into());
+    }
+    // QEMU's vdagent saves its state only from machine version 10.1.
+    if crate::cmdline::clipboard_blocks_saving(spec) {
+        return Some(format!(
+            "Clipboard sharing is on, and this VM's machine version ({}) can't save the clipboard with its memory. Turn clipboard sharing off in its settings, or use machine version 10.1 or later.",
+            spec.machine.version
+        ));
     }
     // Devices passed through from the host whose drivers can't save their state block
     // this too ("Can't be suspended: <device> can't save its state"); the spec has no
@@ -441,7 +449,7 @@ impl Plan {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
             memory,
-            devices: crate::cmdline::DEVICE_LAYOUT,
+            devices: crate::cmdline::device_layout(bundle.spec()),
         };
         let mut after = before;
         after.take(snapshot.clone())?;

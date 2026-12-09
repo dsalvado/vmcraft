@@ -28,7 +28,7 @@ use egui::Ui;
 use serde_json::{Map, Value};
 
 use crate::about::{About, BuildInfo};
-use crate::backend::{Backend, FolderPicker};
+use crate::backend::{Backend, FolderPicker, HostClipboard};
 use crate::commands::{CommandInfo, Commands, Context};
 use crate::console_view::{ConsoleView, Polled, Scale};
 use crate::serial_view::SerialView;
@@ -53,6 +53,9 @@ use crate::settings::NetworkSettings;
 /// How often the Network panel looks again while an adapter waits for an address, in
 /// seconds.
 const NETWORK_REFRESH: f64 = 5.0;
+
+/// How often the console asks again whether the guest has spice-vdagent, in seconds.
+const CLIPBOARD_AGENT_REFRESH: f64 = 5.0;
 
 /// The Network panel of the VM in front.
 #[derive(Debug, Clone)]
@@ -147,6 +150,8 @@ pub struct Vmcraft {
     /// Why the library couldn't be listed, if it couldn't.
     library_error: Option<String>,
     picker: Option<Box<dyn FolderPicker>>,
+    /// Reads the host's clipboard, for the guest.
+    host_clipboard: Option<Box<dyn HostClipboard>>,
     /// The open VM tabs; the Home tab is always first and is not in the list.
     tabs: Vec<VmTab>,
     /// 0 for Home, else the VM tab at `selected - 1`.
@@ -179,6 +184,11 @@ pub struct Vmcraft {
     scale: Scale,
     /// The guest is asked to follow the console's size.
     autofit: bool,
+    /// The clipboard is shared with the guest in the console.
+    share_clipboard: bool,
+    /// Why the clipboard isn't shared with the VM in front, if it isn't (its bundle,
+    /// the reason, and when it was asked, on the window's clock), for the console's hint.
+    clipboard_agent: Option<(String, Option<&'static str>, f64)>,
     /// The console fills the display, and whether the window was told so.
     full_screen: bool,
     full_screen_applied: bool,
@@ -220,6 +230,7 @@ impl Vmcraft {
             library: Vec::new(),
             library_error: None,
             picker: None,
+            host_clipboard: None,
             tabs: Vec::new(),
             selected: 0,
             notes: Vec::new(),
@@ -237,11 +248,19 @@ impl Vmcraft {
             serial: None,
             scale: Scale::Fit,
             autofit: true,
+            share_clipboard: true,
+            clipboard_agent: None,
             full_screen: false,
             full_screen_applied: false,
         };
         app.refresh_library();
         app
+    }
+
+    /// Lets Open VM Bundle ask for a folder through `picker`.
+    pub fn with_host_clipboard(mut self, clipboard: Box<dyn HostClipboard>) -> Self {
+        self.host_clipboard = Some(clipboard);
+        self
     }
 
     /// Lets Open VM Bundle ask for a folder through `picker`.
@@ -307,6 +326,7 @@ impl Vmcraft {
                 || self.serial.as_ref().is_some_and(SerialView::captured),
             full_screen: self.full_screen,
             console_autofit: self.autofit,
+            clipboard_shared: self.share_clipboard,
         }
     }
 
@@ -688,6 +708,12 @@ impl Vmcraft {
             "vm.serial-console" => self.open_page(&context, "vm.serial-console", Page::Serial),
             "view.full-screen-console" => self.full_screen = !self.full_screen,
             "view.autofit-guest" => self.autofit = !self.autofit,
+            "view.share-clipboard" => {
+                self.share_clipboard = !self.share_clipboard;
+                if let Some(view) = &mut self.console {
+                    view.share_clipboard(self.share_clipboard);
+                }
+            }
             "file.close-tab" => self.close_tab(self.selected),
             "help.about" => self.about_open = true,
             "vm.open" => {
@@ -988,6 +1014,7 @@ impl Vmcraft {
                 toggle = view.take_full_screen();
             }
         });
+        self.offer_host_clipboard();
         if toggle {
             self.fire("view.full-screen-console");
         }
@@ -1104,6 +1131,7 @@ impl Vmcraft {
         let Some(view) = &mut self.console else {
             return;
         };
+        view.share_clipboard(self.share_clipboard);
         if view.poll(ctx, now) == Polled::Closed {
             // Often the VM stopped: its state says whether to try again.
             self.refresh_status();
@@ -1215,6 +1243,71 @@ impl Vmcraft {
         }
     }
 
+    /// Offers the host's clipboard text to the guest when the console has just taken
+    /// the keyboard.
+    fn offer_host_clipboard(&mut self) {
+        let Some(view) = &mut self.console else {
+            return;
+        };
+        if !view.take_capture_started() {
+            return;
+        }
+        if let Some(text) = self
+            .host_clipboard
+            .as_mut()
+            .and_then(|clipboard| clipboard.read_text())
+        {
+            view.offer_host_text(text);
+        }
+    }
+
+    /// Why copy and paste with the VM in front won't work, while the clipboard is
+    /// shared: QEMU refused it, or the guest has no spice-vdagent (asked again every
+    /// few seconds until it has).
+    fn clipboard_hint(&mut self, ctx: &egui::Context) -> Option<&'static str> {
+        if !self.share_clipboard {
+            return None;
+        }
+        let view = self.console.as_ref().filter(|view| view.size().is_some())?;
+        if let Some(why) = view.clipboard_refused() {
+            return Some(why);
+        }
+        let bundle = view.bundle().to_owned();
+        let now = ctx.input(|input| input.time);
+        let stale = match &self.clipboard_agent {
+            Some((asked, why, at)) => {
+                *asked != bundle || (why.is_some() && now - at >= CLIPBOARD_AGENT_REFRESH)
+            }
+            None => true,
+        };
+        if stale {
+            let mut arguments = Map::new();
+            arguments.insert("bundle".into(), Value::String(bundle.clone()));
+            let status = self.backend.run("vm.status", &arguments).ok();
+            let said = |key: &str| {
+                status
+                    .as_ref()
+                    .and_then(|status| status.get(key).and_then(Value::as_bool))
+            };
+            // A backend that doesn't say gets no hint.
+            let why = match (said("clipboard"), said("clipboard_agent")) {
+                (Some(false), _) => Some(
+                    "Clipboard sharing is off for this VM: turn it on in its Settings while it is shut down.",
+                ),
+                (_, Some(false)) => {
+                    Some("Copy and paste with this VM need spice-vdagent running in the guest.")
+                }
+                _ => None,
+            };
+            self.clipboard_agent = Some((bundle, why, now));
+        }
+        let why = self.clipboard_agent.as_ref().and_then(|(_, why, _)| *why);
+        if why.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(CLIPBOARD_AGENT_REFRESH));
+        }
+        why
+    }
+
     /// The VM's tab showing its console, with a row of buttons above it.
     fn console_page(&mut self, ui: &mut Ui) {
         Row::new().wrap(true).show(ui, |ui, _| {
@@ -1233,6 +1326,9 @@ impl Vmcraft {
         {
             Text::new(why).shade(Shade::Faint).show(ui);
         }
+        if let Some(why) = self.clipboard_hint(ui.ctx()) {
+            Text::new(why).shade(Shade::Faint).show(ui);
+        }
         let autofit = self.autofit;
         let mut toggle = false;
         match &mut self.console {
@@ -1246,6 +1342,7 @@ impl Vmcraft {
                     .show(ui);
             }
         }
+        self.offer_host_clipboard();
         if toggle {
             self.fire("view.full-screen-console");
         }

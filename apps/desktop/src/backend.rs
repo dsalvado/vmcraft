@@ -168,3 +168,22 @@ impl ui_egui::backend::FolderPicker for NativePicker {
             .collect()
     }
 }
+
+/// The system clipboard, read when a VM's console takes the keyboard, so the guest can
+/// paste what was copied here. Opened on first use.
+#[derive(Default)]
+pub struct SystemClipboard {
+    clipboard: Option<craft::platform::clipboard::Clipboard>,
+}
+
+impl ui_egui::backend::HostClipboard for SystemClipboard {
+    fn read_text(&mut self) -> Option<String> {
+        use craft::platform::clipboard::{Clipboard, SystemClipboard};
+
+        self.clipboard
+            .get_or_insert_with(|| Clipboard::new(SystemClipboard::new()))
+            .read_text()
+            .ok()
+            .flatten()
+    }
+}

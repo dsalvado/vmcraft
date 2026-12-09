@@ -18,5 +18,8 @@ an optional feature, off by default:
 - `src/console.rs`, `src/audio.rs`: zbus 5.19's `Builder::async_io_unix_stream` in place
   of `Builder::unix_stream`, which it deprecated (same function, new name).
 
+- `src/clipboard.rs`: `Clipboard::register` returns the error when the listener can't
+  be put on the connection, instead of panicking.
+
 Nothing else is changed. The change is meant to be offered upstream; once upstream has
 such a feature, vmcraft goes back to the published crate.

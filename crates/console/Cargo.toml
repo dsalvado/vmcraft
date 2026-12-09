@@ -20,6 +20,7 @@ qemu-display.workspace = true
 zbus = { workspace = true, features = ["p2p"] }
 async-trait.workspace = true
 futures.workspace = true
+async-io.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 engine.workspace = true

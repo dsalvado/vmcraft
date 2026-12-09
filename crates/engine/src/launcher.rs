@@ -186,7 +186,7 @@ pub fn resume_with(
     devices: AdapterDevices,
 ) -> Result<RunningVm, LaunchError> {
     let info = bundle.suspended()?.ok_or(LaunchError::NotSuspended)?;
-    if info.devices != cmdline::DEVICE_LAYOUT {
+    if info.devices != cmdline::device_layout(bundle.spec()) {
         return Err(LaunchError::OtherDevices);
     }
     if let Some(has) = host.qemu_version
@@ -500,6 +500,17 @@ impl RunningVm {
     /// Whether a program in the guest has the guest agent's port open: the agent is
     /// most likely running. Asks QEMU, never the guest, so it doesn't wait.
     pub fn agent_connected(&mut self) -> Result<bool, LaunchError> {
+        self.port_open(cmdline::AGENT_CHARDEV)
+    }
+
+    /// Whether a program in the guest (spice-vdagent) has the clipboard agent's port
+    /// open, so the clipboard can be shared. Asks QEMU, never the guest.
+    pub fn clipboard_agent_connected(&mut self) -> Result<bool, LaunchError> {
+        self.port_open(cmdline::CLIPBOARD_CHARDEV)
+    }
+
+    /// Whether the guest has the port behind `chardev` open.
+    fn port_open(&mut self, chardev: &str) -> Result<bool, LaunchError> {
         let chardevs = self
             .qmp
             .execute_raw("query-chardev", serde_json::json!({}))?;
@@ -507,9 +518,7 @@ impl RunningVm {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|c| {
-                c.get("label").and_then(serde_json::Value::as_str) == Some(cmdline::AGENT_CHARDEV)
-            })
+            .find(|c| c.get("label").and_then(serde_json::Value::as_str) == Some(chardev))
             .and_then(|c| c.get("frontend-open"))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false))

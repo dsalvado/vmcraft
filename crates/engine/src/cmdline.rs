@@ -98,7 +98,41 @@ pub enum CmdlineError {
 ///   console there, and Debian's hang without one.
 /// - 4: M3.1 adds the display device and a USB controller with a tablet (and, on Arm, a
 ///   keyboard) for the console.
+/// - 5: M3.6 adds the clipboard agent's port (`com.redhat.spice.0`), on VMs that have
+///   it ([`clipboard_port`]); the others stay at 4. See [`device_layout`].
 pub const DEVICE_LAYOUT: u32 = 4;
+
+/// The device layout of a VM with `spec`: [`DEVICE_LAYOUT`], or 5 with the clipboard
+/// agent's port.
+pub fn device_layout(spec: &VmSpec) -> u32 {
+    if clipboard_port(spec) {
+        5
+    } else {
+        DEVICE_LAYOUT
+    }
+}
+
+/// Whether the VM gets the clipboard agent's port: always from machine version 10.1,
+/// whose QEMU saves the vdagent's state with the VM's memory; before that only when
+/// the spec asks, since the vdagent then stops the memory from being saved.
+pub fn clipboard_port(spec: &VmSpec) -> bool {
+    spec.clipboard || machine_saves_clipboard(&spec.machine.version)
+}
+
+/// Whether the clipboard agent's port stops the VM's memory from being saved.
+pub fn clipboard_blocks_saving(spec: &VmSpec) -> bool {
+    clipboard_port(spec) && !machine_saves_clipboard(&spec.machine.version)
+}
+
+/// Whether QEMU's vdagent saves its state on machine `version` (10.1 and later).
+pub fn machine_saves_clipboard(version: &str) -> bool {
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (10, 1),
+        (Some(Ok(major)), None) => major > 10,
+        _ => false,
+    }
+}
 
 /// The display device's id; QEMU's D-Bus display shows its console.
 pub const DISPLAY_DEVICE: &str = "display_0";
@@ -112,6 +146,10 @@ pub const AGENT_CHARDEV: &str = "agent_chr";
 pub const SERIAL_CHARDEV: &str = "serial_chr";
 /// The guest agent's port name, which `qemu-ga` looks for.
 pub const AGENT_PORT: &str = "org.qemu.guest_agent.0";
+/// The chardev behind the clipboard agent's port: QEMU's own vdagent.
+pub const CLIPBOARD_CHARDEV: &str = "vdagent_chr";
+/// The clipboard agent's port name, which spice-vdagent looks for.
+pub const CLIPBOARD_PORT: &str = "com.redhat.spice.0";
 
 /// The QEMU node name of the disk at `index` in the spec, as the VM starts. Node names
 /// are made from the disk's place, not its id: QEMU allows 31 characters and a disk id
@@ -222,6 +260,22 @@ fn guest_agent(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError>
         "-device",
         &json!({"driver": "virtserialport", "bus": "agent_serial.0", "nr": 1,
                 "chardev": AGENT_CHARDEV, "name": AGENT_PORT, "id": "agent_port"}),
+    );
+    // The clipboard: QEMU's vdagent speaks the spice-vdagent protocol to the guest and
+    // passes the clipboard to the console (the D-Bus display). Its pointer stays off:
+    // the USB tablet points.
+    if !clipboard_port(launch.spec) {
+        return Ok(());
+    }
+    args.push("-chardev");
+    args.push(format!(
+        "qemu-vdagent,id={CLIPBOARD_CHARDEV},clipboard=on,mouse=off"
+    ));
+    args.json(
+        "-device",
+        &json!({"driver": "virtserialport", "bus": "agent_serial.0", "nr": 2,
+                "chardev": CLIPBOARD_CHARDEV, "name": CLIPBOARD_PORT,
+                "id": "vdagent_port"}),
     );
     Ok(())
 }
@@ -836,6 +890,40 @@ mod tests {
         assert_eq!(port["chardev"], AGENT_CHARDEV);
         assert_eq!(port["bus"], "agent_serial.0");
         assert_eq!(values(&args, "-serial"), ["chardev:serial_chr"]);
+    }
+
+    #[test]
+    fn the_clipboard_port_comes_where_the_memory_can_still_be_saved_or_when_asked() {
+        let port = |version: &str, asked: bool| {
+            let mut spec = spec_with(|v| v["machine"]["version"] = json!(version));
+            spec.clipboard = asked;
+            let args = args_for(&spec, &firmware(true), Accel::Kvm).unwrap();
+            let chardev = values(&args, "-chardev")
+                .contains(&"qemu-vdagent,id=vdagent_chr,clipboard=on,mouse=off");
+            let devices = json_values(&args, "-device");
+            let device = devices.iter().find(|d| d["name"] == CLIPBOARD_PORT);
+            if let Some(device) = device {
+                assert_eq!(device["chardev"], CLIPBOARD_CHARDEV);
+                assert_eq!(device["bus"], "agent_serial.0");
+                assert_eq!(device["nr"], 2);
+            }
+            assert_eq!(chardev, device.is_some());
+            (
+                chardev,
+                device_layout(&spec),
+                clipboard_blocks_saving(&spec),
+            )
+        };
+        assert_eq!(port("8.2", false), (false, 4, false));
+        assert_eq!(port("8.2", true), (true, 5, true));
+        assert_eq!(port("10.0", true), (true, 5, true));
+        assert_eq!(port("10.1", false), (true, 5, false));
+        assert_eq!(port("11.0", false), (true, 5, false));
+        assert!(machine_saves_clipboard("10.2"));
+        assert!(machine_saves_clipboard("12"));
+        assert!(!machine_saves_clipboard("9.10"));
+        assert!(!machine_saves_clipboard("ten"));
+        assert!(!machine_saves_clipboard(""));
     }
 
     #[test]

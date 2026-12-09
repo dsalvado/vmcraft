@@ -47,6 +47,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "view.summary",
             "view.fit-console",
             "view.autofit-guest",
+            "view.share-clipboard",
             "view.full-screen-console",
         ],
     ),

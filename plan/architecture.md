@@ -818,6 +818,23 @@ come from egui's input; keys, text and Copy/Cut/Paste come from
 Ctrl+C, Ctrl+X and Ctrl+V into clipboard events, so a captured console turns them back
 into key presses (`Capture::clipboard_key`).
 
+The clipboard (M3.6) goes through QEMU's vdagent: a `qemu-vdagent` chardev (clipboard
+on, pointer off) on a `com.redhat.spice.0` virtio-serial port, which spice-vdagent in
+the guest opens. The console is the D-Bus display's clipboard peer
+(`org.qemu.Display1.Clipboard`, registered on the console's connection, unregistered
+when it ends; QEMU takes one peer at a time). A guest grab makes the console's thread
+ask QEMU for the text (5 s limit, text type only, at most `console::MAX_CLIPBOARD`);
+`ConsoleView` puts it on the host's clipboard with `ClipboardHandle`. When the console
+takes the keyboard, the window reads the host's text through `backend::HostClipboard`
+(the desktop's `SystemClipboard`) and `Console::offer_clipboard` grabs the guest's
+clipboard with a serial past the last one seen; the guest's paste is answered from
+that text. QEMU saves the vdagent's state only from machine version 10.1, so
+`cmdline::clipboard_port` gives the port to those VMs always and to older ones only
+with the spec's `clipboard` (set by `vm.clipboard`), in which case
+`snapshot::memory_blocker` turns off Suspend and memory snapshots.
+`cmdline::device_layout(spec)` is 5 with the port and 4 without, so saved states of
+VMs without it stay usable.
+
 The serial console (M3.11, `vm.serial-console`, `ui_egui::serial_view`) is a second page
 in the VM's tab. COM1's chardev (`serial.sock`) takes one client at a time;
 `RunningVm::open_serial` connects, and the agent's `serial` method hands the socket over

@@ -16,6 +16,13 @@
 //! (DMA-BUF) would need `unsafe` to import, so QEMU runs without GL and never sends
 //! them; any that arrive are closed. Every message is checked ([`frame`]); one that
 //! fails is counted in [`Screen::refused`] and otherwise ignored.
+//!
+//! The console is also the display's clipboard peer (`org.qemu.Display1.Clipboard`),
+//! which QEMU links to its vdagent and so to spice-vdagent in the guest. Text only:
+//! QEMU's clipboard carries no other kind. What the guest copies is fetched (at most
+//! [`MAX_CLIPBOARD`] bytes) into [`Screen::guest_clipboard`]; text the front end offers
+//! ([`Console::offer_clipboard`]) is announced to the guest, which asks for it when it
+//! pastes.
 
 pub mod frame;
 
@@ -24,6 +31,9 @@ mod listener;
 
 #[cfg(target_os = "linux")]
 pub use listener::Console;
+
+/// The most clipboard text taken from the guest, in bytes; more is refused.
+pub const MAX_CLIPBOARD: usize = 4 << 20;
 
 /// The largest key number QEMU takes (`Q_KEY_CODE` numbers fit in a byte, extended keys
 /// included).
@@ -65,6 +75,16 @@ pub struct Screen {
     /// Input QEMU refused, and the last reason.
     pub input_errors: u64,
     pub last_input_error: Option<String>,
+    /// Whether the console shares the clipboard with QEMU (registered as the display's
+    /// clipboard peer): unknown until QEMU answers; `false` when it refused.
+    pub clipboard: Option<bool>,
+    /// What the guest last copied, as text, and a number that rises with each copy.
+    pub guest_clipboard: Option<String>,
+    pub guest_clipboard_serial: u64,
+    /// Clipboard exchanges that failed (QEMU refused, too much text, no answer), and
+    /// the last reason.
+    pub clipboard_errors: u64,
+    pub last_clipboard_error: Option<String>,
 }
 
 /// What a front end sends the guest.
@@ -138,6 +158,13 @@ impl Screen {
         });
         self.frame = frame;
         self.enabled = true;
+    }
+
+    /// Notes a clipboard exchange that failed.
+    #[cfg(target_os = "linux")]
+    fn clipboard_failed(&mut self, why: String) {
+        self.clipboard_errors = self.clipboard_errors.saturating_add(1);
+        self.last_clipboard_error = Some(why);
     }
 
     fn refuse(&mut self, why: &impl std::fmt::Display) {

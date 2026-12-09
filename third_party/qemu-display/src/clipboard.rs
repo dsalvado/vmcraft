@@ -112,8 +112,7 @@ impl Clipboard {
                 "/org/qemu/Display1/Clipboard",
                 ClipboardListener { handler },
             )
-            .await
-            .unwrap();
+            .await?;
         Ok(self.proxy.register().await?)
     }
 }

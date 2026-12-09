@@ -35,6 +35,8 @@ fn the_firmware_shows_on_the_console() {
     value["firmware"] = json!({"type": "bios"});
     value["tpm"] = json!(false);
     value["guest"] = json!({"family": "linux"});
+    // The clipboard's vdagent port, whatever the machine version.
+    value["clipboard"] = json!(true);
     let spec = VmSpec::from_json(&value.to_string()).unwrap();
     let mut host = Host::detect();
     host.runtime_root = dir.path().join("run");
@@ -148,7 +150,46 @@ fn the_firmware_shows_on_the_console() {
         assert!(started.elapsed() < Duration::from_secs(10), "never refused");
         std::thread::sleep(Duration::from_millis(50));
     }
+    // QEMU shares its clipboard, and takes the host's text even with no spice-vdagent
+    // in the guest (which then never asks for it).
+    console.with_screen(|screen| {
+        assert_eq!(
+            screen.clipboard,
+            Some(true),
+            "{:?}",
+            screen.last_clipboard_error
+        );
+    });
+    console.offer_clipboard("from the host".into());
+    std::thread::sleep(Duration::from_millis(500));
+    console.with_screen(|screen| {
+        assert_eq!(
+            screen.clipboard_errors, 0,
+            "{:?}",
+            screen.last_clipboard_error
+        );
+    });
+    assert!(!vm.clipboard_agent_connected().unwrap(), "no spice-vdagent");
     drop(console);
+    // The console gave its clipboard place back: the next one gets it.
+    let again = Console::connect(vm.open_display().unwrap(), || {}).unwrap();
+    let started = Instant::now();
+    while again.with_screen(|screen| screen.clipboard.is_none()) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "no clipboard answer"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    again.with_screen(|screen| {
+        assert_eq!(
+            screen.clipboard,
+            Some(true),
+            "{:?}",
+            screen.last_clipboard_error
+        );
+    });
+    drop(again);
     // The VM goes on without its console.
     assert!(vm.status().unwrap().running);
     vm.power_off().unwrap();

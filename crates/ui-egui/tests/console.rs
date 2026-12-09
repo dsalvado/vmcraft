@@ -22,7 +22,7 @@ use craft::ui::testing::Fixture;
 use egui::Vec2;
 use engine::commands::Registry;
 use serde_json::{Map, Value, json};
-use ui_egui::backend::Backend;
+use ui_egui::backend::{Backend, HostClipboard};
 use ui_egui::{BuildInfo, Vmcraft};
 use zbus::blocking::Connection;
 
@@ -136,10 +136,56 @@ impl FakeMouse {
     }
 }
 
+const TEXT: &str = "text/plain;charset=utf-8";
+const CLIPBOARD: &str = "/org/qemu/Display1/Clipboard";
+const CLIPBOARD_IFACE: &str = "org.qemu.Display1.Clipboard";
+
+/// QEMU's clipboard: logs the console's calls; a request gets the guest's text.
+struct FakeClipboard {
+    log: Log,
+    guest: Arc<Mutex<String>>,
+}
+
+#[zbus::interface(name = "org.qemu.Display1.Clipboard")]
+impl FakeClipboard {
+    fn register(&self) {
+        self.log.lock().unwrap().push("register".into());
+    }
+
+    fn unregister(&self) {
+        self.log.lock().unwrap().push("unregister".into());
+    }
+
+    fn grab(&self, selection: u32, serial: u32, mimes: Vec<String>) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("grab {selection} {serial} {}", mimes.join(",")));
+    }
+
+    fn release(&self, _selection: u32) {}
+
+    fn request(&self, _selection: u32, _mimes: Vec<String>) -> (String, Vec<u8>) {
+        (TEXT.into(), self.guest.lock().unwrap().clone().into_bytes())
+    }
+}
+
+/// The host's clipboard, as the test sets it.
+struct CannedClipboard(Rc<RefCell<Option<String>>>);
+
+impl HostClipboard for CannedClipboard {
+    fn read_text(&mut self) -> Option<String> {
+        self.0.borrow().clone()
+    }
+}
+
 /// A backend with one running VM whose display is the fake.
 struct Canned {
     described: Value,
     running: Arc<AtomicBool>,
+    clipboard_agent: Arc<AtomicBool>,
+    clips: Log,
+    guest_text: Arc<Mutex<String>>,
     displays: mpsc::Sender<Connection>,
     listeners: mpsc::Sender<Connection>,
     consoles: Rc<RefCell<usize>>,
@@ -157,7 +203,9 @@ impl Backend for Canned {
             "library.list" => Ok(json!({"vms": [{"bundle": "/vms/Web.vmcraft", "name": "Web",
                                                  "running": running, "present": true}]})),
             "vm.status" => Ok(json!({"running": running,
-                                     "state": if running { "running" } else { "stopped" }})),
+                                     "state": if running { "running" } else { "stopped" },
+                                     "clipboard": true,
+                                     "clipboard_agent": self.clipboard_agent.load(Ordering::SeqCst)})),
             "vm.console" => {
                 *self.consoles.borrow_mut() += 1;
                 Ok(json!({"display": "dbus"}))
@@ -185,6 +233,10 @@ impl Backend for Canned {
             log: Arc::clone(&self.log),
         };
         let displays = self.displays.clone();
+        let clipboard = FakeClipboard {
+            log: Arc::clone(&self.clips),
+            guest: Arc::clone(&self.guest_text),
+        };
         let (keyboard, mouse) = (
             FakeKeyboard {
                 log: Arc::clone(&self.log),
@@ -204,6 +256,8 @@ impl Backend for Canned {
                 .unwrap()
                 .serve_at("/org/qemu/Display1/Console_0", mouse)
                 .unwrap()
+                .serve_at(CLIPBOARD, clipboard)
+                .unwrap()
                 .build()
                 .unwrap();
             let _ = displays.send(display);
@@ -221,6 +275,10 @@ struct Setup {
     consoles: Rc<RefCell<usize>>,
     log: Log,
     fired: Rc<RefCell<Vec<String>>>,
+    clipboard_agent: Arc<AtomicBool>,
+    clips: Log,
+    guest_text: Arc<Mutex<String>>,
+    host_text: Rc<RefCell<Option<String>>>,
 }
 
 fn setup() -> Setup {
@@ -229,19 +287,25 @@ fn setup() -> Setup {
     let (listeners_tx, listeners) = mpsc::channel();
     let consoles = Rc::new(RefCell::new(0));
     let log = Log::default();
+    let clipboard_agent = Arc::new(AtomicBool::new(true));
+    let clips = Log::default();
+    let guest_text = Arc::new(Mutex::new(String::new()));
+    let host_text = Rc::new(RefCell::new(None));
     let backend = Canned {
         log: Arc::clone(&log),
+        clipboard_agent: Arc::clone(&clipboard_agent),
+        clips: Arc::clone(&clips),
+        guest_text: Arc::clone(&guest_text),
         described: Registry::default().describe(),
         running: Arc::clone(&running),
         displays: displays_tx,
         listeners: listeners_tx,
         consoles: Rc::clone(&consoles),
     };
-    let app = Rc::new(RefCell::new(Vmcraft::new(
-        Box::new(backend),
-        BuildInfo::UNKNOWN,
-        false,
-    )));
+    let app = Rc::new(RefCell::new(
+        Vmcraft::new(Box::new(backend), BuildInfo::UNKNOWN, false)
+            .with_host_clipboard(Box::new(CannedClipboard(Rc::clone(&host_text)))),
+    ));
     app.borrow_mut().show_vm(0);
     let input = app.borrow_mut().command_input();
     let drawn = Rc::clone(&app);
@@ -266,6 +330,10 @@ fn setup() -> Setup {
         consoles,
         log,
         fired,
+        clipboard_agent,
+        clips,
+        guest_text,
+        host_text,
     }
 }
 
@@ -704,4 +772,155 @@ fn the_guest_follows_the_window_and_the_console_goes_full_screen() {
     drop(listener);
     drop(display);
     until(&mut setup, "full screen ends", |app| !app.is_full_screen());
+}
+
+/// Draws frames until the clipboard log holds `expected`, then empties it.
+fn clipped(setup: &mut Setup, expected: &[&str]) {
+    let started = Instant::now();
+    loop {
+        setup.fixture.idle(1);
+        let log = setup.clips.lock().unwrap().clone();
+        if log == expected {
+            setup.clips.lock().unwrap().clear();
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10) && log.len() <= expected.len(),
+            "expected {expected:?}, got {log:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Calls the console's clipboard as QEMU does.
+fn qemu_clipboard<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    display: &Connection,
+    method: &str,
+    body: &B,
+) -> zbus::Result<zbus::message::Message> {
+    display.call_method(None::<&str>, CLIPBOARD, Some(CLIPBOARD_IFACE), method, body)
+}
+
+#[test]
+fn the_clipboard_goes_both_ways_through_the_console() {
+    let mut setup = setup();
+    setup.clipboard_agent.store(false, Ordering::SeqCst);
+    setup.fixture.idle(1);
+    let display = setup
+        .displays
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let listener = setup
+        .listeners
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    send(
+        &listener,
+        "Scanout",
+        &(4_u32, 2_u32, 16_u32, XRGB, vec![0_u8; 32]),
+    );
+    setup.app.borrow_mut().fire("view.autofit-guest");
+    setup.app.borrow_mut().fire("vm.console");
+    until(&mut setup, "the screen is drawn", |app| {
+        app.console().is_some_and(|view| view.drawn().is_some())
+    });
+    clipped(&mut setup, &["register"]);
+    assert!(setup.app.borrow().context().clipboard_shared);
+    // No spice-vdagent in the guest: the console says so.
+    let hint = "Copy and paste with this VM need spice-vdagent running in the guest.";
+    setup.fixture.idle(2);
+    assert!(setup.fixture.by_label(hint).is_some());
+
+    // The guest copies: its text lands on the host's clipboard.
+    *setup.guest_text.lock().unwrap() = "from the guest".into();
+    qemu_clipboard(&display, "Grab", &(0_u32, 1_u32, vec![TEXT])).unwrap();
+    let started = Instant::now();
+    while !setup
+        .fixture
+        .copied()
+        .iter()
+        .any(|text| text == "from the guest")
+    {
+        assert!(started.elapsed() < Duration::from_secs(10), "never copied");
+        setup.fixture.idle(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // A click hands the console the keyboard, and the host's text to the guest, which
+    // gets it when it pastes.
+    *setup.host_text.borrow_mut() = Some("from the host".into());
+    let rect = setup.app.borrow().console().unwrap().drawn().unwrap();
+    let at = rect.center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    setup
+        .fixture
+        .frame(vec![egui::Event::PointerMoved(at), press(true)])
+        .frame(vec![press(false)]);
+    clipped(&mut setup, &[&format!("grab 0 2 {TEXT}")]);
+    let pasted: (String, Vec<u8>) = qemu_clipboard(&display, "Request", &(0_u32, vec![TEXT]))
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap();
+    assert_eq!(pasted.1, b"from the host");
+
+    // Given back and taken again: the same text isn't offered twice, and neither is
+    // the guest's own copy coming back.
+    let release = |setup: &mut Setup| {
+        let ctrl = egui::Modifiers::CTRL;
+        let both = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+        typed(
+            setup,
+            vec![
+                key(egui::Key::ControlLeft, true, ctrl),
+                key(egui::Key::AltLeft, true, both),
+                key(egui::Key::AltLeft, false, ctrl),
+            ],
+        );
+        assert!(!setup.app.borrow().context().console_captured);
+    };
+    release(&mut setup);
+    setup
+        .fixture
+        .frame(vec![press(true)])
+        .frame(vec![press(false)]);
+    assert!(setup.app.borrow().context().console_captured);
+    release(&mut setup);
+    *setup.host_text.borrow_mut() = Some("from the guest".into());
+    setup
+        .fixture
+        .frame(vec![press(true)])
+        .frame(vec![press(false)]);
+    release(&mut setup);
+    setup.fixture.idle(5);
+    std::thread::sleep(Duration::from_millis(200));
+    setup.fixture.idle(1);
+    assert!(setup.clips.lock().unwrap().is_empty());
+
+    // Share Clipboard off: the guest's copies stay in the guest, its pastes get
+    // nothing, and the hint goes.
+    setup.app.borrow_mut().fire("view.share-clipboard");
+    assert!(!setup.app.borrow().context().clipboard_shared);
+    *setup.guest_text.lock().unwrap() = "secret".into();
+    qemu_clipboard(&display, "Grab", &(0_u32, 3_u32, vec![TEXT])).unwrap();
+    assert!(qemu_clipboard(&display, "Request", &(0_u32, vec![TEXT])).is_err());
+    setup.fixture.idle(5);
+    std::thread::sleep(Duration::from_millis(200));
+    setup.fixture.idle(2);
+    assert!(!setup.fixture.copied().iter().any(|text| text == "secret"));
+    assert!(setup.fixture.by_label(hint).is_none());
+    *setup.host_text.borrow_mut() = Some("not for the guest".into());
+    setup
+        .fixture
+        .frame(vec![press(true)])
+        .frame(vec![press(false)]);
+    setup.fixture.idle(5);
+    assert!(setup.clips.lock().unwrap().is_empty());
+
+    let _ = (display, listener);
 }

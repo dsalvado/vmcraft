@@ -60,6 +60,12 @@ pub struct VmSpec {
     /// from. Written only when set, so other specs stay as they were.
     #[serde(default, skip_serializing_if = "is_false")]
     pub template: bool,
+    /// Share the clipboard with the guest even on a machine version before 10.1, whose
+    /// clipboard channel (QEMU's vdagent) stops the VM's memory from being saved: no
+    /// Suspend and no snapshots with memory while on. Machine versions 10.1 and later
+    /// always have the clipboard. Written only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clipboard: bool,
 }
 
 /// The guest operating system, used for defaults and guest-preparation profiles.

@@ -22,6 +22,15 @@ use crate::snapshot::{Repaired, memory_blocker, repair};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
+const CLIPBOARD_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "on",
+        ParamKind::Bool,
+        "Whether the VM shares the clipboard with its console.",
+    ),
+];
+
 const GUESTS: &[&str] = &["linux", "windows", "bsd", "other"];
 const FIRMWARE: &[&str] = &["bios", "uefi", "uefi-secure-boot"];
 const CPU_MODELS: &[&str] = &["host", "x86-64-v2", "x86-64-v3", "x86-64-v4"];
@@ -203,7 +212,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "vm.status",
             label: "Status",
-            description: "Reports whether the VM is running, paused, stopped or suspended, and whether its guest agent is connected.",
+            description: "Reports whether the VM is running, paused, stopped or suspended, and whether its guest agent and clipboard agent (spice-vdagent) are connected.",
             shortcut: None,
             params: &[BUNDLE],
             enabled: always,
@@ -289,6 +298,15 @@ pub fn commands() -> Vec<Command> {
             params: &[BUNDLE],
             enabled: when_running,
             implementation: Implementation::Ready(send_ctrl_alt_del),
+        },
+        Command {
+            id: "vm.clipboard",
+            label: "Clipboard Sharing",
+            description: "Turns clipboard sharing on or off for the shut-down VM, for machine versions before 10.1, where it stops the VM's memory from being saved (no Suspend, no snapshots with memory). Machine versions 10.1 and later always share it, and still save memory. The guest needs spice-vdagent.",
+            shortcut: None,
+            params: CLIPBOARD_PARAMS,
+            enabled: super::network::when_changeable,
+            implementation: Implementation::Ready(set_clipboard),
         },
         Command {
             id: "vm.serial-console",
@@ -413,7 +431,7 @@ fn suspend(engine: &mut Engine, params: &Params) -> Output {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs()),
                 qemu,
-                devices: crate::cmdline::DEVICE_LAYOUT,
+                devices: crate::cmdline::device_layout(bundle.spec()),
             };
             bundle.save_suspended(&info).map_err(CommandError::failed)
         });
@@ -590,6 +608,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             },
         }],
         isolation: Isolation::Regular,
+        clipboard: false,
         template: false,
     };
 
@@ -676,7 +695,39 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
         "spec": spec,
         "running": engine.is_running(&id) || elsewhere,
         "elsewhere": elsewhere,
+        "clipboard": clipboard_report(bundle.spec()),
     }))
+}
+
+/// The VM's clipboard sharing: whether it has it, whether its machine version always
+/// does, and whether it stops the memory from being saved.
+fn clipboard_report(spec: &spec::VmSpec) -> Value {
+    json!({
+        "on": crate::cmdline::clipboard_port(spec),
+        "always": crate::cmdline::machine_saves_clipboard(&spec.machine.version),
+        "blocks_saving": crate::cmdline::clipboard_blocks_saving(spec),
+    })
+}
+
+/// Turns clipboard sharing on or off, for machine versions that can't save it.
+fn set_clipboard(engine: &mut Engine, params: &Params) -> Output {
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let on = params.flag("on").unwrap_or(false);
+    let mut spec = bundle.spec().clone();
+    if crate::cmdline::machine_saves_clipboard(&spec.machine.version) {
+        if !on {
+            return Err(CommandError::Disabled(format!(
+                "Machine version {} always shares the clipboard, and still saves the VM's memory: turn Share Clipboard off in the window's View menu instead.",
+                spec.machine.version
+            )));
+        }
+    } else {
+        spec.clipboard = on;
+    }
+    let report = clipboard_report(&spec);
+    bundle.save_spec(spec).map_err(CommandError::failed)?;
+    Ok(report)
 }
 
 fn verify(engine: &mut Engine, params: &Params) -> Output {
@@ -1151,7 +1202,14 @@ fn status(engine: &mut Engine, params: &Params) -> Output {
             let status = vm.status().map_err(CommandError::failed)?;
             let state = serde_json::to_value(status.status).map_err(CommandError::failed)?;
             let agent = vm.agent_connected().map_err(CommandError::failed)?;
-            Ok(json!({"state": state, "running": status.running, "guest_agent": agent}))
+            let clipboard = vm
+                .clipboard_agent_connected()
+                .map_err(CommandError::failed)?;
+            Ok(
+                json!({"state": state, "running": status.running, "guest_agent": agent,
+                      "clipboard": crate::cmdline::clipboard_port(bundle.spec()),
+                      "clipboard_agent": clipboard}),
+            )
         }
     }
 }
