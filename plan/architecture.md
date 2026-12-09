@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), planned `apps/web` | everything above |
@@ -142,6 +142,26 @@ the address when two forwards share a port. Only the
 library's current specs count as users: a snapshot whose spec names a deleted network
 fails clearly when reverted and started. Launching an adapter on a named network is
 still refused as coming later (M2.5 to M2.8).
+
+### DHCP
+
+vmcraft serves DHCP itself on its networks (no dnsmasq), from the `dhcp` crate (low
+layer, no I/O, written from RFC 2131 and 2132). `packet` reads a client's message
+(Ethernet MACs only, no group or zero MAC, options bounds-checked, the first of a
+repeated option wins) and writes replies padded to the 300-byte BOOTP minimum. `server`
+answers each message type: DISCOVER gets an offer held for 60 s; REQUEST is acknowledged
+only for the address this MAC holds or, with no record, one that is free (else a
+broadcast NAK); a REQUEST naming another server lets our offer go; DECLINE sets the
+address aside for 10 minutes; RELEASE ends the lease but keeps the MAC tied to its
+address; INFORM gets the settings without an address. Relayed messages (`giaddr` set)
+are dropped. A VM keeps its address: an address goes to another MAC only when no
+never-used address is left, and then the one whose lease ended longest ago. The pool is
+the subnet's hosts except the server and router. `Server::records` and `restore` save
+and reload the lease table (bad records skipped), which address display (M2.9) reads.
+`frame` finds a client message in an Ethernet II / IPv4 / UDP 68→67 frame (no VLANs,
+no fragments, IPv4 and UDP checksums checked) and builds reply frames; `answer_frame`
+also drops a frame whose sender isn't the MAC named inside. Random-input tests run
+20,000 damaged messages and frames through the parsers.
 
 ## VM bundles
 

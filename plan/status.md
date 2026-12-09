@@ -3,7 +3,7 @@
 **8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is under way, broken into
 M1.1 to M1.9 in execution-plan.md; all nine are done except status-bar job progress, deferred
 (see M1.9 below). M2 (networking phase 1) is under way, broken into M2.1 to M2.11 in
-execution-plan.md; M2.1 to M2.3 are done, M2.4 (DHCP server) is next.**
+execution-plan.md; M2.1 to M2.4 are done, M2.5 (private networks) is next.**
 
 | Task | State |
 | --- | --- |
@@ -36,5 +36,6 @@ execution-plan.md; M2.1 to M2.3 are done, M2.4 (DHCP server) is next.**
 | M2.1 Guest agent channel (`qmp::ga`, the agent port in `cmdline`) | Done: every VM has the guest agent's virtio-serial port on `agent.sock`; `GuestAgent` syncs with `guest-sync-delimited` and treats the guest as hostile (caps, one deadline per call); `guest-ping`, `guest-info`, `guest-network-get-interfaces`; `vm.status` reports `guest_agent` from `query-chardev`, without waiting on the guest. The new device set is device layout 2: suspends and memory snapshots record their layout, and older saved states are refused on resume and left unloaded on revert. Not yet tested against a real `qemu-ga` (no guest image with one here); M2.9 adds that test |
 | M2.2 Named networks (`net`, `engine::commands::network`, spec version 2) | Done: the host's network registry (`networks.json` in the config folder, read as hostile, locked and saved in one step); `network.list`, `network.create` (a free /24 when none is given), `network.edit`, `network.delete` (refused while a library VM uses it); `vm.network` connects an adapter to its own NAT, a named network or nothing (added so networks are usable before the interface in M2.11). Spec version 2: adapters name networks (`nat-network`, `bridged`, `host-only`, `private`), and NAT adapters carry port forwards; version 1 bridged adapters upgrade to the network `bridged`. Every test, the CLI's and the agent's included, keeps the registry in a temp folder |
 | M2.3 Per-VM NAT and port forwards (`vm.forward-add`, `vm.forward-remove`) | Done: a VM's own NAT is QEMU's user networking with its port forwards as `hostfwd` rules (TCP/UDP, IPv4, 127.0.0.1 unless chosen otherwise); a taken port stops the start with QEMU's message naming it; ports below the unprivileged limit and IPv6 host addresses are refused when added. passt was built and dropped (AppArmor blocks signals to it; the Ubuntu 24.04 build never served its socket); see the decisions in execution-plan.md |
+| M2.4 DHCP server (`dhcp`) | Done: DHCPv4 written from RFC 2131 and 2132, without I/O: messages and Ethernet frames parsed as hostile (random-input tests), every message type answered, a fixed address per MAC kept across release and expiry, a lease table saved and restored for address display. Not yet run against a real guest's DHCP client; M2.5 does that through the switch |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).
