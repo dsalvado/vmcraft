@@ -109,6 +109,43 @@ Decisions (8 Dec 2026):
   lifetime, and the user's agent never holds vmcraft's key. The terminal opens only when
   the caller asks (`terminal: true`), so API and CLI calls never open windows.
 
+## M3: viewer and desktop integration (about 4 developer-months)
+
+The console embedded in the VM's tab, on QEMU's D-Bus display: frames, input, full
+screen, auto-resize, clipboard, audio, several displays and drag-and-drop; VNC decoded in
+Rust as the fallback; a serial console for headless guests.
+
+| Id | Task | Depends on |
+| --- | --- | --- |
+| M3.1 | Display plumbing: QEMU runs with `-display dbus,p2p=yes`, a display device (virtio-vga for Linux and BSD guests, standard VGA for Windows and others until M4's drivers) and a USB tablet for absolute pointing (device layout 4). The `qmp` crate learns to pass a file descriptor (`getfd` with `SCM_RIGHTS` through rustix, as `netd` does); the engine makes a socket pair, hands one end to QEMU (`add_client` `@dbus-display`) and returns the other. The local backend gets it directly, and the host agent passes it over its socket. Ignored test with real QEMU: a D-Bus peer answers and lists the VM's consoles. | M0 |
+| M3.2 | `console` crate (no egui): the D-Bus display client on a pinned fork of `qemu-display` (MIT) with USB redirection behind a feature that is off, so libusbredir and libusb (LGPL) are never linked; the change is offered upstream. A console listener takes 2D scanouts and updates (and QEMU's shared-memory map where offered) into a bounded frame buffer, plus cursor shape and position; every size, stride and rectangle is checked as hostile. Tests against a fake `org.qemu.Display1` peer. | M3.1 |
+| M3.3 | Console view: a running VM's tab shows its console as an egui texture, uploading only the changed rectangles; scaling (fit to window or 1:1); a live thumbnail on the summary page; `vm.console` opens it. The web build says the console isn't in the browser yet. | M3.2 |
+| M3.4 | Input: keyboard (egui keys to QEMU qcodes, including keys the window would otherwise take, while the console has focus), absolute mouse through the tablet, relative mouse with grab and release (Ctrl+Alt) for guests without tablet support, Send Ctrl+Alt+Del. | M3.3 |
+| M3.5 | Full screen and the console toolbar (full screen, Send Ctrl+Alt+Del, snapshot, fit to window); auto-resize: the window's size goes to the guest (`SetUIInfo`), which follows it with virtio-gpu or spice-vdagent. | M3.4 |
+| M3.6 | Clipboard: a `qemu-vdagent` chardev with clipboard on, on the `com.redhat.spice.0` port (device layout bump); text both ways through craft's `ClipboardHandle`, images where the guest offers them. Guests need spice-vdagent (packaged in M4); without it, vmcraft says so. | M3.3 |
+| M3.7 | Audio: QEMU plays guest audio straight to the host's PipeWire or PulseAudio (`-audiodev pipewire`, else `pa`, picked by what the host runs) on an HDA device, so vmcraft links no audio library. Volume is the VM's entry in the system mixer. The microphone is off unless turned on per VM (Settings). | M3.1 |
+| M3.8 | Several displays: virtio-gpu heads per VM (Settings › Display), one console each, each in a window of its own. | M3.5 |
+| M3.9 | Drag-and-drop: files dropped on the console are copied into a drop folder in the guest through the guest agent's file commands, in bounded chunks with progress, refusing paths that leave the folder. | M3.3, M2.1 |
+| M3.10 | VNC fallback: QEMU's VNC on a Unix socket in the private runtime folder (never on the network); an RFB 3.8 client written in Rust from RFC 6143 (Raw, CopyRect, Hextile, ZRLE, cursor and desktop-size pseudo-encodings), fuzzed; used when QEMU has no D-Bus display, and later by the remote console. | M3.3 |
+| M3.11 | Serial console: a text terminal view on the VM's serial socket (M2.10a), for headless guests and cloud images, on a VT parser crate (MIT or Apache-2.0). | M3.3 |
+
+Order: M3.1 and M3.2 first; then M3.3 and M3.4; M3.5 to M3.11 in any order after them.
+
+Decisions (9 Dec 2026):
+
+- `qemu-display` is used through a fork with USB redirection off, so no LGPL C library
+  (libusbredir, libusb) is linked. USB passthrough, when it comes, uses QEMU's own host
+  devices inside QEMU's process.
+- The v1.0 viewer draws 2D frames copied from QEMU; guests get virtio-gpu without 3D.
+  Zero-copy GL (importing dmabufs into wgpu) needs `unsafe`, so it waits for a small
+  craft-libs crate allowed to hold it (as `craft-wayland` does): a question for the
+  ArtCraft maintainers.
+- QEMU plays guest audio to the host's sound server itself; the usual Rust audio crates
+  link LGPL libraries (ALSA, PulseAudio). Remote audio comes with the WebRTC console.
+- The console in the browser (VNC over WebSocket, then WebRTC) waits until the API goes
+  beyond this computer ("keep API local for now"); M3.10's decoder is written so the web
+  build can use it then.
+
 ## Done
 
 Step 0 (skeleton): see status.md. M0 (foundation, M0.1 to M0.11): done 8 Dec 2026, see

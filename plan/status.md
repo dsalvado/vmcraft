@@ -2,7 +2,8 @@
 
 **9 Dec 2026: step 0, M0 (M0.1 to M0.11), M1 (M1.1 to M1.9; status-bar job progress
 deferred, see M1.9 below) and M2 (networking phase 1, M2.1 to M2.11d) are done. M3 (viewer
-and desktop integration) is next, to be broken into tasks in execution-plan.md first.**
+and desktop integration) is next, broken into M3.1 to M3.11 in execution-plan.md; M3.1
+(display plumbing) comes first.**
 
 | Task | State |
 | --- | --- |
