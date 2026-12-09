@@ -1,0 +1,104 @@
+//! A VM's console: QEMU's D-Bus display (`org.qemu.Display1`), read into a frame buffer
+//! a front end can draw.
+//!
+//! [`Console::connect`] takes the socket the engine hands out
+//! (`engine::Engine::open_display`, or the host agent's `display`), registers a listener
+//! for the VM's first console, and from then on QEMU's messages land in a shared
+//! [`Screen`]: the picture ([`frame::Frame`], RGBA), the part changed since the front
+//! end last looked, the pointer's shape and place. The listener runs on its own thread
+//! (QEMU's display speaks D-Bus through vmcraft's fork of `qemu-display`, with USB
+//! redirection off), so the front end only reads the screen and is told when to
+//! repaint.
+//!
+//! Only 2D frames are used: QEMU copies pixels into each message. Its shared-memory
+//! frames (`ScanoutMap`) are never asked for: a file QEMU could shrink under the
+//! mapping would crash the viewer, and the console treats QEMU as hostile. GPU buffers
+//! (DMA-BUF) would need `unsafe` to import, so QEMU runs without GL and never sends
+//! them; any that arrive are closed. Every message is checked ([`frame`]); one that
+//! fails is counted in [`Screen::refused`] and otherwise ignored.
+
+pub mod frame;
+
+#[cfg(target_os = "linux")]
+mod listener;
+
+#[cfg(target_os = "linux")]
+pub use listener::Console;
+
+use frame::{Cursor, Frame, Rect};
+
+/// What a front end draws: the console's state, updated as QEMU's messages arrive.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Screen {
+    /// The guest's display.
+    pub frame: Frame,
+    /// Rises with every new surface (a mode change), so a front end knows to replace
+    /// its texture rather than patch it.
+    pub surface: u64,
+    /// The part of `frame` changed since [`Screen::take_changed`] last ran.
+    pub changed: Option<Rect>,
+    /// Whether the guest shows anything: QEMU disables the console when the guest
+    /// turns its display off.
+    pub enabled: bool,
+    /// The guest's pointer shape, if it set one.
+    pub cursor: Option<Cursor>,
+    /// Where the guest draws its pointer, and whether it shows it.
+    pub pointer: Option<Pointer>,
+    /// Messages refused as malformed, and the last reason.
+    pub refused: u64,
+    pub last_refusal: Option<String>,
+    /// Why the console stopped, once it has (QEMU went away, the VM stopped).
+    pub closed: Option<String>,
+}
+
+/// The guest's pointer position (`MouseSet`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pointer {
+    pub x: i32,
+    pub y: i32,
+    pub visible: bool,
+}
+
+impl Screen {
+    /// The part changed since the last call, and forgets it.
+    pub fn take_changed(&mut self) -> Option<Rect> {
+        self.changed.take()
+    }
+
+    /// Records that `rect` changed.
+    fn mark(&mut self, rect: Rect) {
+        self.changed = Some(match self.changed {
+            Some(changed) => changed.union(rect),
+            None => rect,
+        });
+    }
+
+    /// A new surface: the whole picture changes.
+    fn replace(&mut self, frame: Frame) {
+        self.surface = self.surface.wrapping_add(1);
+        self.changed = Some(Rect {
+            x: 0,
+            y: 0,
+            width: frame.width,
+            height: frame.height,
+        });
+        self.frame = frame;
+        self.enabled = true;
+    }
+
+    fn refuse(&mut self, why: &impl std::fmt::Display) {
+        self.refused = self.refused.saturating_add(1);
+        self.last_refusal = Some(why.to_string());
+    }
+}
+
+/// Why the console couldn't start.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConsoleError {
+    #[error("the VM's display didn't answer: {0}")]
+    Display(String),
+    #[error("the VM's display didn't answer in time")]
+    Timeout,
+    #[error("the console's thread couldn't start: {0}")]
+    Thread(String),
+}

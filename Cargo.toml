@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
+# Forks of third-party crates, kept as they are upstream apart from vmcraft's change:
+# not vmcraft's own code, so outside the workspace's lints and layers.
+exclude = ["third_party/qemu-display"]
 
 [workspace.package]
 # The one version number for every crate and platform. Keep it purely numeric.
@@ -25,6 +28,7 @@ secrets = { path = "crates/secrets" }
 netd = { path = "crates/netd" }
 engine = { path = "crates/engine" }
 agent = { path = "crates/agent" }
+console = { path = "crates/console" }
 ui-egui = { path = "crates/ui-egui" }
 
 # The Craft suite's shared libraries, one pinned commit for every craft crate (craft-libs has no
@@ -54,6 +58,11 @@ tun-rs = { version = "2.8", default-features = false }
 # polkit, from the network helper; the Secret Service (the OS keyring), from `secrets`.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 egui = "0.37"
+# The console: QEMU's D-Bus display, through vmcraft's fork of qemu-display (MIT) with
+# USB redirection off (third_party/qemu-display/VMCRAFT.md).
+qemu-display = { path = "third_party/qemu-display", default-features = false }
+async-trait = "0.1"
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 libc = "0.2"
 tempfile = "3"
 uuid = { version = "1", default-features = false, features = ["serde", "std"] }

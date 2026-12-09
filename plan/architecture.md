@@ -725,7 +725,45 @@ REST API, which can't carry files.
 `Host::dbus_display` records whether QEMU lists `dbus` under `-display help`. On Debian
 and Ubuntu it comes in `qemu-system-modules-opengl`, which craft-launcher must install
 with QEMU. Without it VMs run headless (`-display none`) with the same devices, and
-`open_display` says what to install. M3.2 onward builds the console on this connection.
+`open_display` says what to install.
+
+The `console` crate (engine layer, no egui; M3.2) turns that connection into a picture.
+`Console::connect(stream, changed)` registers a listener for the VM's first console
+and runs it on a thread of its own, holding the D-Bus connections. A shared `Screen`
+holds:
+
+- the frame (RGBA, rows without padding);
+- a surface counter, which rises with each mode change;
+- the rectangle changed since the front end last took it;
+- whether the guest's display is on;
+- the pointer's shape and position;
+- a count of refused messages, with the last reason;
+- why it closed, once it has.
+
+`changed` runs after every message, so the front end can ask for a repaint.
+`Console::with_screen` reads the screen under its lock.
+
+QEMU is treated as hostile (`console::frame`):
+
+- Surfaces are at most 16,384 on a side and 2^25 pixels; pointer shapes at most 512.
+- Strides and data lengths are checked before anything is read.
+- Pixel formats are decoded from pixman's format code, 16 or 32 bits in ARGB, ABGR,
+  BGRA or RGBA order. Any other format is refused, never guessed.
+- A display is always opaque; only pointer shapes keep their alpha.
+- Updates must be whole messages (positive sizes, all their rows' data) and are then
+  clipped to the surface. Real QEMU sends a new mode's updates before its new surface:
+  SeaBIOS's 720 × 400 text mode updates arrive on the 640 × 480 surface.
+- A refused message changes nothing and is counted.
+
+Only plain 2D messages are used. The listener offers no optional interfaces, so QEMU
+never sends shared-memory frames (a file QEMU shrank under the mapping would crash the
+viewer with SIGBUS). It never sends GPU buffers either (QEMU runs without GL; importing
+them would need `unsafe`); any that arrive are closed and counted.
+
+The D-Bus side is vmcraft's fork of `qemu-display` 0.2.1 (MIT) in
+`third_party/qemu-display`, outside the workspace's lints and layers. USB redirection,
+which links the LGPL libusbredir and libusb, is an optional feature there, off.
+`VMCRAFT.md` there lists every change.
 
 ## Commands
 

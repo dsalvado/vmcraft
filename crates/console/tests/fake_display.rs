@@ -1,0 +1,188 @@
+//! The console against a fake QEMU display: a D-Bus peer serving
+//! `org.qemu.Display1.Console`, which takes the console's listener and then sends it
+//! frames, updates and pointer changes, good and hostile.
+
+// This whole file is test code; clippy.toml's test exemptions only cover #[test] fns.
+#![cfg(target_os = "linux")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use console::Console;
+use console::frame::Rect;
+use zbus::blocking::Connection;
+
+const XRGB: u32 = 0x2002_0888;
+const LISTENER: &str = "/org/qemu/Display1/Listener";
+const LISTENER_IFACE: &str = "org.qemu.Display1.Listener";
+
+/// The fake console: hands each listener connection it is given to the test.
+struct FakeConsole {
+    listeners: Mutex<mpsc::Sender<Connection>>,
+}
+
+#[zbus::interface(name = "org.qemu.Display1.Console")]
+impl FakeConsole {
+    async fn register_listener(&self, listener: zbus::zvariant::OwnedFd) {
+        let stream = UnixStream::from(std::os::fd::OwnedFd::from(listener));
+        let sender = self.listeners.lock().unwrap().clone();
+        // QEMU is the server on the listener's connection too. The console connects
+        // only after this reply, so the handshake runs on a thread of its own.
+        std::thread::spawn(move || {
+            let connection = zbus::blocking::connection::Builder::async_io_unix_stream(stream)
+                .server(zbus::Guid::generate())
+                .unwrap()
+                .p2p()
+                .build()
+                .unwrap();
+            sender.send(connection).unwrap();
+        });
+    }
+
+    #[zbus(property)]
+    fn label(&self) -> String {
+        "fake".into()
+    }
+
+    #[zbus(property)]
+    fn width(&self) -> u32 {
+        2
+    }
+
+    #[zbus(property)]
+    fn height(&self) -> u32 {
+        2
+    }
+}
+
+fn send<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    listener: &Connection,
+    method: &str,
+    body: &B,
+) {
+    listener
+        .call_method(None::<&str>, LISTENER, Some(LISTENER_IFACE), method, body)
+        .unwrap();
+}
+
+fn xrgb(pixels: &[u32]) -> Vec<u8> {
+    pixels.iter().flat_map(|p| p.to_ne_bytes()).collect()
+}
+
+#[test]
+fn frames_from_the_display_land_on_the_screen() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (sender, listeners) = mpsc::channel();
+    let fake = FakeConsole {
+        listeners: Mutex::new(sender),
+    };
+    let server = std::thread::spawn(move || {
+        zbus::blocking::connection::Builder::async_io_unix_stream(theirs)
+            .server(zbus::Guid::generate())
+            .unwrap()
+            .p2p()
+            .serve_at("/org/qemu/Display1/Console_0", fake)
+            .unwrap()
+            .build()
+            .unwrap()
+    });
+    let repaints = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&repaints);
+    let console = Console::connect(ours, move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    })
+    .unwrap();
+    let _display = server.join().unwrap();
+    let listener = listeners.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // A 2 × 2 surface: red, green / blue, white.
+    let pixels = xrgb(&[0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0x00ff_ffff]);
+    send(&listener, "Scanout", &(2_u32, 2_u32, 8_u32, XRGB, pixels));
+    console.with_screen(|screen| {
+        assert_eq!((screen.frame.width, screen.frame.height), (2, 2));
+        assert_eq!(&screen.frame.rgba[..4], [255, 0, 0, 255]);
+        assert_eq!(screen.surface, 1);
+        assert!(screen.enabled);
+        assert_eq!(
+            screen.take_changed(),
+            Some(Rect {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2
+            })
+        );
+    });
+
+    // One pixel changes; only it is reported.
+    send(
+        &listener,
+        "Update",
+        &(1_i32, 1_i32, 1_i32, 1_i32, 4_u32, XRGB, xrgb(&[0])),
+    );
+    // Hostile: outside the surface, and claiming more pixels than came.
+    send(
+        &listener,
+        "Update",
+        &(1_i32, 1_i32, 5_i32, 1_i32, 20_u32, XRGB, xrgb(&[0])),
+    );
+    send(
+        &listener,
+        "Scanout",
+        &(4_u32, 4_u32, 16_u32, XRGB, xrgb(&[0])),
+    );
+    console.with_screen(|screen| {
+        assert_eq!(&screen.frame.rgba[12..16], [0, 0, 0, 255]);
+        assert_eq!(
+            screen.take_changed(),
+            Some(Rect {
+                x: 1,
+                y: 1,
+                width: 1,
+                height: 1
+            })
+        );
+        assert_eq!(screen.refused, 2, "{:?}", screen.last_refusal);
+        assert_eq!(screen.surface, 1, "the bad surface replaced nothing");
+    });
+
+    // The pointer: its shape, then where the guest draws it.
+    send(
+        &listener,
+        "CursorDefine",
+        &(1_i32, 1_i32, 0_i32, 0_i32, xrgb(&[0xff00_00ff])),
+    );
+    send(&listener, "MouseSet", &(5_i32, 6_i32, 1_i32));
+    send(&listener, "Disable", &());
+    console.with_screen(|screen| {
+        assert_eq!(screen.cursor.as_ref().unwrap().rgba, [0, 0, 255, 255]);
+        let pointer = screen.pointer.unwrap();
+        assert_eq!((pointer.x, pointer.y, pointer.visible), (5, 6, true));
+        assert!(!screen.enabled);
+    });
+    assert!(repaints.load(Ordering::SeqCst) >= 6);
+
+    // Dropping the console closes its side; the fake sees the listener go.
+    drop(console);
+    let gone = listener.call_method(None::<&str>, LISTENER, Some(LISTENER_IFACE), "Disable", &());
+    assert!(gone.is_err());
+}
+
+#[test]
+fn a_peer_that_isnt_a_display_is_refused() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    drop(theirs);
+    let refused = Console::connect(ours, || {}).unwrap_err();
+    assert!(
+        matches!(refused, console::ConsoleError::Display(_)),
+        "{refused}"
+    );
+}
