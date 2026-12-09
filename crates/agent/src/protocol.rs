@@ -49,6 +49,67 @@ pub fn read_line(reader: &mut impl BufRead, max: usize) -> io::Result<Option<Vec
     }
 }
 
+/// Writes `line` with `file` attached to its first bytes (`SCM_RIGHTS`), as the reply
+/// to `display` carries the console's socket.
+pub fn send_line_with_file(
+    stream: &mut std::os::unix::net::UnixStream,
+    line: &[u8],
+    file: std::os::fd::BorrowedFd<'_>,
+) -> io::Result<()> {
+    use std::io::{IoSlice, Write};
+    use std::mem::MaybeUninit;
+
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+
+    let files = [file];
+    let mut space = [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if !control.push(SendAncillaryMessage::ScmRights(&files)) {
+        return Err(io::Error::other("no room to attach the file"));
+    }
+    let sent = rustix::net::sendmsg(
+        &*stream,
+        &[IoSlice::new(line)],
+        &mut control,
+        SendFlags::NOSIGNAL,
+    )?;
+    stream.write_all(line.get(sent..).unwrap_or_default())?;
+    stream.flush()
+}
+
+/// Reads what is waiting on `stream` into `buffer`, with the file attached to it if
+/// any: `(bytes read, file)`. Extra files, which a well-behaved agent never sends, are
+/// closed. Files arrive close-on-exec.
+pub fn receive_with_file(
+    stream: &std::os::unix::net::UnixStream,
+    buffer: &mut [u8],
+) -> io::Result<(usize, Option<std::os::fd::OwnedFd>)> {
+    use std::io::IoSliceMut;
+    use std::mem::MaybeUninit;
+
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
+
+    let mut space = [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(4))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let received = rustix::net::recvmsg(
+        stream,
+        &mut [IoSliceMut::new(buffer)],
+        &mut control,
+        RecvFlags::CMSG_CLOEXEC,
+    )?;
+    let mut file = None;
+    for message in control.drain() {
+        if let RecvAncillaryMessage::ScmRights(files) = message {
+            for received in files {
+                if file.is_none() {
+                    file = Some(received);
+                }
+            }
+        }
+    }
+    Ok((received.bytes, file))
+}
+
 /// Error codes, for clients to act on; the message is for people.
 pub mod code {
     pub const UNKNOWN: &str = "unknown";

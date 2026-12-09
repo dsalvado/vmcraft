@@ -1,6 +1,7 @@
 //! The agent's side: one shared engine, one thread per connection.
 
 use std::io::{BufReader, ErrorKind, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::protocol::{
     MAX_REQUEST, PROTOCOL, availability_to_json, code, error_to_json, read_line,
+    send_line_with_file,
 };
 use crate::rest;
 
@@ -162,8 +164,8 @@ impl Server {
         let mut reader = BufReader::new(reader);
         let mut writer = stream;
         loop {
-            let reply = match read_line(&mut reader, MAX_REQUEST) {
-                Ok(Some(line)) => self.handle(&line),
+            let (reply, file) = match read_line(&mut reader, MAX_REQUEST) {
+                Ok(Some(line)) => self.answer_line(&line),
                 Ok(None) => return,
                 Err(e) if e.kind() == ErrorKind::InvalidData => {
                     let _ = send(
@@ -175,7 +177,16 @@ impl Server {
                 // Idle timeout, or the client went away.
                 Err(_) => return,
             };
-            if send(&mut writer, &reply).is_err() {
+            let sent = match file {
+                Some(file) => serde_json::to_vec(&reply)
+                    .map_err(std::io::Error::other)
+                    .and_then(|mut line| {
+                        line.push(b'\n');
+                        send_line_with_file(&mut writer, &line, file.as_fd())
+                    }),
+                None => send(&mut writer, &reply),
+            };
+            if sent.is_err() {
                 return;
             }
         }
@@ -197,7 +208,33 @@ impl Server {
         let _ = rest::write_response(&mut stream, &response);
     }
 
-    /// Answers one request line.
+    /// Answers one request line, with the console's socket attached for `display`.
+    fn answer_line(&self, line: &[u8]) -> (Value, Option<UnixStream>) {
+        let request = serde_json::from_slice::<Value>(line).unwrap_or(Value::Null);
+        if request.get("method").and_then(Value::as_str) != Some("display") {
+            return (self.handle(line), None);
+        }
+        let id = match request.get("id") {
+            Some(id @ Value::Number(_)) => id.clone(),
+            _ => Value::Null,
+        };
+        let Some(bundle) = request
+            .get("arguments")
+            .and_then(|a| a.get("bundle"))
+            .and_then(Value::as_str)
+        else {
+            return (bad_request(id, "display needs the VM's bundle"), None);
+        };
+        match self.engine().open_display(std::path::Path::new(bundle)) {
+            Ok(stream) => (reply(id, Ok(json!({"display": "dbus"}))), Some(stream)),
+            Err(e) => (
+                reply(id, Err(error_to_json(&CommandError::Failed(e.to_string())))),
+                None,
+            ),
+        }
+    }
+
+    /// Answers one request line (every method but `display`).
     pub fn handle(&self, line: &[u8]) -> Value {
         let Ok(request) = serde_json::from_slice::<Value>(line) else {
             return bad_request(Value::Null, "the request is not JSON");
@@ -244,7 +281,10 @@ impl Server {
                 reply(id, result.map_err(|e| error_to_json(&e)))
             }
             (Some("availability" | "run"), None) => bad_request(id, "command is required"),
-            _ => bad_request(id, "method must be hello, describe, availability or run"),
+            _ => bad_request(
+                id,
+                "method must be hello, describe, availability, run or display",
+            ),
         }
     }
 }

@@ -42,7 +42,7 @@ jobs:
       # iproute2 and nftables for the network helper's namespace test; polkitd so it
       # can ask polkit (D-Bus activated); gnome-keyring and dbus for the keyring test,
       # which runs its own private session; ssh for the cloud image test.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm ovmf iproute2 nftables polkitd gnome-keyring dbus openssh-client
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils swtpm ovmf iproute2 nftables polkitd gnome-keyring dbus openssh-client
       # A Debian cloud image for the cloud-init test, checked against Debian's sums and
       # cached until Debian publishes a new one.
       - run: mkdir -p "$RUNNER_TEMP/cloud" && curl -sfL -o cloud-image.sums https://cloud.debian.org/images/cloud/bookworm/latest/SHA512SUMS

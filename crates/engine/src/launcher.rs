@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use bundle::{Bundle, BundleError};
 use qmp::ga::{GaError, GuestAgent};
-use qmp::qapi::qmp::{StatusInfo, query_status, quit, system_powerdown};
+use qmp::qapi::qmp::{StatusInfo, add_client, query_status, quit, system_powerdown};
 use qmp::{Client, QmpError};
 use spec::{Firmware as SpecFirmware, SsdReport, VmSpec};
 
@@ -77,7 +77,18 @@ pub enum LaunchError {
     Template,
     #[error(transparent)]
     Link(#[from] crate::linked::LinkError),
+    #[error(
+        "this QEMU has no D-Bus display, so the VM runs without a console; install it (qemu-system-modules-opengl on Debian and Ubuntu) and restart the VM"
+    )]
+    NoDisplay,
+    #[error("the VM is not running")]
+    NotRunning,
+    #[error("the VM runs in another vmcraft process, which alone can reach it")]
+    RunningElsewhere,
 }
+
+/// The name QEMU files the display's socket under between `getfd` and `add_client`.
+const DISPLAY_FD: &str = "vmcraft_display";
 
 /// The guest agent's socket in a VM's runtime folder.
 pub const AGENT_SOCKET: &str = "agent.sock";
@@ -110,6 +121,8 @@ pub struct RunningVm {
     /// Port forwards Connect now added to the running VM's own NAT, as (adapter, guest
     /// port, host port); they last as long as this QEMU.
     connect_forwards: Vec<(String, u16, u16)>,
+    /// Whether QEMU runs its D-Bus display, so [`RunningVm::open_display`] can work.
+    dbus_display: bool,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
@@ -291,6 +304,7 @@ fn launch(
             .collect(),
         switch_dir: host.switch_dir(),
         qemu_version: host.qemu_version,
+        dbus_display: host.dbus_display,
         accel: host.accel_for(spec.arch),
         sandbox: host.sandbox,
         incoming,
@@ -345,11 +359,39 @@ fn launch(
         disk_nodes,
         networks: named_networks(spec),
         connect_forwards: Vec::new(),
+        dbus_display: host.dbus_display,
         _lock: lock,
     })
 }
 
 impl RunningVm {
+    /// A new peer-to-peer D-Bus connection to QEMU's display, for a console: vmcraft
+    /// makes a socket pair, hands QEMU one end over QMP (`getfd`, then `add_client`
+    /// with `@dbus-display`) and returns the other. Each call gives a connection of its
+    /// own; QEMU serves `org.qemu.Display1` on it. Nothing is listening anywhere, so
+    /// only whoever holds the returned socket reaches the display.
+    pub fn open_display(&mut self) -> Result<UnixStream, LaunchError> {
+        use std::os::fd::AsFd;
+
+        if !self.dbus_display {
+            return Err(LaunchError::NoDisplay);
+        }
+        let (ours, qemus) = UnixStream::pair().map_err(|e| io(&self.runtime_dir, &e))?;
+        self.qmp.execute_with_fd(
+            "getfd",
+            serde_json::json!({"fdname": DISPLAY_FD}),
+            qemus.as_fd(),
+        )?;
+        drop(qemus);
+        self.qmp.execute(&add_client {
+            protocol: "@dbus-display".into(),
+            fdname: DISPLAY_FD.into(),
+            skipauth: None,
+            tls: None,
+        })?;
+        Ok(ours)
+    }
+
     /// The QMP connection, for commands this type doesn't wrap.
     pub fn qmp(&mut self) -> &mut Client<UnixStream> {
         &mut self.qmp

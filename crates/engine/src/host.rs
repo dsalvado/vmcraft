@@ -17,6 +17,10 @@ pub struct Host {
     pub qemu_img: Option<PathBuf>,
     /// The installed QEMU's version, used to pin new VMs' machine version.
     pub qemu_version: Option<(u32, u32)>,
+    /// Whether QEMU has its D-Bus display (`-display dbus`), which the console uses. On
+    /// Debian and Ubuntu it comes in `qemu-system-modules-opengl`; without it VMs run
+    /// headless.
+    pub dbus_display: bool,
     pub swtpm: Option<PathBuf>,
     pub firmware: Vec<Firmware>,
     /// Whether `/dev/kvm` can be opened by this user.
@@ -79,6 +83,7 @@ impl Host {
         let qemu_x86_64 = find_program("qemu-system-x86_64");
         Self {
             qemu_version: qemu_x86_64.as_deref().and_then(qemu_version),
+            dbus_display: qemu_x86_64.as_deref().is_some_and(has_dbus_display),
             qemu_x86_64,
             qemu_aarch64: find_program("qemu-system-aarch64"),
             qemu_img: find_program("qemu-img"),
@@ -118,6 +123,7 @@ impl Host {
             qemu_aarch64: None,
             qemu_img: None,
             qemu_version: None,
+            dbus_display: false,
             swtpm: None,
             firmware: Vec::new(),
             kvm: false,
@@ -259,6 +265,19 @@ pub fn qemu_version(program: &Path) -> Option<(u32, u32)> {
     parse_qemu_version(&String::from_utf8_lossy(&output.stdout))
 }
 
+/// Whether `program` lists the D-Bus display among its displays (`-display help`).
+pub fn has_dbus_display(program: &Path) -> bool {
+    Command::new(program)
+        .args(["-display", "help"])
+        .output()
+        .is_ok_and(|output| lists_dbus_display(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Whether `-display help`'s output names `dbus`, one display per line.
+pub fn lists_dbus_display(text: &str) -> bool {
+    text.lines().any(|line| line.trim() == "dbus")
+}
+
 pub fn parse_qemu_version(text: &str) -> Option<(u32, u32)> {
     let rest = text.split("version ").nth(1)?;
     let number = rest.split_whitespace().next()?;
@@ -321,6 +340,11 @@ mod tests {
             Some((10, 1))
         );
         assert_eq!(parse_qemu_version("something else"), None);
+        let displays = "Available display backend types:\nnone\ngtk\nspice-app\ndbus\n";
+        assert!(lists_dbus_display(displays));
+        assert!(!lists_dbus_display(
+            "Available display backend types:\nnone\ndbus-x\n"
+        ));
         assert_eq!(parse_qemu_version("version x.y"), None);
     }
 

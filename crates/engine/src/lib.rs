@@ -131,6 +131,23 @@ mod engine_state {
             &self.switches
         }
 
+        /// A new D-Bus connection to the display of the VM at `bundle`, which this
+        /// engine runs ([`RunningVm::open_display`]). For the console: front ends in
+        /// this process take it directly, others through the host agent.
+        #[cfg(unix)]
+        pub fn open_display(
+            &mut self,
+            bundle: &std::path::Path,
+        ) -> Result<std::os::unix::net::UnixStream, LaunchError> {
+            let id = bundle::Bundle::open(bundle)?.spec().id;
+            if self.is_running_elsewhere(&id) {
+                return Err(LaunchError::RunningElsewhere);
+            }
+            self.running_mut(&id)
+                .ok_or(LaunchError::NotRunning)?
+                .open_display()
+        }
+
         pub(crate) fn running_mut(&mut self, id: &Uuid) -> Option<&mut RunningVm> {
             self.running.get_mut(id)
         }

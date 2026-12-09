@@ -8,7 +8,9 @@ use std::time::Duration;
 use engine::commands::{Availability, CommandError};
 use serde_json::{Map, Value, json};
 
-use crate::protocol::{MAX_REPLY, PROTOCOL, availability_from_json, error_from_json, read_line};
+use crate::protocol::{
+    MAX_REPLY, PROTOCOL, availability_from_json, error_from_json, read_line, receive_with_file,
+};
 
 /// How long a reply may take. Powering a VM off waits for QEMU to exit.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -102,6 +104,55 @@ impl Client {
             .map_err(|e| ClientError::Refused(error_from_json(&e).to_string()))?;
         availability_from_json(&value)
             .ok_or_else(|| ClientError::BadReply("unknown availability".into()))
+    }
+
+    /// A D-Bus connection to the display of the VM at `bundle`, which the agent runs:
+    /// the socket comes attached to the reply ([`engine::Engine::open_display`]).
+    pub fn open_display(&mut self, bundle: &Path) -> Result<UnixStream, ClientError> {
+        if !self.reader.buffer().is_empty() {
+            return Err(ClientError::BadReply(
+                "the agent sent more than was asked for".into(),
+            ));
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        let bundle = bundle
+            .to_str()
+            .ok_or_else(|| ClientError::Refused("the bundle's path is not UTF-8".into()))?;
+        let request = json!({"id": id, "method": "display", "arguments": {"bundle": bundle}});
+        let mut line =
+            serde_json::to_vec(&request).map_err(|e| ClientError::BadReply(e.to_string()))?;
+        line.push(b'\n');
+        self.writer.write_all(&line)?;
+        self.writer.flush()?;
+
+        // The socket comes with the reply's first bytes, which a plain read would drop.
+        let mut first = vec![0_u8; 64 * 1024];
+        let (read, file) = receive_with_file(self.reader.get_ref(), &mut first)?;
+        if read == 0 {
+            return Err(ClientError::BadReply(
+                "the agent closed the connection".into(),
+            ));
+        }
+        first.truncate(read);
+        let line = if first.ends_with(b"\n") {
+            first.pop();
+            first
+        } else {
+            let mut whole = std::io::Read::chain(&first[..], &mut self.reader);
+            read_line(&mut whole, MAX_REPLY)?
+                .ok_or_else(|| ClientError::BadReply("the agent closed the connection".into()))?
+        };
+        let reply: Value =
+            serde_json::from_slice(&line).map_err(|e| ClientError::BadReply(e.to_string()))?;
+        if let Some(error) = reply.get("error") {
+            return Err(ClientError::Refused(error_from_json(error).to_string()));
+        }
+        if reply.get("id") != Some(&json!(id)) || reply.get("result").is_none() {
+            return Err(ClientError::BadReply("not the reply to display".into()));
+        }
+        file.map(UnixStream::from)
+            .ok_or_else(|| ClientError::BadReply("the display's socket didn't come".into()))
     }
 
     /// Every command the agent offers, as [`engine::commands::Registry::describe`].

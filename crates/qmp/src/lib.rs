@@ -125,6 +125,44 @@ impl Client<std::os::unix::net::UnixStream> {
             .map_err(|e| QmpError::Io(e.to_string()))?;
         Self::handshake(stream)
     }
+
+    /// Runs command `name` with `fd` attached to it (`SCM_RIGHTS`), as `getfd` and
+    /// `add-fd` take one: QEMU keeps its own copy, and the caller's stays open.
+    pub fn execute_with_fd(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        fd: std::os::fd::BorrowedFd<'_>,
+    ) -> Result<Value, QmpError> {
+        use std::io::IoSlice;
+        use std::mem::MaybeUninit;
+
+        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+
+        if !matches!(name, "getfd" | "add-fd") {
+            return Err(QmpError::BadCommandName(name.to_owned()));
+        }
+        let (id, line) = self.request(name, arguments)?;
+        let fds = [fd];
+        let mut space = [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+            return Err(QmpError::Io("no room to attach the file".into()));
+        }
+        let sent = rustix::net::sendmsg(
+            &self.stream,
+            &[IoSlice::new(&line)],
+            &mut control,
+            SendFlags::NOSIGNAL,
+        )
+        .map_err(|e| {
+            let error = std::io::Error::from(e);
+            self.io_failure(&error)
+        })?;
+        // The file went with the first bytes; the rest of the line follows plainly.
+        self.write_all(line.get(sent..).unwrap_or_default())?;
+        self.await_reply(id, name)
+    }
 }
 
 impl<S: Read + Write> Client<S> {
@@ -211,6 +249,13 @@ impl<S: Read + Write> Client<S> {
     }
 
     fn run(&mut self, name: &str, arguments: Value) -> Result<Value, QmpError> {
+        let (id, line) = self.request(name, arguments)?;
+        self.write_all(&line)?;
+        self.await_reply(id, name)
+    }
+
+    /// The next command's id and its line, newline included.
+    fn request(&mut self, name: &str, arguments: Value) -> Result<(u64, Vec<u8>), QmpError> {
         self.check_usable()?;
         let id = self.next_id;
         self.next_id = id.saturating_add(1);
@@ -223,8 +268,11 @@ impl<S: Read + Write> Client<S> {
         let mut line =
             serde_json::to_vec(&request).map_err(|e| QmpError::Protocol(e.to_string()))?;
         line.push(b'\n');
-        self.write_all(&line)?;
+        Ok((id, line))
+    }
 
+    /// Reads until the reply to command `id`, queueing events that come first.
+    fn await_reply(&mut self, id: u64, name: &str) -> Result<Value, QmpError> {
         loop {
             let message = self.read_message()?;
             match classify(message)? {

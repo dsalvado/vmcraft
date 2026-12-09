@@ -692,14 +692,40 @@ first with `backing: null`, every layer under the VM's own image read-only, and 
 layer's `backing` naming the node below. QEMU therefore never opens a file named inside
 a qcow2 header, even if one changes after `verify_files`; linked clones (M1.8) rely on
 this for bases outside the bundle. Node names come from the disk's place (`d0`, `d0f`,
-`d0b1`, ...), within QEMU's 31-character limit; devices keep the disk's id. QEMU runs headless (the
-viewer is M3) under `-sandbox` (seccomp: no spawning, no privilege changes). Bridged,
+`d0b1`, ...), within QEMU's 31-character limit; devices keep the disk's id. QEMU runs under
+`-sandbox` (seccomp: no spawning, no privilege changes), with its display as described in
+"Console" below. Bridged,
 host-only and private networks are refused until M2; NAT uses QEMU's user networking
 until vmcraft's own NAT. The psABI baselines `x86-64-v2/v3/v4` map to the QEMU models
 with those features. Per-VM sockets and logs live in `$XDG_RUNTIME_DIR/vmcraft/<id>`
 (mode 0700); a second start of a running VM is refused. Dropping a `RunningVm` kills
 QEMU and swtpm, so vmcraft never leaves processes behind. Minimum QEMU: 6.2 (JSON
 `-device`); tested with 8.2.
+
+## Console
+
+Every VM has a display device (device layout 4, M3.1): virtio-vga for Linux and BSD
+guests (VGA-compatible, so firmware and installers show), the standard VGA for Windows
+and other guests until M4 installs virtio-gpu drivers, virtio-gpu on Arm. Every VM also
+has a USB controller (`usb_ctl`, qemu-xhci) with a tablet for absolute pointing, plus a
+USB keyboard on Arm, which has no PS/2.
+
+QEMU shows the display through its D-Bus display in peer-to-peer mode
+(`-display dbus,p2p=yes`): it joins no bus and listens nowhere. `RunningVm::open_display`
+makes a socket pair and hands QEMU one end over QMP: `getfd` with the socket attached
+(`qmp::Client::execute_with_fd`, `SCM_RIGHTS` through rustix; only `getfd` and `add-fd`
+may carry a file), then `add_client` with protocol `@dbus-display`. QEMU then serves
+`org.qemu.Display1` on the other end, which the caller keeps. Each call gives a
+connection of its own, so only whoever holds a socket reaches the display.
+`Engine::open_display(bundle)` does this for a VM the engine runs. The host agent's
+`display` method does it for front ends in other processes, passing the socket with its
+reply the way `netd` passes macvtaps (`agent::Client::open_display`). It isn't on the
+REST API, which can't carry files.
+
+`Host::dbus_display` records whether QEMU lists `dbus` under `-display help`. On Debian
+and Ubuntu it comes in `qemu-system-modules-opengl`, which craft-launcher must install
+with QEMU. Without it VMs run headless (`-display none`) with the same devices, and
+`open_display` says what to install. M3.2 onward builds the console on this connection.
 
 ## Commands
 
@@ -747,7 +773,8 @@ group so a terminal's Ctrl+C reaches vmcraft rather than killing QEMU outright.
 so VMs keep running after the command or window that started them is gone. It serves
 the JSON control channel on `$XDG_RUNTIME_DIR/vmcraft/agent.sock`: one JSON object per
 line each way, methods `hello` (versions and protocol number), `describe`,
-`availability` and `run`. Replies carry the request's `id` and either `result` or
+`availability`, `run` and `display` (the console's socket, attached to the reply; see
+"Console"). Replies carry the request's `id` and either `result` or
 `error` with a code (`unknown`, `not-implemented`, `disabled`, `bad-arguments`,
 `failed`, `bad-request`), so clients rebuild the same `CommandError` a local run gives.
 

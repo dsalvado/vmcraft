@@ -17,7 +17,11 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["net"] }
+
 [dev-dependencies]
+rustix = { workspace = true, features = ["net"] }
 tempfile.workspace = true
 
 [lints]

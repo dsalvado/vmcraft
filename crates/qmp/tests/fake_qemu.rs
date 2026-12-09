@@ -327,3 +327,51 @@ fn raw_command_names_are_checked() {
     );
     fake.join().unwrap();
 }
+
+#[test]
+fn a_file_goes_with_getfd() {
+    use std::io::{IoSliceMut, Read};
+    use std::mem::MaybeUninit;
+    use std::os::fd::AsFd;
+
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
+
+    let (mut ours, theirs) = UnixStream::pair().unwrap();
+    let (mut client, fake) = connected(|f| {
+        let mut line = vec![0_u8; 4096];
+        let mut space = [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = RecvAncillaryBuffer::new(&mut space);
+        let got = rustix::net::recvmsg(
+            &f.writer,
+            &mut [IoSliceMut::new(&mut line)],
+            &mut control,
+            RecvFlags::empty(),
+        )
+        .unwrap();
+        let mut files = Vec::new();
+        for message in control.drain() {
+            if let RecvAncillaryMessage::ScmRights(fds) = message {
+                files.extend(fds);
+            }
+        }
+        let request: Value = serde_json::from_slice(&line[..got.bytes]).unwrap();
+        assert_eq!(request["execute"], "getfd");
+        assert_eq!(request["arguments"]["fdname"], "display");
+        let [file] = <[_; 1]>::try_from(files).unwrap();
+        let mut received = UnixStream::from(file);
+        received.write_all(b"from QEMU").unwrap();
+        let id = request["id"].as_u64().unwrap();
+        f.send(&json!({"return": {}, "id": id}).to_string());
+    });
+    client
+        .execute_with_fd("getfd", json!({"fdname": "display"}), theirs.as_fd())
+        .unwrap();
+    drop(theirs);
+    let mut text = String::new();
+    ours.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    ours.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "from QEMU");
+    let refused = client.execute_with_fd("quit", json!({}), ours.as_fd());
+    assert!(matches!(refused, Err(QmpError::BadCommandName(_))));
+    fake.join().unwrap();
+}

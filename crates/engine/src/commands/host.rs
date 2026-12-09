@@ -65,6 +65,7 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "qemu_version": host.qemu_version.map(|(major, minor)| format!("{major}.{minor}")),
         "swtpm": host.swtpm,
         "kvm": host.kvm,
+        "dbus_display": host.dbus_display,
         "firmware": host.firmware.iter().map(|f| json!({
             "name": f.name,
             "description": f.description,

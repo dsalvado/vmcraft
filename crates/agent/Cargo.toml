@@ -17,9 +17,14 @@ vm-core.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 httparse.workspace = true
+rustix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The display test talks to QEMU's D-Bus display as the console will.
+zbus = { workspace = true, features = ["p2p"] }
 
 [lints]
 workspace = true

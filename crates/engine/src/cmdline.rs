@@ -65,6 +65,9 @@ pub struct Launch<'a> {
     pub switch_dir: PathBuf,
     /// The installed QEMU's version, for options that were renamed.
     pub qemu_version: Option<(u32, u32)>,
+    /// Whether QEMU has its D-Bus display ([`crate::host::Host::dbus_display`]): the
+    /// console connects to it. Without it the VM runs headless with the same devices.
+    pub dbus_display: bool,
     pub accel: Accel,
     /// Run QEMU under its seccomp sandbox.
     pub sandbox: bool,
@@ -93,7 +96,14 @@ pub enum CmdlineError {
 /// - 2: M2.1 adds the guest agent's virtio-serial port.
 /// - 3: M2.10a adds the serial port (COM1): cloud images send their boot loader and
 ///   console there, and Debian's hang without one.
-pub const DEVICE_LAYOUT: u32 = 3;
+/// - 4: M3.1 adds the display device and a USB controller with a tablet (and, on Arm, a
+///   keyboard) for the console.
+pub const DEVICE_LAYOUT: u32 = 4;
+
+/// The display device's id; QEMU's D-Bus display shows its console.
+pub const DISPLAY_DEVICE: &str = "display_0";
+/// The USB controller the tablet (and keyboard) hang off.
+pub const USB_CONTROLLER: &str = "usb_ctl";
 
 /// The chardev behind the guest agent's port. Ids with `_` can't clash with spec device
 /// ids, which never contain one.
@@ -124,9 +134,14 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     }
     args.push("-msg");
     args.push("timestamp=on");
-    // The viewer arrives in M3; until then VMs run headless.
+    // The console reaches the display over D-Bus, through a socket vmcraft hands QEMU
+    // over QMP (`add_client`), so QEMU opens no window and joins no bus.
     args.push("-display");
-    args.push("none");
+    args.push(if launch.dbus_display {
+        "dbus,p2p=yes"
+    } else {
+        "none"
+    });
     if launch.sandbox {
         args.push("-sandbox");
         args.push("on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny");
@@ -163,6 +178,7 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     network(&mut args, launch)?;
     guest_agent(&mut args, launch)?;
     serial(&mut args, launch)?;
+    display(&mut args, launch);
     tpm(&mut args, launch)?;
     Ok(args.0)
 }
@@ -221,6 +237,36 @@ fn serial(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
     args.push("-serial");
     args.push(format!("chardev:{SERIAL_CHARDEV}"));
     Ok(())
+}
+
+/// The display device and pointing devices. virtio-vga (VGA-compatible, so firmware
+/// and installers show too) for Linux and BSD guests; the standard VGA for Windows and
+/// others until M4 installs virtio-gpu drivers; virtio-gpu on Arm, which has no VGA. A
+/// USB tablet gives absolute pointing, so the guest's pointer follows the host's; Arm
+/// gets a USB keyboard too, having no PS/2.
+fn display(args: &mut Args, launch: &Launch<'_>) {
+    let spec = launch.spec;
+    let device = match (spec.arch, &spec.guest.family) {
+        (Arch::Aarch64, _) => "virtio-gpu-pci",
+        (Arch::X86_64, GuestFamily::Linux | GuestFamily::Bsd) => "virtio-vga",
+        (Arch::X86_64, _) => "VGA",
+    };
+    args.json("-device", &json!({"driver": device, "id": DISPLAY_DEVICE}));
+    args.json(
+        "-device",
+        &json!({"driver": "qemu-xhci", "id": USB_CONTROLLER}),
+    );
+    let bus = format!("{USB_CONTROLLER}.0");
+    args.json(
+        "-device",
+        &json!({"driver": "usb-tablet", "id": "usb_tablet", "bus": bus}),
+    );
+    if spec.arch == Arch::Aarch64 {
+        args.json(
+            "-device",
+            &json!({"driver": "usb-kbd", "id": "usb_keyboard", "bus": bus}),
+        );
+    }
 }
 
 #[derive(Default)]
@@ -628,6 +674,7 @@ mod tests {
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
+            dbus_display: true,
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -688,6 +735,9 @@ mod tests {
                 "e1000e",
                 "virtio-serial-pci",
                 "virtserialport",
+                "VGA",
+                "qemu-xhci",
+                "usb-tablet",
                 "tpm-crb"
             ]
         );
@@ -789,6 +839,42 @@ mod tests {
     }
 
     #[test]
+    fn the_console_gets_a_display_the_guest_can_drive() {
+        let display = |family: &str, dbus: bool| {
+            let spec = spec_with(|v| v["guest"]["family"] = json!(family));
+            let fw = firmware(true);
+            let mut launch = launch_for(&spec, &fw);
+            launch.dbus_display = dbus;
+            let args: Vec<String> = qemu_args(&launch)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect();
+            let devices = json_values(&args, "-device");
+            let device = devices
+                .iter()
+                .find(|d| d["id"] == DISPLAY_DEVICE)
+                .map(|d| d["driver"].as_str().unwrap().to_owned());
+            let tablet = devices
+                .iter()
+                .any(|d| d["driver"] == "usb-tablet" && d["bus"] == "usb_ctl.0");
+            (values(&args, "-display").join(" "), device, tablet)
+        };
+        assert_eq!(
+            display("linux", true),
+            ("dbus,p2p=yes".into(), Some("virtio-vga".into()), true)
+        );
+        assert_eq!(display("bsd", true).1.as_deref(), Some("virtio-vga"));
+        assert_eq!(display("windows", true).1.as_deref(), Some("VGA"));
+        // Without the D-Bus display: headless, with the same devices, so a saved state
+        // still loads once it is installed.
+        assert_eq!(
+            display("linux", false),
+            ("none".into(), Some("virtio-vga".into()), true)
+        );
+    }
+
+    #[test]
     fn paths_with_commas_cannot_inject_options() {
         let spec = spec_with(|_| {});
         let args = args_for(&spec, &firmware(false), Accel::Kvm).unwrap();
@@ -860,6 +946,7 @@ mod tests {
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
+            dbus_display: true,
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -946,6 +1033,7 @@ mod tests {
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
+            dbus_display: true,
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -1076,6 +1164,10 @@ mod tests {
                 "e1000e",
                 "virtio-serial-pci",
                 "virtserialport",
+                "virtio-gpu-pci",
+                "qemu-xhci",
+                "usb-tablet",
+                "usb-kbd",
                 "tpm-tis-device"
             ]
         );

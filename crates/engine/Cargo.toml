@@ -40,3 +40,7 @@ workspace = true
 # The network helper's client, for the setup's status.
 netd.workspace = true
 nix.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The display test talks to QEMU's D-Bus display as the console will.
+zbus = { workspace = true, features = ["p2p"] }
