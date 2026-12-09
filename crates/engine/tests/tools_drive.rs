@@ -1,0 +1,91 @@
+//! The tools drive on real QEMU: every VM starts with it empty, and `vm.tools-disk`
+//! puts guest tools in and takes them out while the VM runs. Needs QEMU, so the test
+//! is ignored by default; CI's `qemu` job runs it.
+
+// This whole file is test code; clippy.toml's test exemptions only cover #[test] fns.
+#![cfg(target_os = "linux")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use bundle::Bundle;
+use engine::guest_tools::VirtioWin;
+use engine::host::Host;
+use serde_json::{Value, json};
+use spec::VmSpec;
+use tempfile::TempDir;
+
+const SPEC: &str = include_str!("../../spec/tests/data/v1-windows-11.json");
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn guest_tools_go_in_and_out_of_a_running_vm() {
+    let dir = TempDir::new().unwrap();
+    // A diskless VM sitting in SeaBIOS, with a CD/DVD drive of its own.
+    let mut value: Value = serde_json::from_str(SPEC).unwrap();
+    value["memory_mib"] = json!(256);
+    value["cpu"] = json!({"count": 1, "model": "max"});
+    value["cdroms"] = json!([{"id": "cd0"}]);
+    value["disks"] = json!([]);
+    value["firmware"] = json!({"type": "bios"});
+    value["tpm"] = json!(false);
+    let spec = VmSpec::from_json(&value.to_string()).unwrap();
+    let bundle = Bundle::create(&dir.path().join("Tools.vmcraft"), spec).unwrap();
+
+    // A stand-in for virtio-win: QEMU only needs a readable image.
+    let iso = dir.path().join("virtio-win.iso");
+    std::fs::write(
+        &iso,
+        seed::iso::image("TOOLS", &[("README", b"tools")]).unwrap(),
+    )
+    .unwrap();
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    host.virtio_win = Ok(VirtioWin {
+        path: iso.clone(),
+        version: [0, 1, 285],
+        installer: true,
+    });
+    let mut engine = engine::Engine::new(host);
+    let registry = engine::commands::Registry::default();
+    let run = |engine: &mut engine::Engine, id: &str, arguments: Value| {
+        registry.run(engine, id, arguments.as_object().unwrap())
+    };
+    let vm = json!({"bundle": bundle.root()});
+    let with = |disk: &str| json!({"bundle": bundle.root(), "disk": disk});
+
+    assert!(
+        run(&mut engine, "vm.tools-disk", vm.clone()).is_err(),
+        "not running"
+    );
+    run(&mut engine, "vm.power-on", vm.clone()).unwrap();
+    let said = run(&mut engine, "vm.tools-disk", vm.clone()).unwrap();
+    assert_eq!(said, json!({"tools_disk": null}), "empty at start");
+
+    let said = run(&mut engine, "vm.tools-disk", with("virtio-win")).unwrap();
+    assert_eq!(said, json!({"tools_disk": iso}));
+    // In again: replaced, not refused.
+    let said = run(&mut engine, "vm.tools-disk", with("virtio-win")).unwrap();
+    assert_eq!(said, json!({"tools_disk": iso}));
+    let said = run(&mut engine, "vm.tools-disk", with("none")).unwrap();
+    assert_eq!(said, json!({"tools_disk": null}));
+    let said = run(&mut engine, "vm.tools-disk", with("none")).unwrap();
+    assert_eq!(
+        said,
+        json!({"tools_disk": null}),
+        "emptying an empty drive is fine"
+    );
+
+    // Without virtio-win on the host, it says why.
+    engine.host.virtio_win = Err("No virtio-win ISO was found.".into());
+    let refused = run(&mut engine, "vm.tools-disk", with("virtio-win"))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("No virtio-win"), "{refused}");
+    run(&mut engine, "vm.power-off", vm).unwrap();
+}

@@ -644,7 +644,8 @@ state itself.
 A saved state loads only into the same devices. Every VM gets devices beyond its spec
 (the SCSI controller, the guest agent port, the serial port), so `cmdline::DEVICE_LAYOUT`
 numbers that set and is raised whenever it changes (2 since M2.1's guest agent port, 3
-since M2.10a's serial port). A cloud-init seed is part of the VM from its creation, so
+since M2.10a's serial port, up to 7 since M4.2's tools drive; the list is in
+`cmdline.rs`). A cloud-init seed is part of the VM from its creation, so
 it never differs between a save and a resume. Suspend records and snapshots
 with memory store it (`devices`; records from before are layout 1). Resuming a state
 of another layout is refused (`LaunchError::OtherDevices`, discard the saved state);
@@ -705,6 +706,16 @@ the top folder, with Joliet's names when the image has them. The image is hostil
 bounded number of descriptors, 2048-byte blocks, the folder within the volume and read
 to at most 256 KiB, every record within its sector and folder, names holding a
 separator or control character dropped. It never reads file contents.
+
+Every VM has an empty tools CD/DVD drive, `tools_cd` (device layout 7, M4.2), after its
+own drives: on x86 the first SATA port the spec leaves free, since Windows Setup reads
+SATA without drivers, and on Arm a SCSI drive (Arm VMs now always have the SCSI
+controller). A VM whose disks and drives take all six SATA ports has none, and
+`cmdline::tools_drive` says why. It is never in the spec and never booted from.
+`vm.tools-disk` puts virtio-win in it (`blockdev-change-medium`, read-only, forced past
+a guest's tray lock), empties it (`eject`, forced), or says what is in it, read from
+`query-block` (only the drive's own entry; its file name bounded). A VM started before
+layout 7 has no such drive, and the command says to restart it.
 
 ## Launching a VM
 

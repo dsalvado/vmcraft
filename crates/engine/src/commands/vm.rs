@@ -57,6 +57,15 @@ const DROP_FILE_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const TOOLS_DISK_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::optional(
+        "disk",
+        ParamKind::Choice(&["virtio-win", "none"]),
+        "What to put in the tools drive: virtio-win (drivers, guest agent and spice-vdagent for Windows guests), or none to empty it. Leave it out to say what is in it.",
+    ),
+];
+
 const CANCEL_TRANSFER_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::required(
@@ -345,6 +354,15 @@ pub fn commands() -> Vec<Command> {
             params: &[BUNDLE],
             enabled: when_running,
             implementation: Implementation::Ready(send_ctrl_alt_del),
+        },
+        Command {
+            id: "vm.tools-disk",
+            label: "Tools Disk",
+            description: "Puts the guest tools disk in the running VM's tools drive, or empties it, without a restart; says what is in it.",
+            shortcut: None,
+            params: TOOLS_DISK_PARAMS,
+            enabled: when_running,
+            implementation: Implementation::Ready(tools_disk),
         },
         Command {
             id: "vm.microphone",
@@ -1291,6 +1309,43 @@ fn send_ctrl_alt_del(engine: &mut Engine, params: &Params) -> Output {
         .send_ctrl_alt_del()
         .map_err(CommandError::failed)?;
     Ok(json!({}))
+}
+
+/// Puts guest tools in the running VM's tools drive, or empties it; says what is in it.
+fn tools_disk(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let spec = bundle.spec();
+    let id = spec.id;
+    if engine.is_running_elsewhere(&id) {
+        return Err(CommandError::Disabled(ELSEWHERE.into()));
+    }
+    if let Err(why) = crate::cmdline::tools_drive(spec) {
+        return Err(CommandError::Disabled(format!(
+            "This VM has no tools drive: {why}."
+        )));
+    }
+    let iso = match params.text("disk") {
+        Some("virtio-win") => Some(
+            engine
+                .host
+                .virtio_win
+                .as_ref()
+                .map(|iso| iso.path.clone())
+                .map_err(|why| CommandError::Failed(why.clone()))?,
+        ),
+        _ => None,
+    };
+    let vm = engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
+    match (params.text("disk"), iso) {
+        (_, Some(iso)) => vm.insert_tools(&iso),
+        (Some(_), None) => vm.eject_tools(),
+        (None, None) => Ok(()),
+    }
+    .map_err(CommandError::failed)?;
+    let media = vm.tools_media().map_err(CommandError::failed)?;
+    Ok(json!({"tools_disk": media}))
 }
 
 /// Checks the VM runs here, so its serial port can be opened.

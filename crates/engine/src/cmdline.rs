@@ -106,10 +106,34 @@ pub enum CmdlineError {
 /// - 5: M3.6 adds the clipboard agent's port (`com.redhat.spice.0`) to VMs that have
 ///   it ([`clipboard_port`]).
 /// - 6: M3.7 adds the sound card (an HDA controller and codec).
+/// - 7: M4.2 adds the empty tools CD/DVD drive ([`TOOLS_DRIVE`]), and on Arm the SCSI
+///   controller it is on.
 ///
 /// Devices that follow the spec (the clipboard port, the microphone) need no number of
 /// their own: a saved state keeps the spec it was saved with.
-pub const DEVICE_LAYOUT: u32 = 6;
+pub const DEVICE_LAYOUT: u32 = 7;
+
+/// The tools CD/DVD drive's device id: empty at start, guest tools go in while the VM
+/// runs (`vm.tools-disk`). Spec ids can't hold `_`, so it never clashes with a drive of
+/// the spec's.
+pub const TOOLS_DRIVE: &str = "tools_cd";
+
+/// Where the VM's tools drive goes: on x86 the first SATA port the spec leaves free
+/// (Windows Setup reads SATA without drivers), on Arm the SCSI controller; or why the
+/// VM has none.
+pub fn tools_drive(spec: &VmSpec) -> Result<String, String> {
+    if spec.arch == Arch::Aarch64 {
+        return Ok("scsi0.0".into());
+    }
+    let used = spec.disks.iter().filter(|d| d.bus == DiskBus::Sata).count() + spec.cdroms.len();
+    if used < SATA_PORTS {
+        Ok(format!("ide.{used}"))
+    } else {
+        Err(format!(
+            "its {SATA_PORTS} SATA ports are taken by its disks and CD/DVD drives"
+        ))
+    }
+}
 
 /// The sound card's controller id.
 pub const SOUND_CONTROLLER: &str = "sound_ctl";
@@ -519,8 +543,8 @@ pub fn qemu_cpu_model(model: &str) -> &str {
 fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
     let spec = launch.spec;
     let arm = spec.arch == Arch::Aarch64;
-    let needs_scsi =
-        spec.disks.iter().any(|d| d.bus == DiskBus::VirtioScsi) || (arm && !spec.cdroms.is_empty());
+    // On Arm the CD/DVD drives, the tools drive among them, are SCSI.
+    let needs_scsi = spec.disks.iter().any(|d| d.bus == DiskBus::VirtioScsi) || arm;
     if needs_scsi {
         args.json(
             "-device",
@@ -637,6 +661,15 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
             object.insert("bootindex".into(), json!(order));
         }
         args.json("-device", &device);
+    }
+
+    // The tools drive, empty, after the spec's own drives.
+    if let Ok(bus) = tools_drive(spec) {
+        let driver = if arm { "scsi-cd" } else { "ide-cd" };
+        args.json(
+            "-device",
+            &json!({"driver": driver, "bus": bus, "id": TOOLS_DRIVE}),
+        );
     }
 
     if let Some(seed) = &launch.seed {
@@ -838,6 +871,39 @@ mod tests {
     }
 
     #[test]
+    fn every_vm_has_an_empty_tools_drive_after_its_own() {
+        let tools = |spec: &VmSpec| {
+            let args = args_for(spec, &firmware(true), Accel::Kvm).unwrap();
+            json_values(&args, "-device")
+                .into_iter()
+                .find(|d| d["id"] == TOOLS_DRIVE)
+        };
+        // One CD/DVD drive on ide.0: the tools drive is on ide.1, with no media.
+        let spec = spec_with(|_| {});
+        assert_eq!(
+            tools(&spec),
+            Some(json!({"driver": "ide-cd", "bus": "ide.1", "id": TOOLS_DRIVE}))
+        );
+        assert_eq!(tools_drive(&spec), Ok("ide.1".into()));
+        // SATA disks take ports too.
+        let spec = spec_with(|v| {
+            v["disks"][0]["bus"] = json!("sata");
+            v["cdroms"] = json!([{"id": "cd0"}, {"id": "cd1"}]);
+        });
+        assert_eq!(tools(&spec).unwrap()["bus"], "ide.3");
+        // Every port taken: no tools drive, and why.
+        let spec = spec_with(|v| {
+            v["disks"] = json!([
+                {"id": "disk0", "file": "disks/disk0.qcow2", "bus": "sata"},
+                {"id": "disk1", "file": "disks/disk1.qcow2", "bus": "sata"}
+            ]);
+            v["cdroms"] = json!([{"id": "cd0"}, {"id": "cd1"}, {"id": "cd2"}, {"id": "cd3"}]);
+        });
+        assert_eq!(tools(&spec), None);
+        assert!(tools_drive(&spec).unwrap_err().contains("SATA ports"));
+    }
+
+    #[test]
     fn a_windows_11_vm() {
         let spec = spec_with(|_| {});
         let args = args_for(&spec, &firmware(true), Accel::Kvm).unwrap();
@@ -873,6 +939,7 @@ mod tests {
                 "virtio-scsi-pci",
                 "scsi-hd",
                 "ide-cd",
+                "ide-cd",
                 "e1000e",
                 "virtio-serial-pci",
                 "virtserialport",
@@ -887,7 +954,9 @@ mod tests {
         assert_eq!(devices[1]["rotation_rate"], 1);
         assert_eq!(devices[1]["bootindex"], 1);
         assert_eq!(devices[2]["bootindex"], 2);
-        assert_eq!(devices[3]["mac"], "52:54:00:3a:9c:01");
+        assert_eq!(devices[3]["id"], TOOLS_DRIVE);
+        assert!(devices[3].get("bootindex").is_none(), "never booted from");
+        assert_eq!(devices[4]["mac"], "52:54:00:3a:9c:01");
         assert_eq!(values(&args, "-netdev"), ["user,id=net0"]);
     }
 
@@ -1440,6 +1509,7 @@ mod tests {
             [
                 "virtio-scsi-pci",
                 "virtio-blk-pci",
+                "scsi-cd",
                 "scsi-cd",
                 "e1000e",
                 "virtio-serial-pci",
