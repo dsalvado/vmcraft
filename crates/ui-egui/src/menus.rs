@@ -46,6 +46,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             SEPARATOR,
             "view.summary",
             "view.fit-console",
+            "view.autofit-guest",
             "view.full-screen-console",
         ],
     ),
@@ -107,11 +108,23 @@ pub const SUMMARY: &[&str] = &[
 /// The buttons above a VM's console.
 pub const CONSOLE: &[&str] = &[
     "view.summary",
+    "view.full-screen-console",
     "view.fit-console",
+    "view.autofit-guest",
     "vm.send-ctrl-alt-del",
+    "vm.snapshot",
     "vm.shut-down",
     "vm.restart",
     "vm.power-off",
+];
+
+/// The slim toolbar over a full-screen console.
+pub const FULL_SCREEN: &[&str] = &[
+    "view.full-screen-console",
+    "vm.send-ctrl-alt-del",
+    "vm.snapshot",
+    "view.fit-console",
+    "view.autofit-guest",
 ];
 
 /// The summary page's buttons for a suspended VM.
@@ -139,6 +152,7 @@ pub fn bound_ids() -> impl Iterator<Item = &'static str> {
         .chain(SUMMARY_SUSPENDED.iter().copied())
         .chain(SUMMARY_TEMPLATE.iter().copied())
         .chain(CONSOLE.iter().copied())
+        .chain(FULL_SCREEN.iter().copied())
 }
 
 /// Whether a build of this kind shows `id`: release builds leave out commands planned for a

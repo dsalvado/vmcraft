@@ -37,6 +37,8 @@ pub struct Capture {
     wheel: f32,
     /// Relative motion not yet a whole pixel.
     motion: Vec2,
+    /// Ctrl+Alt+Enter asked for full screen (or out of it).
+    full_screen: bool,
 }
 
 /// Where the screen is and what the guest takes.
@@ -75,6 +77,12 @@ impl Capture {
     /// Whether the keyboard and pointer go to the guest.
     pub fn captured(&self) -> bool {
         self.captured
+    }
+
+    /// Whether Ctrl+Alt+Enter was pressed since the last call: the window's, never the
+    /// guest's, as the window's shortcuts are off while captured.
+    pub fn take_full_screen(&mut self) -> bool {
+        std::mem::take(&mut self.full_screen)
     }
 
     /// Ends the capture; returns the releases of what the guest still holds down.
@@ -221,6 +229,15 @@ impl Capture {
     /// One key; returns whether the capture ended.
     fn key(&mut self, out: &mut Vec<Input>, key: egui::Key, pressed: bool) -> bool {
         let (ctrl, alt) = (keys::is_ctrl(key), keys::is_alt(key));
+        if key == egui::Key::Enter && !self.ctrl.is_empty() && !self.alt.is_empty() {
+            // Neither press nor release reaches the guest; Ctrl+Alt then no longer
+            // releases the capture.
+            if pressed {
+                self.full_screen = true;
+            }
+            self.release_chord = false;
+            return false;
+        }
         if pressed {
             for (is, held) in [(ctrl, &mut self.ctrl), (alt, &mut self.alt)] {
                 if is && !held.contains(&key) {
@@ -426,6 +443,32 @@ mod tests {
                     down: false
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn ctrl_alt_enter_is_the_windows() {
+        let mut capture = Capture::default();
+        capture.handle(&[click(200.0, 200.0, true)], area(true));
+        let out = capture.handle(
+            &[
+                key(Key::ControlLeft, true),
+                key(Key::AltLeft, true),
+                key(Key::Enter, true),
+                key(Key::Enter, false),
+                key(Key::AltLeft, false),
+            ],
+            area(true),
+        );
+        assert!(capture.take_full_screen());
+        assert!(!capture.take_full_screen(), "taken once");
+        assert!(capture.captured(), "Ctrl+Alt with Enter doesn't release");
+        assert!(
+            !out.contains(&Input::Key {
+                qnum: 0x1c,
+                down: true
+            }),
+            "{out:?}"
         );
     }
 

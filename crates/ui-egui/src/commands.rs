@@ -84,9 +84,16 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     (
         "view.full-screen-console",
         "Full Screen Console",
-        "Shows the VM's screen on the whole display.",
+        "Shows the VM's screen on the whole display, with a slim toolbar; again to go back.",
         Some("Ctrl+Alt+Enter"),
-        Some("M3"),
+        None,
+    ),
+    (
+        "view.autofit-guest",
+        "Resize Guest to Window",
+        "Asks the guest to change its screen size to fill the console, as the window's size changes. Guests follow with virtio-gpu drivers or spice-vdagent.",
+        None,
+        None,
     ),
     (
         "edit.copy-ip",
@@ -249,6 +256,21 @@ pub struct Context {
     pub console_fit: bool,
     /// The console holds the keyboard and pointer.
     pub console_captured: bool,
+    /// The console fills the display.
+    pub full_screen: bool,
+    /// The guest is asked to follow the console's size.
+    pub console_autofit: bool,
+}
+
+/// Whether toggle `id` is on, for the toggles; `None` for other commands.
+pub fn checked(id: &str, context: &Context) -> Option<bool> {
+    match id {
+        "view.library" => Some(context.library_shown),
+        "view.fit-console" => Some(context.console_fit),
+        "view.autofit-guest" => Some(context.console_autofit),
+        "view.full-screen-console" => Some(context.full_screen),
+        _ => None,
+    }
 }
 
 /// Why a template refuses a command.
@@ -295,7 +317,7 @@ impl Commands {
                 if let Some(binding) = info.shortcut.as_deref().and_then(binding) {
                     def = def.with_default(binding);
                 }
-                if matches!(info.id.as_str(), "view.library" | "view.fit-console") {
+                if checked(&info.id, &Context::default()).is_some() {
                     def = def.toggle();
                 }
                 def
@@ -327,6 +349,9 @@ impl Commands {
         if info.local {
             return match id {
                 "file.close-tab" if context.bundle.is_none() => Err("No VM tab is open.".into()),
+                "view.full-screen-console" if !context.console_shown && !context.full_screen => {
+                    Err("Open the VM's console first.".into())
+                }
                 "view.summary" if !context.console_shown => {
                     Err("The VM's tab shows its summary already.".into())
                 }
@@ -397,10 +422,9 @@ impl Commands {
                     .hint(info.description.as_str()),
                 Err(reason) => CommandState::new().enabled(false).hint(reason),
             };
-            let state = match info.id.as_str() {
-                "view.library" => state.checked(context.library_shown),
-                "view.fit-console" => state.checked(context.console_fit),
-                _ => state,
+            let state = match checked(&info.id, context) {
+                Some(on) => state.checked(on),
+                None => state,
             };
             states.set(info.id.as_str(), state);
         }
@@ -433,6 +457,7 @@ pub fn icon(id: &str) -> Option<&'static str> {
         "view.home" => "home",
         "view.summary" => "info",
         "view.fit-console" => "scan",
+        "view.autofit-guest" => "monitor",
         "help.about" | "help.contents" => "info",
         _ => return None,
     })

@@ -18,6 +18,32 @@ use egui::{ColorImage, TextureOptions};
 /// How long a console that failed waits before trying again, in seconds.
 const RETRY_AFTER: f64 = 3.0;
 
+/// How long the room must stay the same size before the guest is asked to follow it,
+/// so dragging a window's edge doesn't send a resize per frame.
+#[cfg(target_os = "linux")]
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// The smallest screen a guest is asked to take.
+const MIN_ROOM: [u32; 2] = [640, 400];
+
+/// The guest screen size that fits `room` points at `pixels_per_point`: whole pixels,
+/// widths a multiple of 8 (as many guest drivers want), never below [`MIN_ROOM`] or
+/// past what the console takes. `None` for a room that isn't a size.
+pub fn room_in_pixels(room: Vec2, pixels_per_point: f32) -> Option<[u32; 2]> {
+    let pixels = room * pixels_per_point;
+    if !(pixels.x.is_finite() && pixels.y.is_finite()) {
+        return None;
+    }
+    let side = |n: f32, min: u32| (n.max(0.0) as u32).clamp(min, console_max_side());
+    let width = side(pixels.x, MIN_ROOM[0]) / 8 * 8;
+    Some([width, side(pixels.y, MIN_ROOM[1])])
+}
+
+/// The largest side the console takes.
+fn console_max_side() -> u32 {
+    16_384
+}
+
 /// How the console is scaled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Scale {
@@ -101,6 +127,13 @@ pub struct ConsoleView {
     locked: bool,
     /// Where the screen was last drawn, in points.
     drawn: Option<Rect>,
+    /// Whether QEMU follows the window's size (unknown until asked).
+    resizes: Option<bool>,
+    /// The room last asked for, and the room seen since when (waiting to settle).
+    #[cfg(target_os = "linux")]
+    room_asked: Option<[u32; 2]>,
+    #[cfg(target_os = "linux")]
+    room_seen: Option<([u32; 2], std::time::Instant)>,
 }
 
 /// The guest's pointer shape.
@@ -192,6 +225,68 @@ impl ConsoleView {
             capture: crate::console_input::Capture::default(),
             locked: false,
             drawn: None,
+            resizes: None,
+            #[cfg(target_os = "linux")]
+            room_asked: None,
+            #[cfg(target_os = "linux")]
+            room_seen: None,
+        }
+    }
+
+    /// Why the guest won't follow the window's size, once QEMU refused to pass it on.
+    pub fn fit_refused(&self) -> Option<&'static str> {
+        (self.resizes == Some(false)).then_some(
+            "This VM's display can't change its size, so the guest keeps its own; the console scales it instead.",
+        )
+    }
+
+    /// Whether Ctrl+Alt+Enter asked for full screen since the last call.
+    pub fn take_full_screen(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.capture.take_full_screen();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// The guest screen size last asked for, to follow the window.
+    pub fn room_asked(&self) -> Option<[u32; 2]> {
+        #[cfg(target_os = "linux")]
+        return self.room_asked;
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
+    /// Asks the guest to follow `room` (points) once it has stayed the same for a moment.
+    #[cfg(target_os = "linux")]
+    fn fit_guest(&mut self, room: Vec2, pixels_per_point: f32) {
+        let State::Open(console) = &self.state else {
+            return;
+        };
+        let Some(want) = room_in_pixels(room, pixels_per_point) else {
+            return;
+        };
+        if self.resizes == Some(false) || self.room_asked == Some(want) {
+            return;
+        }
+        match self.room_seen {
+            Some((seen, since)) if seen == want => {
+                if since.elapsed() >= SETTLE {
+                    let mm = |points: f32| (points * 25.4 / 96.0).clamp(0.0, 65_535.0) as u16;
+                    console.resize(console::Room {
+                        width: want[0],
+                        height: want[1],
+                        width_mm: mm(room.x),
+                        height_mm: mm(room.y),
+                    });
+                    self.room_asked = Some(want);
+                } else {
+                    self.ctx.request_repaint_after(SETTLE);
+                }
+            }
+            _ => {
+                self.room_seen = Some((want, std::time::Instant::now()));
+                self.ctx.request_repaint_after(SETTLE);
+            }
         }
     }
 
@@ -356,6 +451,7 @@ impl ConsoleView {
             // QEMU refuses positions until the guest drives an absolute pointer.
             self.absolute = screen.absolute.unwrap_or(false);
             self.pointer = pointer;
+            self.resizes = screen.resizes;
             (
                 (picture, screen.surface, size, screen.enabled, cursor),
                 screen.closed.clone(),
@@ -421,7 +517,7 @@ impl ConsoleView {
 
     /// Draws the screen in all the room `ui` has, and passes the keyboard and pointer
     /// to the guest.
-    pub fn show(&mut self, ui: &mut Ui, scale: Scale) {
+    pub fn show(&mut self, ui: &mut Ui, scale: Scale, fit_guest: bool) {
         let Some(texture) = self.texture.clone().filter(|_| self.enabled) else {
             self.release_input();
             let text = match &self.state {
@@ -440,6 +536,12 @@ impl ConsoleView {
         };
         let ppp = ui.ctx().pixels_per_point();
         let room = ui.available_size();
+        #[cfg(target_os = "linux")]
+        if fit_guest && scale == Scale::Fit {
+            self.fit_guest(room, ppp);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = fit_guest;
         let size = drawn_size(self.size, room, scale, ppp);
         let (rect, clip) = match scale {
             Scale::Fit => {
@@ -596,6 +698,28 @@ mod tests {
             drawn_size([640, 480], Vec2::ZERO, Scale::Fit, 1.0),
             Vec2::ZERO
         );
+    }
+
+    #[test]
+    fn the_room_becomes_a_screen_size_guests_take() {
+        assert_eq!(
+            room_in_pixels(Vec2::new(1001.0, 700.5), 1.0),
+            Some([1000, 700])
+        );
+        assert_eq!(
+            room_in_pixels(Vec2::new(800.0, 450.0), 2.0),
+            Some([1600, 900])
+        );
+        assert_eq!(
+            room_in_pixels(Vec2::new(10.0, 10.0), 1.0),
+            Some([640, 400]),
+            "never smaller than 640 × 400"
+        );
+        assert_eq!(
+            room_in_pixels(Vec2::new(1e9, 1e9), 1.0),
+            Some([16_384, 16_384])
+        );
+        assert_eq!(room_in_pixels(Vec2::new(f32::NAN, 1.0), 1.0), None);
     }
 
     #[test]

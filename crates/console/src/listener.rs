@@ -15,8 +15,15 @@ use qemu_display::{
     UpdateDMABUF,
 };
 
+use crate::frame::MAX_SIDE;
 use crate::frame::{Cursor, Frame, Pixels};
-use crate::{Button, ConsoleError, Input, MAX_QNUM, Pointer, Screen};
+use crate::{Button, ConsoleError, Input, MAX_QNUM, Pointer, Room, Screen};
+
+/// What the front end asks of QEMU, in order.
+enum Request {
+    Input(Input),
+    Resize(Room),
+}
 
 /// How long QEMU gets to answer while the console starts.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,7 +36,7 @@ pub struct Console {
     screen: Arc<Mutex<Screen>>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
-    inputs: channel::UnboundedSender<Input>,
+    inputs: channel::UnboundedSender<Request>,
 }
 
 impl std::fmt::Debug for Console {
@@ -81,7 +88,13 @@ impl Console {
     /// Sends the guest a key or pointer event. Events go to QEMU in order, on the
     /// console's thread; one QEMU refuses is counted in [`Screen::input_errors`].
     pub fn send(&self, input: Input) {
-        let _ = self.inputs.unbounded_send(input);
+        let _ = self.inputs.unbounded_send(Request::Input(input));
+    }
+
+    /// Tells QEMU the room the front end has for the screen; QEMU passes it to the
+    /// guest. A refusal sets [`Screen::resizes`] to `false`.
+    pub fn resize(&self, room: Room) {
+        let _ = self.inputs.unbounded_send(Request::Resize(room));
     }
 
     /// Reads or updates the screen under its lock (keep it short: QEMU's messages wait).
@@ -107,7 +120,7 @@ fn run(
     notify: Notify,
     started: &mpsc::Sender<Result<(), String>>,
     stop: oneshot::Receiver<()>,
-    mut inputs: channel::UnboundedReceiver<Input>,
+    mut inputs: channel::UnboundedReceiver<Request>,
 ) {
     let watched = Arc::clone(&screen);
     let handler = Listener {
@@ -147,11 +160,20 @@ fn run(
         let mut messages = zbus::MessageStream::from(connection);
         let closed = async move { while messages.next().await.is_some() {} };
         let send = async {
-            while let Some(input) = inputs.next().await {
-                if let Err(why) = deliver(console, input).await {
-                    let mut screen = lock(&watched);
-                    screen.input_errors = screen.input_errors.saturating_add(1);
-                    screen.last_input_error = Some(why);
+            while let Some(request) = inputs.next().await {
+                match request {
+                    Request::Input(input) => {
+                        if let Err(why) = deliver(console, input).await {
+                            let mut screen = lock(&watched);
+                            screen.input_errors = screen.input_errors.saturating_add(1);
+                            screen.last_input_error = Some(why);
+                        }
+                    }
+                    Request::Resize(room) => {
+                        let resizes = resize(console, room).await;
+                        lock(&watched).resizes = Some(resizes);
+                        (notify)();
+                    }
                 }
             }
             // The Console is gone: so is everything else.
@@ -182,6 +204,20 @@ fn run(
     // closed for the front end.
     held.1.unregister_listener();
     drop(held);
+}
+
+/// Passes the front end's room to QEMU; whether QEMU took it. A room outside the
+/// screen sizes the console takes is never sent.
+async fn resize(console: &qemu_display::Console, room: Room) -> bool {
+    let sides = 1..=MAX_SIDE;
+    if !sides.contains(&room.width) || !sides.contains(&room.height) {
+        return true;
+    }
+    console
+        .proxy
+        .set_ui_info(room.width_mm, room.height_mm, 0, 0, room.width, room.height)
+        .await
+        .is_ok()
 }
 
 /// Sends one input event to QEMU's display.

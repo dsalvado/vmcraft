@@ -800,6 +800,17 @@ own layout applies. A relative pointer locks and hides the host's while captured
 guest's pointer shape (`CursorDefine`, `MouseSet`) is drawn over the screen. Ctrl+Alt+Del,
 which the host keeps, is `vm.send-ctrl-alt-del` (QMP `send-key`).
 
+Full screen (M3.5, `view.full-screen-console`, Ctrl+Alt+Enter) draws the console alone
+under a slim toolbar (`menus::FULL_SCREEN`) and asks the window to fill the display
+(`ViewportCommand::Fullscreen`); it ends when the VM in front no longer shows a console.
+While captured, the capture keeps Ctrl+Alt+Enter from the guest and the window toggles
+full screen itself. With Resize Guest to Window (`view.autofit-guest`, on by default) a
+fitted console asks QEMU to pass its room to the guest (`Console::resize`, D-Bus
+`SetUIInfo`) once the room has settled for 0.4 s: whole pixels, widths a multiple of 8,
+at least 640 × 400, each size once. Guests with virtio-gpu drivers or spice-vdagent
+follow; a display that can't (QEMU refuses) is noted in `Screen::resizes`, and the
+console stops asking.
+
 ## Commands
 
 `engine::commands` holds every user-visible action. A `Command` has an id

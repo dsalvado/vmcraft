@@ -59,6 +59,9 @@ pub struct Screen {
     /// drives), or only relative motion, which needs the pointer grabbed. Unknown until
     /// QEMU says.
     pub absolute: Option<bool>,
+    /// Whether QEMU follows a front end's size (`SetUIInfo`): unknown until asked, and
+    /// `false` once QEMU refused (a display device that can't change its size).
+    pub resizes: Option<bool>,
     /// Input QEMU refused, and the last reason.
     pub input_errors: u64,
     pub last_input_error: Option<String>,
@@ -76,6 +79,18 @@ pub enum Input {
     Absolute { x: u32, y: u32 },
     /// Pointer motion (relative pointers).
     Relative { dx: i32, dy: i32 },
+}
+
+/// The room a front end has for the guest's screen, which QEMU passes to the guest
+/// (`SetUIInfo`), so a guest that can (virtio-gpu, spice-vdagent) changes its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    /// In pixels, at most [`frame::MAX_SIDE`] each.
+    pub width: u32,
+    pub height: u32,
+    /// The physical size, in millimetres, for the guest's idea of its DPI.
+    pub width_mm: u16,
+    pub height_mm: u16,
 }
 
 /// A pointer button; the wheel is two buttons QEMU presses and releases.

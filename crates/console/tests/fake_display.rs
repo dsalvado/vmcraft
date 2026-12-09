@@ -24,9 +24,14 @@ const XRGB: u32 = 0x2002_0888;
 const LISTENER: &str = "/org/qemu/Display1/Listener";
 const LISTENER_IFACE: &str = "org.qemu.Display1.Listener";
 
+/// The rooms a fake was asked for: width, height and their millimetres.
+type Rooms = Arc<Mutex<Vec<(u32, u32, u16, u16)>>>;
+
 /// The fake console: hands each listener connection it is given to the test.
 struct FakeConsole {
     listeners: Mutex<mpsc::Sender<Connection>>,
+    /// The rooms asked for, or `None` to refuse them as a VGA console does.
+    rooms: Option<Rooms>,
 }
 
 #[zbus::interface(name = "org.qemu.Display1.Console")]
@@ -45,6 +50,28 @@ impl FakeConsole {
                 .unwrap();
             sender.send(connection).unwrap();
         });
+    }
+
+    #[zbus(name = "SetUIInfo")]
+    fn set_ui_info(
+        &self,
+        width_mm: u16,
+        height_mm: u16,
+        _xoff: i32,
+        _yoff: i32,
+        width: u32,
+        height: u32,
+    ) -> zbus::fdo::Result<()> {
+        match &self.rooms {
+            Some(rooms) => {
+                rooms
+                    .lock()
+                    .unwrap()
+                    .push((width, height, width_mm, height_mm));
+                Ok(())
+            }
+            None => Err(zbus::fdo::Error::NotSupported("no resizing".into())),
+        }
     }
 
     #[zbus(property)]
@@ -83,6 +110,7 @@ fn frames_from_the_display_land_on_the_screen() {
     let (sender, listeners) = mpsc::channel();
     let fake = FakeConsole {
         listeners: Mutex::new(sender),
+        rooms: None,
     };
     let server = std::thread::spawn(move || {
         zbus::blocking::connection::Builder::async_io_unix_stream(theirs)
@@ -182,6 +210,7 @@ fn the_console_notices_when_qemu_closes_the_display() {
     let (sender, listeners) = mpsc::channel();
     let fake = FakeConsole {
         listeners: Mutex::new(sender),
+        rooms: None,
     };
     let server = std::thread::spawn(move || {
         zbus::blocking::connection::Builder::async_io_unix_stream(theirs)
@@ -216,4 +245,69 @@ fn a_peer_that_isnt_a_display_is_refused() {
         matches!(refused, console::ConsoleError::Display(_)),
         "{refused}"
     );
+}
+
+/// A fake whose console answers `SetUIInfo` (or refuses it), served on `theirs`.
+fn serve(theirs: UnixStream, rooms: Option<Rooms>) -> std::thread::JoinHandle<Connection> {
+    let (sender, _listeners) = mpsc::channel();
+    let fake = FakeConsole {
+        listeners: Mutex::new(sender),
+        rooms,
+    };
+    std::thread::spawn(move || {
+        zbus::blocking::connection::Builder::async_io_unix_stream(theirs)
+            .server(zbus::Guid::generate())
+            .unwrap()
+            .p2p()
+            .serve_at("/org/qemu/Display1/Console_0", fake)
+            .unwrap()
+            .build()
+            .unwrap()
+    })
+}
+
+fn wait_for(console: &Console, what: &str, done: impl Fn(&console::Screen) -> bool) {
+    let started = std::time::Instant::now();
+    while !console.with_screen(|screen| done(screen)) {
+        assert!(started.elapsed() < Duration::from_secs(10), "never: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_room_reaches_qemu_and_a_refusal_is_noted() {
+    let room = console::Room {
+        width: 1280,
+        height: 800,
+        width_mm: 338,
+        height_mm: 211,
+    };
+    let rooms = Arc::new(Mutex::new(Vec::new()));
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let server = serve(theirs, Some(Arc::clone(&rooms)));
+    let console = Console::connect(ours, || {}).unwrap();
+    let _display = server.join().unwrap();
+    console.resize(room);
+    wait_for(&console, "the room is taken", |screen| {
+        screen.resizes == Some(true)
+    });
+    assert_eq!(*rooms.lock().unwrap(), [(1280, 800, 338, 211)]);
+    // A room past what the console takes is never sent.
+    console.resize(console::Room {
+        width: 1_000_000,
+        ..room
+    });
+    console.resize(room);
+    wait_for(&console, "the second room", |_| {
+        rooms.lock().unwrap().len() == 2
+    });
+
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let server = serve(theirs, None);
+    let console = Console::connect(ours, || {}).unwrap();
+    let _display = server.join().unwrap();
+    console.resize(room);
+    wait_for(&console, "the refusal", |screen| {
+        screen.resizes == Some(false)
+    });
 }

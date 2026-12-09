@@ -165,6 +165,11 @@ pub struct Vmcraft {
     consoles_shown: std::collections::BTreeSet<String>,
     /// How consoles are scaled.
     scale: Scale,
+    /// The guest is asked to follow the console's size.
+    autofit: bool,
+    /// The console fills the display, and whether the window was told so.
+    full_screen: bool,
+    full_screen_applied: bool,
 }
 
 /// A dialog open over the window ([`crate::dialogs`]).
@@ -218,6 +223,9 @@ impl Vmcraft {
             console: None,
             consoles_shown: std::collections::BTreeSet::new(),
             scale: Scale::Fit,
+            autofit: true,
+            full_screen: false,
+            full_screen_applied: false,
         };
         app.refresh_library();
         app
@@ -282,6 +290,8 @@ impl Vmcraft {
             console_shown: current.is_some_and(|tab| self.shows_console(tab)),
             console_fit: self.scale == Scale::Fit,
             console_captured: self.console.as_ref().is_some_and(ConsoleView::captured),
+            full_screen: self.full_screen,
+            console_autofit: self.autofit,
         }
     }
 
@@ -592,7 +602,7 @@ impl Vmcraft {
             let commands = &self.commands;
             apply_state(&mut self.menu, |command| {
                 let enabled = commands.state(&command.id, &context).is_ok();
-                let checked = (command.id == "view.library").then_some(context.library_shown);
+                let checked = crate::commands::checked(&command.id, &context);
                 ItemState::default().enabled(enabled).checked(checked)
             });
             self.states_for = Some(context);
@@ -637,6 +647,8 @@ impl Vmcraft {
                 };
             }
             "vm.console" => self.open_console(&context),
+            "view.full-screen-console" => self.full_screen = !self.full_screen,
+            "view.autofit-guest" => self.autofit = !self.autofit,
             "file.close-tab" => self.close_tab(self.selected),
             "help.about" => self.about_open = true,
             "vm.open" => {
@@ -881,6 +893,64 @@ impl Vmcraft {
         for note in std::mem::take(&mut self.notes) {
             toast::post(ui.ctx(), &WindowKey::main(), Toast::new(note));
         }
+        if !(self.full_screen && self.full_screen_ui(ui)) {
+            self.full_screen = false;
+            self.shell(ui);
+        }
+        if self.full_screen != self.full_screen_applied {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.full_screen));
+            self.full_screen_applied = self.full_screen;
+            self.states_for = None;
+        }
+        if self.about_open {
+            let mut open = true;
+            self.about.show(ui, &mut open);
+            self.about_open = open;
+        }
+        self.dialogs(ui);
+    }
+
+    /// Whether the window is full screen.
+    pub fn is_full_screen(&self) -> bool {
+        self.full_screen
+    }
+
+    /// The console alone, filling the display, under a slim toolbar; `false` (drawing
+    /// nothing) when the VM in front shows no console any more.
+    fn full_screen_ui(&mut self, ui: &mut Ui) -> bool {
+        let now = ui.input(|input| input.time);
+        self.sync_console(ui.ctx(), now);
+        if !self.current().is_some_and(|tab| self.shows_console(tab)) {
+            return false;
+        }
+        let scale = self.scale;
+        let autofit = self.autofit;
+        let mut toggle = false;
+        Stack::new().pad(Pad::Regular).show(ui, |ui, _| {
+            Row::new().wrap(true).show(ui, |ui, _| {
+                for id in menus::FULL_SCREEN {
+                    if menus::shown(&self.commands, id, self.preview) {
+                        Button::command(*id).show(ui);
+                    }
+                }
+                if let Some(hint) = self.console.as_ref().and_then(ConsoleView::hint) {
+                    Text::new(hint).shade(Shade::Muted).show(ui);
+                }
+            });
+            if let Some(view) = &mut self.console {
+                view.show(ui, scale, autofit);
+                toggle = view.take_full_screen();
+            }
+        });
+        if toggle {
+            self.fire("view.full-screen-console");
+        }
+        true
+    }
+
+    /// The window: menus, toolbar, library, tabs and status bar.
+    fn shell(&mut self, ui: &mut Ui) {
         AppShell::new(WindowKey::main())
             .top(
                 Slot::new("menu").size(SlotSize::TitleBar),
@@ -899,12 +969,6 @@ impl Vmcraft {
             .body_label("vmcraft")
             .body(|ui, cx, app: &mut Vmcraft| app.body(ui, cx))
             .show(ui, self);
-        if self.about_open {
-            let mut open = true;
-            self.about.show(ui, &mut open);
-            self.about_open = open;
-        }
-        self.dialogs(ui);
     }
 
     fn menu_ui(&mut self, ui: &mut Ui) {
@@ -1057,13 +1121,26 @@ impl Vmcraft {
         if let Some(hint) = self.console.as_ref().and_then(ConsoleView::hint) {
             Text::new(hint).shade(Shade::Muted).show(ui);
         }
+        if self.autofit
+            && let Some(why) = self.console.as_ref().and_then(ConsoleView::fit_refused)
+        {
+            Text::new(why).shade(Shade::Faint).show(ui);
+        }
+        let autofit = self.autofit;
+        let mut toggle = false;
         match &mut self.console {
-            Some(view) => view.show(ui, scale),
+            Some(view) => {
+                view.show(ui, scale, autofit);
+                toggle = view.take_full_screen();
+            }
             None => {
                 Text::new("Opening the console…")
                     .shade(Shade::Muted)
                     .show(ui);
             }
+        }
+        if toggle {
+            self.fire("view.full-screen-console");
         }
     }
 

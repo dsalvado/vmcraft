@@ -121,6 +121,23 @@ fn the_firmware_shows_on_the_console() {
     console.with_screen(|screen| {
         assert_eq!(screen.input_errors, 0, "{:?}", screen.last_input_error);
     });
+    // virtio-vga follows the window's size (the guest has to act on it; SeaBIOS won't).
+    console.resize(console::Room {
+        width: 1024,
+        height: 768,
+        width_mm: 270,
+        height_mm: 203,
+    });
+    let started = Instant::now();
+    while console.with_screen(|screen| screen.resizes.is_none()) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "no answer to the room"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    console.with_screen(|screen| assert_eq!(screen.resizes, Some(true)));
+
     // A key number QEMU has no key for is refused here, not sent.
     console.send(console::Input::Key {
         qnum: 0x1_0000,

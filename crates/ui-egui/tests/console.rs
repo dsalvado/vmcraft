@@ -33,6 +33,7 @@ const LISTENER_IFACE: &str = "org.qemu.Display1.Listener";
 /// The fake console: hands each listener connection to the test.
 struct FakeConsole {
     listeners: Mutex<mpsc::Sender<Connection>>,
+    log: Log,
 }
 
 #[zbus::interface(name = "org.qemu.Display1.Console")]
@@ -49,6 +50,14 @@ impl FakeConsole {
                 .unwrap();
             sender.send(connection).unwrap();
         });
+    }
+
+    #[zbus(name = "SetUIInfo")]
+    fn set_ui_info(&self, _wmm: u16, _hmm: u16, _x: i32, _y: i32, width: u32, height: u32) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("room {width}x{height}"));
     }
 
     #[zbus(property)]
@@ -173,6 +182,7 @@ impl Backend for Canned {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let fake = FakeConsole {
             listeners: Mutex::new(self.listeners.clone()),
+            log: Arc::clone(&self.log),
         };
         let displays = self.displays.clone();
         let (keyboard, mouse) = (
@@ -430,6 +440,9 @@ fn a_click_hands_the_keyboard_to_the_guest_and_ctrl_alt_takes_it_back() {
         "Scanout",
         &(4_u32, 2_u32, 16_u32, XRGB, vec![0_u8; 32]),
     );
+    // The guest keeps its size here, so the log holds input only.
+    setup.app.borrow_mut().fire("view.autofit-guest");
+    assert!(!setup.app.borrow().context().console_autofit);
     setup.app.borrow_mut().fire("vm.console");
     until(
         &mut setup,
@@ -540,4 +553,107 @@ fn a_click_hands_the_keyboard_to_the_guest_and_ctrl_alt_takes_it_back() {
     setup.fixture.idle(2);
     assert_eq!(setup.app.borrow().context().bundle, None, "Close Tab fired");
     assert!(setup.log.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_guest_follows_the_window_and_the_console_goes_full_screen() {
+    let mut setup = setup();
+    setup.fixture.idle(1);
+    let display = setup
+        .displays
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let listener = setup
+        .listeners
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    send(
+        &listener,
+        "Scanout",
+        &(4_u32, 2_u32, 16_u32, XRGB, vec![0_u8; 32]),
+    );
+    {
+        let app = setup.app.borrow();
+        assert!(
+            app.commands()
+                .state("view.full-screen-console", &app.context())
+                .is_err(),
+            "full screen needs the console"
+        );
+    }
+    setup.app.borrow_mut().fire("vm.console");
+
+    // Once the room settles, the guest is asked to take it: once.
+    until(&mut setup, "the guest is asked to resize", |app| {
+        app.console().and_then(|view| view.room_asked()).is_some()
+    });
+    let [width, height] = setup
+        .app
+        .borrow()
+        .console()
+        .and_then(|view| view.room_asked())
+        .unwrap();
+    assert_eq!(width % 8, 0);
+    assert!(width >= 640 && height >= 400);
+    let asked = format!("room {width}x{height}");
+    logged(&mut setup, &[asked.as_str()]);
+    setup.fixture.idle(5);
+    assert!(setup.log.lock().unwrap().is_empty(), "asked once");
+
+    // Full screen: the console alone under its toolbar.
+    assert!(setup.fixture.by_label("Library").is_some());
+    setup.app.borrow_mut().fire("view.full-screen-console");
+    setup.fixture.idle(2);
+    assert!(setup.app.borrow().is_full_screen());
+    assert!(setup.fixture.by_label("Library").is_none());
+    assert!(setup.fixture.by_label("Send Ctrl+Alt+Del").is_some());
+    // The room grew, so the guest is asked again.
+    until(&mut setup, "a larger room", |app| {
+        app.console()
+            .and_then(|view| view.room_asked())
+            .is_some_and(|room| room != [width, height])
+    });
+    setup.log.lock().unwrap().clear();
+
+    // Captured, Ctrl+Alt+Enter is the window's: back from full screen.
+    let rect = setup.app.borrow().console().unwrap().drawn().unwrap();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: rect.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    setup
+        .fixture
+        .frame(vec![press(true)])
+        .frame(vec![press(false)]);
+    assert!(setup.app.borrow().context().console_captured);
+    let ctrl = egui::Modifiers::CTRL;
+    let both = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+    typed(
+        &mut setup,
+        vec![
+            key(egui::Key::ControlLeft, true, ctrl),
+            key(egui::Key::AltLeft, true, both),
+            key(egui::Key::Enter, true, both),
+            key(egui::Key::Enter, false, both),
+        ],
+    );
+    setup.fixture.idle(2);
+    assert!(!setup.app.borrow().is_full_screen());
+    assert!(setup.fixture.by_label("Library").is_some());
+    let log = setup.log.lock().unwrap().clone();
+    assert!(
+        !log.iter().any(|entry| entry == "key 0x1c down"),
+        "Enter stayed with the window: {log:?}"
+    );
+
+    // The VM stopping ends full screen too.
+    setup.app.borrow_mut().fire("view.full-screen-console");
+    setup.fixture.idle(2);
+    assert!(setup.app.borrow().is_full_screen());
+    setup.running.store(false, Ordering::SeqCst);
+    drop(listener);
+    drop(display);
+    until(&mut setup, "full screen ends", |app| !app.is_full_screen());
 }
