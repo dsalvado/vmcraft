@@ -1,6 +1,6 @@
 //! The tools drive on real QEMU: every VM starts with it empty, and `vm.tools-disk`
-//! puts guest tools in and takes them out while the VM runs. Needs QEMU, so the test
-//! is ignored by default; CI's `qemu` job runs it.
+//! puts guest tools (virtio-win, or the Linux and BSD disk) in and takes them out while
+//! the VM runs. Needs QEMU, so the test is ignored by default; CI's `qemu` job runs it.
 
 // This whole file is test code; clippy.toml's test exemptions only cover #[test] fns.
 #![cfg(target_os = "linux")]
@@ -79,6 +79,19 @@ fn guest_tools_go_in_and_out_of_a_running_vm() {
         said,
         json!({"tools_disk": null}),
         "emptying an empty drive is fine"
+    );
+
+    // The Linux and BSD tools disk, built into the runtime folder.
+    let said = run(&mut engine, "vm.tools-disk", with("linux")).unwrap();
+    let linux = said["tools_disk"].as_str().unwrap();
+    assert!(linux.starts_with(dir.path().join("run").to_str().unwrap()));
+    let volume = iso::read(&mut std::fs::File::open(linux).unwrap()).unwrap();
+    assert!(volume.entry("install.sh").is_some());
+    let said = run(&mut engine, "vm.tools-disk", with("virtio-win")).unwrap();
+    assert_eq!(
+        said,
+        json!({"tools_disk": iso}),
+        "one disk replaces the other"
     );
 
     // Without virtio-win on the host, it says why.

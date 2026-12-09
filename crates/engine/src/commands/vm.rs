@@ -61,8 +61,8 @@ const TOOLS_DISK_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::optional(
         "disk",
-        ParamKind::Choice(&["virtio-win", "none"]),
-        "What to put in the tools drive: virtio-win (drivers, guest agent and spice-vdagent for Windows guests), or none to empty it. Leave it out to say what is in it.",
+        ParamKind::Choice(&["virtio-win", "linux", "none"]),
+        "What to put in the tools drive: virtio-win (drivers, guest agent and spice-vdagent for Windows guests), linux (an install.sh that installs the guest agent and spice-vdagent from the packages of a Linux or BSD guest), or none to empty it. Leave it out to say what is in it.",
     ),
 ];
 
@@ -1332,6 +1332,10 @@ fn tools_disk(engine: &mut Engine, params: &Params) -> Output {
                 .as_ref()
                 .map(|iso| iso.path.clone())
                 .map_err(|why| CommandError::Failed(why.clone()))?,
+        ),
+        Some("linux") => Some(
+            crate::guest_tools::write_unix_tools(&engine.host.runtime_root)
+                .map_err(CommandError::Failed)?,
         ),
         _ => None,
     };

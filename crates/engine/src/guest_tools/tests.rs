@@ -294,3 +294,213 @@ fn the_iso_is_chosen_checked_reported_and_given_back() {
     let none = run(&mut engine, "host.virtio-win", json!({})).unwrap();
     assert!(none["missing"].as_str().unwrap().contains("craft-launcher"));
 }
+
+#[test]
+fn the_install_script_is_filled_in_and_parses() {
+    let script = install_script();
+    assert!(
+        !script.contains("@NAME@") && !script.contains("@VERSION@"),
+        "every placeholder is filled in"
+    );
+    assert!(script.contains(&format!("VERSION='{TOOLS_VERSION}'")));
+    assert!(script.contains("SPDX-License-Identifier: MIT OR Apache-2.0"));
+    // The name goes into single quotes, a label and paths: keep it plain.
+    assert!(
+        vm_core::branding::DIR_NAME
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    );
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("install.sh");
+    std::fs::write(&path, &script).unwrap();
+    for shell in ["/bin/sh", "/bin/dash", "/bin/bash"] {
+        if Path::new(shell).exists() {
+            let status = std::process::Command::new(shell)
+                .arg("-n")
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{shell} -n");
+        }
+    }
+}
+
+/// Runs `install.sh --dry-run` and `options` with only stand-ins for `commands` on the
+/// path (each does nothing; `uname` says `os`), giving its exit code and output.
+fn dry_run(os: &str, commands: &[&str], options: &[&str]) -> (i32, String) {
+    let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let stand_in = |name: &str, body: &str| {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    stand_in("uname", &format!("echo {os}"));
+    for command in commands {
+        stand_in(command, "exit 0");
+    }
+    let script = dir.path().join("install.sh");
+    std::fs::write(&script, install_script()).unwrap();
+    let output = std::process::Command::new("/bin/sh")
+        .arg(&script)
+        .arg("--dry-run")
+        .args(options)
+        .env_clear()
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    (output.status.code().unwrap_or(-1), text)
+}
+
+#[test]
+fn the_install_script_uses_the_guests_own_package_manager() {
+    let name = vm_core::branding::DIR_NAME;
+    let marker = format!("+ write {TOOLS_VERSION} to /var/lib/{name}/tools-version");
+    let cases: &[(&[&str], &[&str])] = &[
+        (
+            &["apt-get", "dnf", "systemctl"],
+            &[
+                "+ apt-get update",
+                "+ apt-get install -y qemu-guest-agent spice-vdagent",
+                "+ systemctl restart qemu-guest-agent",
+                "+ systemctl enable --now spice-vdagentd.socket",
+            ],
+        ),
+        (
+            &["dnf", "yum", "systemctl"],
+            &["+ dnf install -y qemu-guest-agent spice-vdagent"],
+        ),
+        (
+            &["yum", "systemctl"],
+            &["+ yum install -y qemu-guest-agent spice-vdagent"],
+        ),
+        (
+            &["zypper", "systemctl"],
+            &["+ zypper --non-interactive install qemu-guest-agent spice-vdagent"],
+        ),
+        (
+            &["pacman", "systemctl"],
+            &["+ pacman -Sy --noconfirm --needed qemu-guest-agent spice-vdagent"],
+        ),
+        (
+            &["apk", "rc-update", "rc-service"],
+            &[
+                "+ apk add qemu-guest-agent spice-vdagent",
+                "+ rc-update add qemu-guest-agent default",
+                "+ rc-service qemu-guest-agent restart",
+            ],
+        ),
+    ];
+    for (commands, expected) in cases {
+        let (code, out) = dry_run("Linux", commands, &["--vdagent"]);
+        assert_eq!(code, 0, "{commands:?}: {out}");
+        for line in *expected {
+            assert!(
+                out.lines().any(|l| l == *line),
+                "{commands:?}: {line}\n{out}"
+            );
+        }
+        assert!(out.lines().any(|l| l == marker), "{out}");
+        assert!(out.contains(&format!("version {TOOLS_VERSION} is installed")));
+    }
+    // Only the first manager found is used.
+    let (_, out) = dry_run("Linux", &["apt-get", "dnf", "systemctl"], &["--vdagent"]);
+    assert!(!out.contains("dnf"), "{out}");
+
+    // Without a desktop (or when told), spice-vdagent is left out.
+    let (code, out) = dry_run("Linux", &["dnf", "systemctl"], &["--no-vdagent"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l == "+ dnf install -y qemu-guest-agent")
+    );
+    assert!(!out.contains("spice"), "{out}");
+
+    // FreeBSD: pkg, rc.conf and the virtio console module; no spice-vdagent package.
+    let (code, out) = dry_run("FreeBSD", &["pkg", "sysrc", "service"], &["--vdagent"]);
+    assert_eq!(code, 0, "{out}");
+    for line in [
+        "+ pkg install -y qemu-guest-agent",
+        "+ sysrc qemu_guest_agent_enable=YES",
+        "+ sysrc -f /boot/loader.conf virtio_console_load=YES",
+        "+ service qemu-guest-agent restart",
+    ] {
+        assert!(out.lines().any(|l| l == line), "{line}\n{out}");
+    }
+    assert!(out.contains("spice-vdagent has no FreeBSD package"));
+    assert!(
+        out.contains(&format!("/var/db/{name}/tools-version")),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_install_script_says_what_it_cant_do() {
+    let (code, out) = dry_run("Linux", &[], &["--no-vdagent"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no known package manager"), "{out}");
+    assert!(!out.contains("tools-version"), "no marker after a failure");
+
+    let (code, out) = dry_run("FreeBSD", &[], &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("pkg bootstrap"), "{out}");
+
+    let (code, out) = dry_run("Linux", &["dnf"], &["--bogus"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("unknown option --bogus"), "{out}");
+
+    // A real run needs root.
+    let root = std::process::Command::new("id").arg("-u").output().unwrap();
+    if root.stdout != b"0\n" {
+        let dir = TempDir::new().unwrap();
+        let script = dir.path().join("install.sh");
+        std::fs::write(&script, install_script()).unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("run it as root"));
+    }
+}
+
+#[test]
+fn the_unix_tools_disk_holds_the_script_and_is_written_once() {
+    let image = unix_tools_image().unwrap();
+    assert_eq!(
+        image,
+        unix_tools_image().unwrap(),
+        "the same bytes every time"
+    );
+    let volume = iso::read(&mut std::io::Cursor::new(&image)).unwrap();
+    assert_eq!(volume.label, unix_tools_label());
+    let names: Vec<&str> = volume.root.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["INSTALL.SH", "README.TXT", "VERSION"]);
+    assert_eq!(
+        volume.entry("install.sh").unwrap().size as usize,
+        install_script().len()
+    );
+
+    let dir = TempDir::new().unwrap();
+    let run = dir.path().join("run");
+    let path = write_unix_tools(&run).unwrap();
+    assert!(path.starts_with(run.join("tools")));
+    assert_eq!(std::fs::read(&path).unwrap(), image);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&run.join("tools")), 0o700);
+    assert_eq!(mode(&path), 0o600);
+    // Damaged, it is written again; unchanged, it is left alone.
+    std::fs::write(&path, b"damaged").unwrap();
+    assert_eq!(write_unix_tools(&run).unwrap(), path);
+    assert_eq!(std::fs::read(&path).unwrap(), image);
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    write_unix_tools(&run).unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        before
+    );
+}

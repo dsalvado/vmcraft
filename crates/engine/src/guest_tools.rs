@@ -6,6 +6,10 @@
 //! as hostile input, and later attaches the file to VMs. The ISO is the one the user
 //! chose (`host.virtio-win`, kept in the host settings file), else the newest in the
 //! folders distributions install it to.
+//!
+//! Linux and BSD guests get vmcraft's own tools disk instead: a small ISO built here
+//! holding `install.sh`, which installs the guest agent and spice-vdagent from the
+//! guest's own package manager.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -183,6 +187,86 @@ impl HostSettings {
         temporary.persist(path).map_err(|e| fail(&e.error))?;
         Ok(())
     }
+}
+
+/// The install script on the Linux and BSD tools disk, before its name and version are
+/// filled in.
+const INSTALL_SCRIPT: &str = include_str!("guest_tools/install.sh");
+/// The Linux and BSD tools' version: vmcraft's own. `install.sh` writes it to the
+/// guest's marker file (`/var/lib/<DIR_NAME>/tools-version`, on FreeBSD under `/var/db`).
+pub const TOOLS_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The folder in the runtime folder that holds the tools disk.
+const TOOLS_FOLDER: &str = "tools";
+
+/// The Linux and BSD tools disk's volume label, `<DIR_NAME>-tools`; guests find it at
+/// `/dev/disk/by-label/<label>`.
+pub fn unix_tools_label() -> String {
+    format!("{}-tools", vm_core::branding::DIR_NAME)
+}
+
+/// `install.sh` as it goes on the disk.
+pub fn install_script() -> String {
+    INSTALL_SCRIPT
+        .replace("@NAME@", vm_core::branding::DIR_NAME)
+        .replace("@VERSION@", TOOLS_VERSION)
+}
+
+fn readme() -> String {
+    let label = unix_tools_label();
+    format!(
+        "Guest tools for Linux and BSD VMs, version {TOOLS_VERSION}.\n\
+         \n\
+         install.sh installs QEMU's guest agent, and spice-vdagent when the guest has a\n\
+         desktop, from the guest's own packages (apt, dnf, yum, zypper, pacman, apk, or\n\
+         FreeBSD's pkg). Run it as root:\n\
+         \n\
+         \x20   sudo mount -o ro /dev/disk/by-label/{label} /mnt\n\
+         \x20   sudo sh /mnt/install.sh\n\
+         \n\
+         Add --dry-run to see what it would do first.\n"
+    )
+}
+
+/// The Linux and BSD tools disk: `install.sh`, a README and the version, on a small ISO
+/// 9660 image (plain names, which guests show in lowercase). The same build always
+/// makes the same bytes.
+pub fn unix_tools_image() -> Result<Vec<u8>, String> {
+    let script = install_script();
+    let readme = readme();
+    let version = format!("{TOOLS_VERSION}\n");
+    seed::iso::image(
+        &unix_tools_label(),
+        &[
+            ("INSTALL.SH", script.as_bytes()),
+            ("README.TXT", readme.as_bytes()),
+            ("VERSION", version.as_bytes()),
+        ],
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Writes the Linux and BSD tools disk to `<runtime_root>/tools/` (private to this
+/// user), unless the same bytes are already there, and gives its path.
+#[cfg(unix)]
+pub fn write_unix_tools(runtime_root: &Path) -> Result<PathBuf, String> {
+    let folder = runtime_root.join(TOOLS_FOLDER);
+    let fail = |path: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    crate::host::ensure_private_dir(runtime_root).map_err(|e| fail(runtime_root, &e))?;
+    crate::host::ensure_private_dir(&folder).map_err(|e| fail(&folder, &e))?;
+    let image = unix_tools_image()?;
+    let path = folder.join(format!("{}-{TOOLS_VERSION}.iso", unix_tools_label()));
+    if std::fs::read(&path).is_ok_and(|there| there == image) {
+        return Ok(path);
+    }
+    let mut temporary = crate::library::tempfile_in(&folder).map_err(|e| fail(&folder, &e))?;
+    temporary
+        .as_file_mut()
+        .write_all(&image)
+        .map_err(|e| fail(&path, &e))?;
+    temporary
+        .persist(&path)
+        .map_err(|e| fail(&path, &e.error))?;
+    Ok(path)
 }
 
 /// The host settings file: `<config>/<DIR_NAME>/host.json`.

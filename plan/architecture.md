@@ -717,6 +717,20 @@ a guest's tray lock), empties it (`eject`, forced), or says what is in it, read 
 `query-block` (only the drive's own entry; its file name bounded). A VM started before
 layout 7 has no such drive, and the command says to restart it.
 
+Linux and BSD guests get vmcraft's own tools disk (`vm.tools-disk` with `linux`, M4.3).
+`guest_tools::unix_tools_image` builds it with the seed crate's ISO writer: label
+`<name>-tools`, holding `INSTALL.SH`, `README.TXT` and `VERSION` (plain ISO 9660 names,
+which guests show in lowercase), the same bytes for the same build.
+`write_unix_tools` keeps it in `<runtime>/tools/` (private), rewritten only when the
+bytes differ. The script's source is `crates/engine/src/guest_tools/install.sh`
+(POSIX sh, MIT OR Apache-2.0), with `@NAME@` and `@VERSION@` filled in from
+`branding::DIR_NAME` and the workspace version (`TOOLS_VERSION`). Run as root, it
+installs qemu-guest-agent (and spice-vdagent when the guest has a desktop session)
+with the first package manager it finds, enables the agent through systemd or OpenRC
+(FreeBSD: rc.conf and the virtio console module), and only then writes the version to
+the marker `/var/lib/<name>/tools-version` (FreeBSD: `/var/db/<name>/`), which M4.4
+reads back. It downloads nothing but those packages; `--dry-run` prints the steps.
+
 ## Launching a VM
 
 `engine::launcher::start` checks the bundle, the QEMU version against the spec's pinned
