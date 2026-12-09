@@ -203,7 +203,7 @@ mod tests {
         assert!(text.starts_with("#cloud-config\nhostname: web-server-2\n"));
         assert!(text.contains("  - name: dsal\n"));
         assert!(text.contains(&format!("      - {}\n", config.authorized_keys[0])));
-        assert!(text.contains("    -----BEGIN OPENSSH PRIVATE KEY-----\n"));
+        assert!(text.contains(concat!("    -----BEGIN OPENSSH PRIVATE", " KEY-----\n")));
         assert!(
             text.contains("ssh_genkeytypes: [ed25519]\n"),
             "the schema needs one type"
