@@ -159,6 +159,8 @@ fn bad_requests_are_refused_and_leave_nothing_behind() {
             "{user}"
         );
     }
+    let alone = lab.create(json!({"guest-user": "tester"})).unwrap_err();
+    assert!(alone.to_string().contains("give cloud-init"), "{alone}");
     // No VM without a seed asks for the keyring.
     let plain = lab.create(json!({})).unwrap();
     assert!(Bundle::open(&plain).unwrap().seed_path().unwrap().is_none());
@@ -206,7 +208,7 @@ fn a_disk_image_is_copied_and_grown() {
     let raw = lab.dir.path().join("cloud.img");
     fs::write(&raw, vec![0_u8; 1 << 20]).unwrap();
     let root = lab
-        .create(json!({"disk-image": raw, "disk-gib": 1, "cloud-init": false}))
+        .create(json!({"disk-image": raw, "disk-gib": 1}))
         .unwrap();
     let bundle = Bundle::open(&root).unwrap();
     let disk = bundle.path_of(&bundle.spec().disks[0].file);
@@ -214,7 +216,10 @@ fn a_disk_image_is_copied_and_grown() {
     assert_eq!(header.size, 1 << 30);
     assert!(header.backing_file.is_none());
     assert!(raw.is_file(), "the source is left as it was");
-    assert!(bundle.seed_path().unwrap().is_none());
+    assert!(
+        bundle.seed_path().unwrap().is_none(),
+        "cloud-init is asked for, never assumed"
+    );
 
     // Formats vmcraft doesn't import are refused, not read as raw disks.
     let vmdk = lab.dir.path().join("disk.vmdk");
@@ -247,7 +252,8 @@ fn a_cloud_image_boots_and_lets_the_user_in_over_ssh() {
     let mut lab = Lab::new(true);
     let root = lab
         .create(json!({"disk-image": PathBuf::from(image), "disk-gib": 4,
-                       "memory-mib": 1024, "cpu-model": "host", "guest-user": "tester"}))
+                       "memory-mib": 1024, "cpu-model": "host", "cloud-init": true,
+                       "guest-user": "tester"}))
         .unwrap();
     let port = free_port();
     lab.run(
@@ -318,7 +324,8 @@ fn connect_now_logs_in_through_a_forward_it_makes() {
     let mut lab = Lab::new(true);
     let root = lab
         .create(json!({"disk-image": PathBuf::from(image), "disk-gib": 4,
-                       "memory-mib": 1024, "cpu-model": "host", "guest-user": "tester"}))
+                       "memory-mib": 1024, "cpu-model": "host", "cloud-init": true,
+                       "guest-user": "tester"}))
         .unwrap();
     let stopped = lab.run("vm.connect", json!({"bundle": root})).unwrap_err();
     assert!(stopped.to_string().contains("not running"), "{stopped}");

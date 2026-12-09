@@ -300,6 +300,10 @@ impl Commands {
                 Err("Not in this app yet; use `vmcraft-cli vm open <folder>`.".into())
             };
         }
+        if id == "vm.create" {
+            // The app asks for its parameters in the New Virtual Machine form.
+            return Ok(());
+        }
         if info.local {
             return match id {
                 "file.close-tab" if context.bundle.is_none() => Err("No VM tab is open.".into()),
@@ -417,6 +421,8 @@ mod tests {
             {"id": "vm.suspend", "label": "Suspend", "description": "Saves.", "shortcut": null,
              "planned": "M1", "params": [{"name": "bundle", "required": true}]},
             {"id": "vm.later", "label": "Later", "description": "Later.", "planned": "M10", "params": []},
+            {"id": "vm.rename", "label": "Rename", "description": "Renames.", "planned": null,
+             "params": [{"name": "bundle", "required": true}, {"name": "name", "required": true}]},
             {"broken": true},
         ])
     }
@@ -428,7 +434,7 @@ mod tests {
     #[test]
     fn backend_commands_are_read_from_describe() {
         let infos = CommandInfo::from_describe(&described());
-        assert_eq!(infos.len(), 4, "the unreadable entry is skipped");
+        assert_eq!(infos.len(), 5, "the unreadable entry is skipped");
         let create = &infos[0];
         assert_eq!(create.required, ["folder", "name"]);
         assert_eq!(create.shortcut.as_deref(), Some("Ctrl+N"));
@@ -463,7 +469,12 @@ mod tests {
         );
         assert_eq!(
             commands.state("vm.create", &none),
-            Err("Not yet in the app; use `vmcraft-cli vm create`.".into())
+            Ok(()),
+            "the app has a form"
+        );
+        assert_eq!(
+            commands.state("vm.rename", &vm),
+            Err("Not yet in the app; use `vmcraft-cli vm rename`.".into())
         );
         let sample = Context {
             sample: true,

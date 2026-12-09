@@ -30,7 +30,7 @@ const CREATE_PARAMS: &[ParamSpec] = &[
     ParamSpec::required(
         "folder",
         ParamKind::Path,
-        "The folder to create the VM's bundle in.",
+        "The folder to create the VM's bundle in; made when missing.",
     ),
     ParamSpec::required("name", ParamKind::Text { max_len: 100 }, "The VM's name."),
     ParamSpec::with_default(
@@ -88,15 +88,16 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         ParamKind::Path,
         "Start from this disk image (qcow2 or raw, such as a Linux cloud image) instead of an empty disk; it is copied, and grown to disk-gib when that is larger.",
     ),
-    ParamSpec::optional(
+    ParamSpec::with_default(
         "cloud-init",
         ParamKind::Bool,
-        "Give the VM a cloud-init seed with an account your vmcraft SSH key logs in to and a host key vmcraft knows; on by default with disk-image. Not for Windows guests.",
+        "false",
+        "Give the VM a cloud-init seed with an account your vmcraft SSH key logs in to and a host key vmcraft knows, for a cloud image (disk-image). Not for Windows guests.",
     ),
     ParamSpec::optional(
         "guest-user",
         ParamKind::Text { max_len: 32 },
-        "The cloud-init account's name; by default your own user name.",
+        "With cloud-init, the account's name; by default your own user name.",
     ),
 ];
 
@@ -490,7 +491,12 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
     };
     let disk_gib = params.integer("disk-gib").unwrap_or(0);
     let disk_image = params.path("disk-image");
-    let cloud_init = params.flag("cloud-init").unwrap_or(disk_image.is_some());
+    let cloud_init = params.flag("cloud-init").unwrap_or(false);
+    if !cloud_init && params.text("guest-user").is_some() {
+        return Err(CommandError::Failed(
+            "guest-user names the cloud-init account: give cloud-init too".into(),
+        ));
+    }
     if cloud_init && guest == GuestFamily::Windows {
         return Err(CommandError::Failed(
             "cloud-init seeds are for Linux and BSD guests, not Windows".into(),
@@ -566,6 +572,9 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         template: false,
     };
 
+    // The folder is made when missing, such as the New VM form's default (~/vmcraft).
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| CommandError::Failed(format!("{}: {e}", folder.display())))?;
     let root = folder.join(folder_name_for(&name));
     let bundle = Bundle::create(&root, spec).map_err(CommandError::failed)?;
     if let Some(disk) = bundle.spec().disks.first() {

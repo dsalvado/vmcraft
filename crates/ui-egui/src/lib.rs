@@ -8,6 +8,7 @@ pub mod dialogs;
 pub mod editor;
 pub mod menus;
 pub mod network;
+pub mod new_vm;
 pub mod settings;
 
 pub use about::BuildInfo;

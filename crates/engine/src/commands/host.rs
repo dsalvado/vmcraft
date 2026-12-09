@@ -11,7 +11,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "host.info",
             label: "Host Information",
-            description: "Lists what this host offers: QEMU, swtpm, KVM and UEFI firmware.",
+            description: "Lists what this host offers (QEMU, swtpm, KVM and UEFI firmware) and the New VM form's defaults: the folder new VMs go in, and the cloud-init account name.",
             shortcut: None,
             params: &[],
             enabled: always,
@@ -72,6 +72,8 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
             "microsoft_keys": f.has("enrolled-keys"),
         })).collect::<Vec<_>>(),
         "running_vms": engine.running_count(),
+        "vm_folder": host.vm_folder,
+        "guest_user": crate::cloud_init::default_guest_user(),
     }))
 }
 

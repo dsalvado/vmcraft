@@ -71,7 +71,7 @@ display; Connect now with SSH keys through cloud-init.
 | M2.11a | Interface: the Network panel on the summary page (each adapter's network and state, addresses with copy buttons, port forwards with the ssh command, the waiting hint, Connect Now, Refresh; looks again while an address is awaited) and Copy IP Address | M2.9, M2.10b |
 | M2.11b | Interface: VM Settings › Network adapter (each mode with its one-line description, unavailable modes greyed with the reason and a setup button; the network to attach to; port forwards on the VM's own NAT), through `vm.network`, `vm.forward-add` and `vm.forward-remove` | M2.2 to M2.8 |
 | M2.11c | Interface: the network editor (list, create, edit and delete named networks; the setup step for networks that need the helper; allowed host adapters for bridged networks) | M2.6 to M2.8 |
-| M2.11d | Interface: a first New VM form for `vm.create` (name, folder, guest family, memory, disk size, installer image or disk image, and for disk images the cloud-init account name, by default the host user's name) | M2.10a |
+| M2.11d | Interface: a first New VM form for `vm.create` (name, folder, guest family, memory, disk size, installer image or disk image, and for disk images an opt-in cloud-init setup with its account name, by default the host user's name) | M2.10a |
 
 Order: M2.1, M2.2 and M2.4 in any order; M2.3 and M2.5 need no root and come before the
 helper (M2.6); then M2.7 and M2.8; M2.9, M2.10a and M2.10b last before the interface.

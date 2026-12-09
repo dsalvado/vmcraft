@@ -27,6 +27,8 @@ pub struct Host {
     pub runtime_root: PathBuf,
     /// The library file ([`crate::library`]).
     pub library: PathBuf,
+    /// Where the New VM form puts VMs unless told otherwise: `~/vmcraft`.
+    pub vm_folder: PathBuf,
     /// The host's network registry ([`net::Networks`]).
     pub networks: PathBuf,
     /// The network helper's socket, while its service runs.
@@ -92,6 +94,13 @@ impl Host {
             // Without a home folder the library lasts as long as the runtime folder.
             library: crate::library::default_library_path()
                 .unwrap_or_else(|| default_runtime_root().join("library.json")),
+            vm_folder: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map_or_else(
+                    || default_runtime_root().join("vms"),
+                    |home| home.join(vm_core::branding::DIR_NAME),
+                ),
             networks: net::default_path(vm_core::branding::DIR_NAME)
                 .unwrap_or_else(|| default_runtime_root().join(net::NETWORKS_FILE)),
             netd_socket: default_netd_socket(),
@@ -114,6 +123,7 @@ impl Host {
             kvm: false,
             sandbox: true,
             library: runtime_root.join("library.json"),
+            vm_folder: runtime_root.join("vms"),
             networks: runtime_root.join(net::NETWORKS_FILE),
             netd_socket: runtime_root.join("no-netd.sock"),
             netd_program: None,

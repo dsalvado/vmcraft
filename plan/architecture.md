@@ -84,6 +84,12 @@ it over the REST API later.
   `host.adapters` lists the physical adapters (`netd::system::Interfaces::physical`: a
   `device` link, not vmcraft's own) with whether bridging to each is allowed and which
   has the default route; other hosts get an empty list.
+- New Virtual Machine (`ui-egui::new_vm`, M2.11d) is the first form for `vm.create`, which
+  the command registry lets the app run (it no longer points to the CLI). Its defaults
+  (the folder for new VMs, `~/vmcraft`, and the cloud-init account name) come from
+  `host.info`, because the web build can't see the host. cloud-init is opt-in: the
+  checkbox appears only for a disk image and a non-Windows guest, and is off until
+  ticked. A refused request brings the form back as it was; a made VM opens in its tab.
 
 ## Library
 
@@ -381,7 +387,7 @@ and VDI, and reads a qcow2 header to refuse one with a backing file, then runs
 `qemu-img convert -f <format>` so qemu-img never guesses, and grows the copy to
 `disk-gib` when that is larger.
 
-With `cloud-init` (the default for disk images, refused for Windows) the VM gets a
+With `cloud-init` (an option, off by default; refused for Windows) the VM gets a
 NoCloud seed (`engine::cloud_init`, the `seed` crate):
 
 - The user's SSH key pair (Ed25519) is made on first use and stored only in the OS

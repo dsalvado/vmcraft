@@ -34,6 +34,7 @@ use crate::dialogs::{
 use crate::editor::NetworkEditor;
 use crate::menus;
 use crate::network;
+use crate::new_vm::NewVmForm;
 use crate::settings::NetworkSettings;
 
 /// How often the Network panel looks again while an adapter waits for an address, in
@@ -164,6 +165,7 @@ pub enum Open {
     Confirm(Confirm),
     Settings(NetworkSettings),
     Editor(NetworkEditor),
+    NewVm(NewVmForm),
 }
 
 impl Vmcraft {
@@ -340,6 +342,7 @@ impl Vmcraft {
         let outcome = match &self.dialog {
             Some(Open::Take(take)) => Ok(take.accept()),
             Some(Open::Clone(form)) => form.accept(),
+            Some(Open::NewVm(form)) => form.accept(),
             Some(Open::Template(form)) => Ok(form.accept()),
             Some(Open::Confirm(confirm)) => Ok(confirm.outcome.clone()),
             Some(Open::Manager(_) | Open::Settings(_) | Open::Editor(_)) | None => return,
@@ -409,8 +412,10 @@ impl Vmcraft {
             Ok(outcome) => outcome,
             Err(why) => {
                 self.notes.push(why);
-                if let Some(Open::Clone(form)) = &mut self.dialog {
-                    form.reopen();
+                match &mut self.dialog {
+                    Some(Open::Clone(form)) => form.reopen(),
+                    Some(Open::NewVm(form)) => form.reopen(),
+                    _ => {}
                 }
                 return;
             }
@@ -425,6 +430,10 @@ impl Vmcraft {
         let from_editor = std::mem::take(&mut self.back_to_editor);
         let editor = match &self.dialog {
             Some(Open::Editor(editor)) => Some(editor.clone()),
+            _ => None,
+        };
+        let new_vm = match &self.dialog {
+            Some(Open::NewVm(form)) => Some(form.clone()),
             _ => None,
         };
         let back_to_editor = match &editor {
@@ -449,7 +458,11 @@ impl Vmcraft {
                     }
                 } else if from_manager {
                     self.open_manager();
-                } else if id == "vm.clone"
+                } else if let (None, Some(mut form)) = (&made, new_vm) {
+                    // The backend refused it: the form comes back as it was.
+                    form.reopen();
+                    self.dialog = Some(Open::NewVm(form));
+                } else if matches!(id.as_str(), "vm.clone" | "vm.create")
                     && let Some(bundle) = made
                         .as_ref()
                         .and_then(|m| m.get("bundle"))
@@ -529,6 +542,7 @@ impl Vmcraft {
             Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Settings(dialog)) => dialog.show(ui),
             Some(Open::Editor(dialog)) => dialog.show(ui),
+            Some(Open::NewVm(dialog)) => dialog.show(ui),
         };
         if let Some(answer) = answer {
             self.finish(answer);
@@ -602,6 +616,12 @@ impl Vmcraft {
             }
             "vm.resume" => self.run_backend("vm.power-on", &context),
             "vm.settings" => self.open_settings(None),
+            "vm.create" => {
+                self.back_to_manager = false;
+                self.back_to_editor = false;
+                let info = self.backend.run("host.info", &Map::new());
+                self.dialog = Some(Open::NewVm(NewVmForm::new(info)));
+            }
             "edit.network-editor" => {
                 self.back_to_manager = false;
                 self.back_to_editor = false;
