@@ -112,6 +112,12 @@ impl Client {
         self.open_socket("display", bundle)
     }
 
+    /// A connection to the VNC server of the VM at `bundle`, which the agent runs
+    /// ([`engine::Engine::open_vnc`]).
+    pub fn open_vnc(&mut self, bundle: &Path) -> Result<UnixStream, ClientError> {
+        self.open_socket("vnc", bundle)
+    }
+
     /// A connection to the serial port of the VM at `bundle`, which the agent runs
     /// ([`engine::Engine::open_serial`]).
     pub fn open_serial(&mut self, bundle: &Path) -> Result<UnixStream, ClientError> {

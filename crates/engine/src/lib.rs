@@ -147,6 +147,22 @@ mod engine_state {
                 .open_serial()
         }
 
+        /// A connection to the VNC server of the VM at `bundle`, which this engine runs
+        /// ([`RunningVm::open_vnc`]).
+        #[cfg(unix)]
+        pub fn open_vnc(
+            &mut self,
+            bundle: &std::path::Path,
+        ) -> Result<std::os::unix::net::UnixStream, LaunchError> {
+            let id = bundle::Bundle::open(bundle)?.spec().id;
+            if self.is_running_elsewhere(&id) {
+                return Err(LaunchError::RunningElsewhere);
+            }
+            self.running_mut(&id)
+                .ok_or(LaunchError::NotRunning)?
+                .open_vnc()
+        }
+
         /// A new D-Bus connection to the display of the VM at `bundle`, which this
         /// engine runs ([`RunningVm::open_display`]). For the console: front ends in
         /// this process take it directly, others through the host agent.

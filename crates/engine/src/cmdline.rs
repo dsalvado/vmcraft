@@ -55,6 +55,9 @@ pub struct Launch<'a> {
     /// The serial port's socket. Nothing is connected to it yet, and what the guest
     /// writes meanwhile is dropped.
     pub serial_socket: PathBuf,
+    /// QEMU's VNC server's socket, in the VM's private runtime folder: the console's
+    /// fallback when QEMU has no D-Bus display. VNC is never put on the network.
+    pub vnc_socket: PathBuf,
     /// The VM's cloud-init seed ([`bundle::Bundle::seed_path`]), if it has one: attached
     /// read-only as a virtio disk after every other drive, never booted from.
     pub seed: Option<PathBuf>,
@@ -181,6 +184,12 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     } else {
         "none"
     });
+    // Every viewer shares the screen: none can ask the others to be disconnected.
+    args.push("-vnc");
+    args.push(format!(
+        "unix:{},share=force-shared",
+        escape(utf8(&launch.vnc_socket)?)
+    ));
     if launch.sandbox {
         args.push("-sandbox");
         args.push("on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny");
@@ -762,6 +771,7 @@ mod tests {
             qmp_socket: "/run/vm,1/qmp.sock".into(),
             agent_socket: "/run/vm,1/agent.sock".into(),
             serial_socket: "/run/vm,1/serial.sock".into(),
+            vnc_socket: "/run/vm,1/vnc.sock".into(),
             seed: None,
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
@@ -983,6 +993,15 @@ mod tests {
     }
 
     #[test]
+    fn vnc_listens_only_on_the_private_runtime_folder() {
+        let args = args_for(&spec_with(|_| {}), &firmware(true), Accel::Kvm).unwrap();
+        assert_eq!(
+            values(&args, "-vnc"),
+            ["unix:/run/vm,,1/vnc.sock,share=force-shared"]
+        );
+    }
+
+    #[test]
     fn the_clipboard_port_comes_where_the_memory_can_still_be_saved_or_when_asked() {
         let port = |version: &str, asked: bool| {
             let mut spec = spec_with(|v| v["machine"]["version"] = json!(version));
@@ -1116,6 +1135,7 @@ mod tests {
             qmp_socket: "/run/qmp.sock".into(),
             agent_socket: "/run/agent.sock".into(),
             serial_socket: "/run/serial.sock".into(),
+            vnc_socket: "/run/vnc.sock".into(),
             seed: None,
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
@@ -1204,6 +1224,7 @@ mod tests {
             qmp_socket: "/run/qmp.sock".into(),
             agent_socket: "/run/agent.sock".into(),
             serial_socket: "/run/serial.sock".into(),
+            vnc_socket: "/run/vnc.sock".into(),
             seed: None,
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),

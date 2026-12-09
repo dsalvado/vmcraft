@@ -70,6 +70,13 @@ mod unix {
         }
 
         #[cfg(target_os = "linux")]
+        fn open_vnc(&mut self, bundle: &str) -> Result<std::os::unix::net::UnixStream, String> {
+            self.client()?
+                .open_vnc(std::path::Path::new(bundle))
+                .map_err(|e| e.to_string())
+        }
+
+        #[cfg(target_os = "linux")]
         fn open_serial(&mut self, bundle: &str) -> Result<std::os::unix::net::UnixStream, String> {
             self.client()?
                 .open_serial(std::path::Path::new(bundle))
@@ -102,6 +109,13 @@ mod unix {
         fn open_display(&mut self, bundle: &str) -> Result<std::os::unix::net::UnixStream, String> {
             self.engine
                 .open_display(std::path::Path::new(bundle))
+                .map_err(|e| e.to_string())
+        }
+
+        #[cfg(target_os = "linux")]
+        fn open_vnc(&mut self, bundle: &str) -> Result<std::os::unix::net::UnixStream, String> {
+            self.engine
+                .open_vnc(std::path::Path::new(bundle))
                 .map_err(|e| e.to_string())
         }
 

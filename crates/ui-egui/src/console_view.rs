@@ -1,7 +1,8 @@
 //! The console view: a running VM's screen, drawn as an egui texture.
 //!
 //! The window keeps one [`ConsoleView`] for the VM in front while it runs. It opens the
-//! VM's display through the backend (`Backend::open_display`), connects the `console`
+//! VM's display through the backend (`Backend::open_display`; `Backend::open_vnc`, QEMU's
+//! VNC server, where QEMU has no D-Bus display), connects the `console`
 //! crate to it on a thread of its own (so a QEMU that never answers can't freeze the
 //! window), and from then on uploads only the part of the screen that changed since
 //! the last frame. A new surface (the guest changed mode) replaces the whole texture.
@@ -13,7 +14,7 @@
 //! host's text to the guest each time the console takes the keyboard, the moment before
 //! a paste into the guest. The guest needs spice-vdagent for either.
 //!
-//! Only Linux hosts have QEMU's D-Bus display; elsewhere, and in the browser, the view
+//! Only Linux hosts have the console yet; elsewhere, and in the browser, the view
 //! says why there is no console.
 
 use egui::{Color32, Pos2, Rect, Sense, TextureHandle, Ui, Vec2};
@@ -198,8 +199,18 @@ impl ConsoleView {
         ctx: &egui::Context,
         now: f64,
     ) -> Self {
-        let state = match backend.open_display(bundle) {
-            Ok(stream) => connect(stream, ctx).unwrap_or_else(|why| State::Failed {
+        // QEMU's D-Bus display, or its VNC server where QEMU has no D-Bus display.
+        let opened = backend
+            .open_display(bundle)
+            .map(|stream| (stream, Kind::Dbus))
+            .or_else(|why| {
+                backend
+                    .open_vnc(bundle)
+                    .map(|stream| (stream, Kind::Vnc))
+                    .map_err(|_| why)
+            });
+        let state = match opened {
+            Ok((stream, kind)) => connect(stream, kind, ctx).unwrap_or_else(|why| State::Failed {
                 why,
                 at: now,
                 retry: true,
@@ -758,17 +769,33 @@ enum Picture {
     Part(console::frame::Rect, Vec<u8>),
 }
 
+/// Which of QEMU's displays the console reads.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Dbus,
+    Vnc,
+}
+
 /// Opens the console on a thread, so the window never waits on QEMU.
 #[cfg(target_os = "linux")]
-fn connect(stream: std::os::unix::net::UnixStream, ctx: &egui::Context) -> Result<State, String> {
+fn connect(
+    stream: std::os::unix::net::UnixStream,
+    kind: Kind,
+    ctx: &egui::Context,
+) -> Result<State, String> {
     let (sender, started) = std::sync::mpsc::channel();
     let repaint = ctx.clone();
     let wake = ctx.clone();
     std::thread::Builder::new()
         .name("console-connect".into())
         .spawn(move || {
-            let console = console::Console::connect(stream, move || repaint.request_repaint())
-                .map_err(|e| e.to_string());
+            let changed = move || repaint.request_repaint();
+            let console = match kind {
+                Kind::Dbus => console::Console::connect(stream, changed),
+                Kind::Vnc => console::Console::connect_vnc(stream, changed),
+            }
+            .map_err(|e| e.to_string());
             let _ = sender.send(console);
             wake.request_repaint();
         })

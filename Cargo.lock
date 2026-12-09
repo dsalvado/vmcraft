@@ -762,6 +762,7 @@ dependencies = [
  "engine",
  "futures",
  "qemu-display",
+ "rfb",
  "serde",
  "serde_json",
  "spec",
@@ -2459,6 +2460,7 @@ dependencies = [
  "nix",
  "qmp",
  "release-verify",
+ "rfb",
  "rustix 1.1.6",
  "secrets",
  "seed",
@@ -5616,6 +5618,14 @@ dependencies = [
  "svgtypes",
  "tiny-skia",
  "usvg",
+]
+
+[[package]]
+name = "rfb"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

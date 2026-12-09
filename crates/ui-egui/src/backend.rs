@@ -25,6 +25,13 @@ pub trait Backend {
         Err("This backend can't show consoles.".into())
     }
 
+    /// A connection to the running VM's VNC server, for its console when QEMU has no
+    /// D-Bus display.
+    #[cfg(target_os = "linux")]
+    fn open_vnc(&mut self, _bundle: &str) -> Result<std::os::unix::net::UnixStream, String> {
+        Err("This backend can't show consoles.".into())
+    }
+
     /// A connection to the running VM's serial port, for its serial console.
     #[cfg(target_os = "linux")]
     fn open_serial(&mut self, _bundle: &str) -> Result<std::os::unix::net::UnixStream, String> {

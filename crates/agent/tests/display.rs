@@ -84,6 +84,11 @@ fn a_vm_that_isnt_running_has_no_display_to_give() {
         matches!(&refused, ClientError::Refused(m) if m.contains("not running")),
         "{refused}"
     );
+    let refused = client.open_vnc(&bundle).unwrap_err();
+    assert!(
+        matches!(&refused, ClientError::Refused(m) if m.contains("not running")),
+        "{refused}"
+    );
     let missing = client
         .open_display(&dir.path().join("Missing.vmcraft"))
         .unwrap_err();
@@ -126,6 +131,14 @@ fn the_agent_hands_out_a_running_vms_display() {
     } else {
         let refused = opened.unwrap_err();
         assert!(refused.to_string().contains("D-Bus display"), "{refused}");
+    }
+    // QEMU's VNC server, the console's fallback, answers as a VNC server should.
+    {
+        use std::io::Read as _;
+        let mut vnc = client.open_vnc(&bundle).unwrap();
+        let mut version = [0; 12];
+        vnc.read_exact(&mut version).unwrap();
+        assert_eq!(&version, b"RFB 003.008\n");
     }
     client.run("vm.power-off", &arguments).unwrap();
 }

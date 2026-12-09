@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
@@ -724,8 +724,8 @@ REST API, which can't carry files.
 
 `Host::dbus_display` records whether QEMU lists `dbus` under `-display help`. On Debian
 and Ubuntu it comes in `qemu-system-modules-opengl`, which craft-launcher must install
-with QEMU. Without it VMs run headless (`-display none`) with the same devices, and
-`open_display` says what to install.
+with QEMU. Without it VMs run with `-display none` and the same devices, and the
+console reads QEMU's VNC server instead (see "VNC fallback" below).
 
 The `console` crate (engine layer, no egui; M3.2) turns that connection into a picture.
 `Console::connect(stream, changed)` registers a listener for the VM's first console
@@ -855,6 +855,48 @@ honoured), pastes are bracketed when the guest asked and never carry the markers
 themselves. The serial port has no size signal, so the page suggests the `stty rows …
 cols …` to type.
 
+### VNC fallback
+
+Every VM also runs QEMU's VNC server (M3.10), on `vnc.sock` in its runtime folder
+(`-vnc unix:…,share=force-shared`), never on the network: the folder is private to the
+user (0700), so only their own programs reach it. `share=force-shared` keeps every
+viewer connected; none can ask for the screen alone. `RunningVm::open_vnc`,
+`Engine::open_vnc`, the agent's `vnc` method (socket attached, like `display`) and
+`Backend::open_vnc` hand out connections. `vm.console` answers `{"display": "dbus"}`
+when QEMU has its D-Bus display and `"vnc"` otherwise; `ConsoleView::open` tries the
+D-Bus display first and falls back to VNC.
+
+The `rfb` crate (low layer, `wasm = true`, so the web build can use it) is a VNC client
+without I/O, written from RFC 6143: `Client::feed` takes the server's bytes in pieces of
+any size, `take_output` gives what to send, `take_events` what happened (ready,
+resized, damage, pointer shape, bell, cut text). It speaks RFB 3.3, 3.7 and 3.8 with
+security None only, and asks for 32-bit true colour and ZRLE, Hextile, CopyRect and
+Raw, with the Cursor and DesktopSize pseudo-encodings and QEMU's extended key events
+(keys by QEMU key number, as the D-Bus console sends them). It keeps the screen as RGBA
+and asks for the next incremental update after each one. The server is hostile: sizes
+are checked before anything is allocated (16,384 a side, 2^25 pixels, pointer shapes
+512, ZRLE 64 MiB compressed and bounded when inflated, so a zlib bomb is refused),
+rectangles must lie on the screen, Hextile subrectangles in their tile, ZRLE runs and
+palette indices in theirs, and an error ends the session for good. Large rectangles
+are read a row or tile at a time, so a slow server never makes it parse the same bytes
+twice. Tests feed every encoding whole and one byte at a time (same screen), and a
+seeded fuzz loop throws mostly well-formed headers with random bodies at it.
+
+`Console::connect_vnc` (in `console::vnc`) does the handshake (10 s limit), then runs
+two threads over the same `Screen` the D-Bus console fills: one reads and applies the
+client's events (a new screen replaces the frame, damage is copied and marked, an empty
+pointer shape hides the pointer), one writes input. Keys go as extended key events;
+buttons as VNC's mask (wheel bits 3 and 4; the side buttons have no bit and are
+counted as refused); absolute positions are clamped to the screen and remembered, so the
+pointer shape is drawn where it was sent, since VNC never says where the pointer is.
+Relative motion, room and clipboard requests have no VNC counterpart here:
+`Screen::absolute` is `true`, `resizes` and `clipboard` are `false`, so the window
+doesn't ask the guest to resize and says the display doesn't share its clipboard.
+Dropping the console shuts the socket down and joins both threads.
+
+Other VNC viewers of the user's can open the same socket (Remmina's VNC plugin takes a
+`unix://` path), sharing the screen with the console.
+
 ## Commands
 
 `engine::commands` holds every user-visible action. A `Command` has an id
@@ -901,8 +943,8 @@ group so a terminal's Ctrl+C reaches vmcraft rather than killing QEMU outright.
 so VMs keep running after the command or window that started them is gone. It serves
 the JSON control channel on `$XDG_RUNTIME_DIR/vmcraft/agent.sock`: one JSON object per
 line each way, methods `hello` (versions and protocol number), `describe`,
-`availability`, `run`, `display` and `serial` (the console's or serial port's socket,
-attached to the reply; see "Console"). Replies carry the request's `id` and either `result` or
+`availability`, `run`, `display`, `vnc` and `serial` (the console's D-Bus display,
+VNC server or serial port's socket, attached to the reply; see "Console"). Replies carry the request's `id` and either `result` or
 `error` with a code (`unknown`, `not-implemented`, `disabled`, `bad-arguments`,
 `failed`, `bad-request`), so clients rebuild the same `CommandError` a local run gives.
 

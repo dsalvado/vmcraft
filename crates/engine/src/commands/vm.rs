@@ -338,7 +338,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "vm.console",
             label: "Open Console",
-            description: "Shows the VM's screen and takes its keyboard and mouse. From here it checks the VM has a display; the window shows it, and other programs reach it through the host agent's `display` method.",
+            description: "Shows the VM's screen and takes its keyboard and mouse. From here it says which display the console uses: `dbus` (QEMU's D-Bus display) or `vnc` (QEMU's VNC server, on a socket private to the user, when QEMU has no D-Bus display). The window shows it; other programs reach it through the host agent's `display` and `vnc` methods.",
             shortcut: None,
             params: &[BUNDLE],
             enabled: when_running,
@@ -1212,12 +1212,9 @@ fn console(engine: &mut Engine, params: &Params) -> Output {
     let vm = engine
         .running_mut(&id)
         .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
-    if !vm.has_display() {
-        return Err(CommandError::Failed(
-            crate::launcher::LaunchError::NoDisplay.to_string(),
-        ));
-    }
-    Ok(json!({"display": "dbus"}))
+    // QEMU's D-Bus display when it has one; its VNC server, always there, otherwise.
+    let display = if vm.has_display() { "dbus" } else { "vnc" };
+    Ok(json!({"display": display}))
 }
 
 fn status(engine: &mut Engine, params: &Params) -> Output {

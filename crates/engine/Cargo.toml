@@ -44,3 +44,5 @@ nix.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The display test talks to QEMU's D-Bus display as the console will.
 zbus = { workspace = true, features = ["p2p"] }
+# The VNC test reads QEMU's VNC server as the console's fallback will.
+rfb.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "console"
-description = "A VM's console: QEMU's D-Bus display read into a frame buffer, with every message from QEMU treated as hostile."
+description = "A VM's console: QEMU's D-Bus display (or its VNC server) read into a frame buffer, with every message from QEMU treated as hostile."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,7 @@ zbus = { workspace = true, features = ["p2p"] }
 async-trait.workspace = true
 futures.workspace = true
 async-io.workspace = true
+rfb.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 engine.workspace = true

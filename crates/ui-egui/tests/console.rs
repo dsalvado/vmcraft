@@ -190,6 +190,34 @@ struct Canned {
     listeners: mpsc::Sender<Connection>,
     consoles: Rc<RefCell<usize>>,
     log: Log,
+    /// QEMU has no D-Bus display: the console must use VNC, served by a fake whose
+    /// socket goes here once the session closes.
+    vnc: Arc<AtomicBool>,
+    vnc_closed: mpsc::Sender<UnixStream>,
+}
+
+/// A fake VNC server for a 4 × 2 screen: the handshake, then one update with a red
+/// pixel at 1, 1; holds the connection until the screen is told to close (`close`).
+fn serve_vnc(mut server: UnixStream, close: mpsc::Receiver<()>, closed: mpsc::Sender<UnixStream>) {
+    use std::io::{Read as _, Write as _};
+    server.write_all(b"RFB 003.008\n").unwrap();
+    let mut version = [0; 12];
+    server.read_exact(&mut version).unwrap();
+    server.write_all(&[1, 1]).unwrap();
+    let mut byte = [0; 1];
+    server.read_exact(&mut byte).unwrap();
+    server.write_all(&0_u32.to_be_bytes()).unwrap();
+    server.read_exact(&mut byte).unwrap();
+    let mut hello = vec![0, 4, 0, 2];
+    hello.extend_from_slice(&[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]);
+    hello.extend_from_slice(&3_u32.to_be_bytes());
+    hello.extend_from_slice(b"Web");
+    server.write_all(&hello).unwrap();
+    let mut update = vec![0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0];
+    update.extend_from_slice(&[0, 0, 255, 0]);
+    server.write_all(&update).unwrap();
+    let _ = close.recv();
+    let _ = closed.send(server);
 }
 
 impl Backend for Canned {
@@ -222,10 +250,33 @@ impl Backend for Canned {
         "this test".into()
     }
 
+    fn open_vnc(&mut self, bundle: &str) -> Result<UnixStream, String> {
+        assert_eq!(bundle, "/vms/Web.vmcraft");
+        if !self.running.load(Ordering::SeqCst) || !self.vnc.load(Ordering::SeqCst) {
+            return Err("no VNC here".into());
+        }
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (close, closing) = mpsc::channel();
+        let closed = self.vnc_closed.clone();
+        // The server stops when the VM does: the test's flag, checked every 10 ms.
+        let running = Arc::clone(&self.running);
+        std::thread::spawn(move || {
+            while running.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = close.send(());
+        });
+        std::thread::spawn(move || serve_vnc(theirs, closing, closed));
+        Ok(ours)
+    }
+
     fn open_display(&mut self, bundle: &str) -> Result<UnixStream, String> {
         assert_eq!(bundle, "/vms/Web.vmcraft");
         if !self.running.load(Ordering::SeqCst) {
             return Err("the VM is not running".into());
+        }
+        if self.vnc.load(Ordering::SeqCst) {
+            return Err("this QEMU has no D-Bus display".into());
         }
         let (ours, theirs) = UnixStream::pair().unwrap();
         let fake = FakeConsole {
@@ -279,9 +330,15 @@ struct Setup {
     clips: Log,
     guest_text: Arc<Mutex<String>>,
     host_text: Rc<RefCell<Option<String>>>,
+    vnc_closed: mpsc::Receiver<UnixStream>,
 }
 
 fn setup() -> Setup {
+    setup_with(false)
+}
+
+/// The window on the fake VM; `vnc` when its QEMU has no D-Bus display.
+fn setup_with(vnc: bool) -> Setup {
     let running = Arc::new(AtomicBool::new(true));
     let (displays_tx, displays) = mpsc::channel();
     let (listeners_tx, listeners) = mpsc::channel();
@@ -291,7 +348,10 @@ fn setup() -> Setup {
     let clips = Log::default();
     let guest_text = Arc::new(Mutex::new(String::new()));
     let host_text = Rc::new(RefCell::new(None));
+    let (vnc_closed_tx, vnc_closed) = mpsc::channel();
     let backend = Canned {
+        vnc: Arc::new(AtomicBool::new(vnc)),
+        vnc_closed: vnc_closed_tx,
         log: Arc::clone(&log),
         clipboard_agent: Arc::clone(&clipboard_agent),
         clips: Arc::clone(&clips),
@@ -334,6 +394,7 @@ fn setup() -> Setup {
         clips,
         guest_text,
         host_text,
+        vnc_closed,
     }
 }
 
@@ -449,6 +510,31 @@ fn a_display_that_cant_open_is_said() {
         .console()
         .and_then(|view| view.failure().map(str::to_owned));
     assert_eq!(failure.as_deref(), Some("the VM is not running"));
+}
+
+#[test]
+fn without_a_dbus_display_the_console_shows_the_vms_vnc_server() {
+    let mut setup = setup_with(true);
+    until(&mut setup, "the screen arrives over VNC", |app| {
+        app.console().and_then(|view| view.size()) == Some([4, 2])
+    });
+    assert_eq!(
+        setup.app.borrow().console().unwrap().clipboard_refused(),
+        Some("This VM's display doesn't share its clipboard.")
+    );
+    setup.app.borrow_mut().fire("vm.console");
+    setup.fixture.idle(2);
+    assert!(setup.app.borrow().context().console_shown);
+    // The VM stops: the server closes, and the window lets the console go.
+    setup.running.store(false, Ordering::SeqCst);
+    let server = setup
+        .vnc_closed
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    drop(server);
+    until(&mut setup, "the console lets go", |app| {
+        app.console().is_none() && app.context().running == Some(false)
+    });
 }
 
 /// One frame of `events`, as the desktop driver runs it: the window's command input

@@ -22,7 +22,7 @@ use crate::{Button, ConsoleError, Input, MAX_CLIPBOARD, MAX_QNUM, Pointer, Room,
 
 /// What the console's thread does with QEMU, in order: the front end's requests, and
 /// what the clipboard handler passes on.
-enum Request {
+pub(crate) enum Request {
     Input(Input),
     Resize(Room),
     /// Text the host's clipboard holds, for the guest.
@@ -38,7 +38,7 @@ enum Request {
 }
 
 /// How long QEMU gets to answer while the console starts.
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long QEMU gets to answer a clipboard call: it may wait on the guest.
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -47,15 +47,18 @@ const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(5);
 const TEXT: &str = "text/plain;charset=utf-8";
 
 /// Tells the front end something changed (such as `egui::Context::request_repaint`).
-type Notify = Arc<dyn Fn() + Send + Sync>;
+pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
 
 /// A connected console. Dropping it closes the connections and stops its thread.
 pub struct Console {
-    screen: Arc<Mutex<Screen>>,
-    stop: Option<oneshot::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
-    inputs: channel::UnboundedSender<Request>,
-    sharing: Arc<AtomicBool>,
+    pub(crate) screen: Arc<Mutex<Screen>>,
+    pub(crate) stop: Option<oneshot::Sender<()>>,
+    pub(crate) thread: Option<JoinHandle<()>>,
+    pub(crate) inputs: channel::UnboundedSender<Request>,
+    pub(crate) sharing: Arc<AtomicBool>,
+    /// For a VNC console ([`Console::connect_vnc`]): the connection, shut down to stop
+    /// the reading thread, and the thread writing input.
+    pub(crate) vnc: Option<(UnixStream, Option<JoinHandle<()>>)>,
 }
 
 impl std::fmt::Debug for Console {
@@ -64,7 +67,7 @@ impl std::fmt::Debug for Console {
     }
 }
 
-fn lock(screen: &Mutex<Screen>) -> MutexGuard<'_, Screen> {
+pub(crate) fn lock(screen: &Mutex<Screen>) -> MutexGuard<'_, Screen> {
     screen.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -99,6 +102,7 @@ impl Console {
             thread: Some(thread),
             inputs,
             sharing,
+            vnc: None,
         };
         match started_rx.recv_timeout(START_TIMEOUT) {
             Ok(Ok(())) => Ok(console),
@@ -146,6 +150,13 @@ impl Console {
 impl Drop for Console {
     fn drop(&mut self) {
         drop(self.stop.take());
+        if let Some((stream, writer)) = self.vnc.take() {
+            self.inputs.close_channel();
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            if let Some(writer) = writer {
+                let _ = writer.join();
+            }
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

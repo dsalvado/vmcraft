@@ -23,11 +23,19 @@
 //! [`MAX_CLIPBOARD`] bytes) into [`Screen::guest_clipboard`]; text the front end offers
 //! ([`Console::offer_clipboard`]) is announced to the guest, which asks for it when it
 //! pastes.
+//!
+//! Where QEMU has no D-Bus display, [`Console::connect_vnc`] reads its VNC server
+//! instead (on a socket in the VM's private runtime folder), through the `rfb` crate,
+//! into the same [`Screen`] and from the same [`Input`]. VNC gives no clipboard here and
+//! can't ask the guest to change its size.
 
 pub mod frame;
 
 #[cfg(target_os = "linux")]
 mod listener;
+
+#[cfg(target_os = "linux")]
+mod vnc;
 
 #[cfg(target_os = "linux")]
 pub use listener::Console;
@@ -165,6 +173,13 @@ impl Screen {
     fn clipboard_failed(&mut self, why: String) {
         self.clipboard_errors = self.clipboard_errors.saturating_add(1);
         self.last_clipboard_error = Some(why);
+    }
+
+    /// Notes input QEMU refused.
+    #[cfg(target_os = "linux")]
+    fn input_failed(&mut self, why: String) {
+        self.input_errors = self.input_errors.saturating_add(1);
+        self.last_input_error = Some(why);
     }
 
     fn refuse(&mut self, why: &impl std::fmt::Display) {

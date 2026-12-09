@@ -209,11 +209,11 @@ impl Server {
     }
 
     /// Answers one request line, with a socket attached for `display` (the console's
-    /// D-Bus connection) and `serial` (the serial port).
+    /// D-Bus connection), `vnc` (its VNC server) and `serial` (the serial port).
     fn answer_line(&self, line: &[u8]) -> (Value, Option<UnixStream>) {
         let request = serde_json::from_slice::<Value>(line).unwrap_or(Value::Null);
         let method = match request.get("method").and_then(Value::as_str) {
-            Some(method @ ("display" | "serial")) => method,
+            Some(method @ ("display" | "serial" | "vnc")) => method,
             _ => return (self.handle(line), None),
         };
         let id = match request.get("id") {
@@ -235,6 +235,10 @@ impl Server {
             self.engine()
                 .open_serial(bundle)
                 .map(|stream| (json!({"serial": "com1"}), stream))
+        } else if method == "vnc" {
+            self.engine()
+                .open_vnc(bundle)
+                .map(|stream| (json!({"display": "vnc"}), stream))
         } else {
             self.engine()
                 .open_display(bundle)
@@ -298,7 +302,7 @@ impl Server {
             (Some("availability" | "run"), None) => bad_request(id, "command is required"),
             _ => bad_request(
                 id,
-                "method must be hello, describe, availability, run, display or serial",
+                "method must be hello, describe, availability, run, display, vnc or serial",
             ),
         }
     }

@@ -94,6 +94,9 @@ const DISPLAY_FD: &str = "vmcraft_display";
 pub const AGENT_SOCKET: &str = "agent.sock";
 /// The serial port's socket in a VM's runtime folder.
 pub const SERIAL_SOCKET: &str = "serial.sock";
+/// QEMU's VNC server's socket in a VM's runtime folder. It is never on the network:
+/// the folder is private to the user, so only their programs reach the screen.
+pub const VNC_SOCKET: &str = "vnc.sock";
 
 /// Why a template can't be started or changed.
 pub const TEMPLATE: &str = "this VM is a template, which is never started or changed: clone it, or convert it back to a VM";
@@ -125,6 +128,8 @@ pub struct RunningVm {
     dbus_display: bool,
     /// The serial port's socket ([`RunningVm::open_serial`]).
     serial_socket: PathBuf,
+    /// QEMU's VNC server's socket ([`RunningVm::open_vnc`]).
+    vnc_socket: PathBuf,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
@@ -298,6 +303,7 @@ fn launch(
         qmp_socket: qmp_socket.clone(),
         agent_socket,
         serial_socket: runtime_dir.join(SERIAL_SOCKET),
+        vnc_socket: runtime_dir.join(VNC_SOCKET),
         seed: bundle.seed_path()?,
         adapter_fds: devices
             .0
@@ -359,6 +365,7 @@ fn launch(
         swtpm: guard.0.take(),
         qmp,
         serial_socket: runtime_dir.join(SERIAL_SOCKET),
+        vnc_socket: runtime_dir.join(VNC_SOCKET),
         runtime_dir,
         disk_nodes,
         networks: named_networks(spec),
@@ -401,6 +408,18 @@ impl RunningVm {
     /// serves one connection at a time; another waits until the first closes.
     pub fn open_serial(&self) -> Result<UnixStream, LaunchError> {
         UnixStream::connect(&self.serial_socket).map_err(|e| io(&self.serial_socket, &e))
+    }
+
+    /// A connection to QEMU's VNC server, for a console where QEMU has no D-Bus
+    /// display (and, later, the remote console). The server shares the screen between
+    /// every connection, so other VNC viewers of the user's can show it too.
+    pub fn open_vnc(&self) -> Result<UnixStream, LaunchError> {
+        UnixStream::connect(&self.vnc_socket).map_err(|e| io(&self.vnc_socket, &e))
+    }
+
+    /// The path of QEMU's VNC server's socket ([`open_vnc`](Self::open_vnc)).
+    pub fn vnc_socket(&self) -> &Path {
+        &self.vnc_socket
     }
 
     /// Whether QEMU runs with its D-Bus display, so [`open_display`](Self::open_display)
@@ -783,7 +802,13 @@ fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<(PathBuf, File), La
     if UnixStream::connect(&qmp_socket).is_ok() {
         return Err(LaunchError::AlreadyRunning);
     }
-    for name in ["qmp.sock", "swtpm.sock", AGENT_SOCKET, SERIAL_SOCKET] {
+    for name in [
+        "qmp.sock",
+        "swtpm.sock",
+        AGENT_SOCKET,
+        SERIAL_SOCKET,
+        VNC_SOCKET,
+    ] {
         let path = dir.join(name);
         match fs::remove_file(&path) {
             Ok(()) => {}

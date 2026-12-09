@@ -194,3 +194,91 @@ fn the_firmware_shows_on_the_console() {
     assert!(vm.status().unwrap().running);
     vm.power_off().unwrap();
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn without_a_dbus_display_the_firmware_shows_over_vnc() {
+    let dir = TempDir::new().unwrap();
+    let mut value: Value = serde_json::from_str(SPEC).unwrap();
+    value["memory_mib"] = json!(256);
+    value["cpu"] = json!({"count": 1, "model": "max"});
+    value["cdroms"] = json!([]);
+    value["disks"] = json!([]);
+    value["firmware"] = json!({"type": "bios"});
+    value["tpm"] = json!(false);
+    value["guest"] = json!({"family": "linux"});
+    let spec = VmSpec::from_json(&value.to_string()).unwrap();
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    host.dbus_display = false;
+    let bundle = Bundle::create(&dir.path().join("Vnc.vmcraft"), spec).unwrap();
+    let vm = launcher::start(&bundle, &host).unwrap();
+    let console = Console::connect_vnc(vm.open_vnc().unwrap(), || {}).unwrap();
+
+    let started = Instant::now();
+    loop {
+        let (size, lit, closed) = console.with_screen(|screen| {
+            let lit = screen
+                .frame
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|[r, g, b, _]| [*r, *g, *b] != [0, 0, 0]);
+            (
+                (screen.frame.width, screen.frame.height),
+                lit,
+                screen.closed.clone(),
+            )
+        });
+        assert_eq!(closed, None);
+        if size.0 >= 320 && lit {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "nothing drawn after a minute: {size:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // Keys by their place, and the pointer at a position: QEMU takes both.
+    console.send(console::Input::Key {
+        qnum: 0x1c,
+        down: true,
+    });
+    console.send(console::Input::Key {
+        qnum: 0x1c,
+        down: false,
+    });
+    console.send(console::Input::Absolute { x: 20, y: 30 });
+    console.send(console::Input::Button {
+        button: console::Button::Left,
+        down: true,
+    });
+    console.send(console::Input::Button {
+        button: console::Button::Left,
+        down: false,
+    });
+    let started = Instant::now();
+    while console.with_screen(|screen| screen.pointer.is_none()) {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    console.with_screen(|screen| {
+        assert_eq!(screen.input_errors, 0, "{:?}", screen.last_input_error);
+        assert_eq!(screen.pointer.map(|p| (p.x, p.y)), Some((20, 30)));
+        assert_eq!(screen.absolute, Some(true));
+        assert_eq!(screen.resizes, Some(false));
+    });
+    vm.power_off().unwrap();
+    let started = Instant::now();
+    while console.with_screen(|screen| screen.closed.is_none()) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the console notices QEMU is gone"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
