@@ -107,6 +107,9 @@ pub struct RunningVm {
     disk_nodes: Vec<(String, String)>,
     /// The named networks (private, host-only, ...) the VM's adapters are on.
     networks: Vec<String>,
+    /// Port forwards Connect now added to the running VM's own NAT, as (adapter, guest
+    /// port, host port); they last as long as this QEMU.
+    connect_forwards: Vec<(String, u16, u16)>,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
@@ -341,6 +344,7 @@ fn launch(
         runtime_dir,
         disk_nodes,
         networks: named_networks(spec),
+        connect_forwards: Vec::new(),
         _lock: lock,
     })
 }
@@ -370,6 +374,47 @@ impl RunningVm {
     /// The named networks the VM's adapters are on.
     pub fn networks(&self) -> &[String] {
         &self.networks
+    }
+
+    /// The host port of a forward Connect now added to `adapter`'s NAT for `guest_port`.
+    pub fn connect_forward(&self, adapter: &str, guest_port: u16) -> Option<u16> {
+        self.connect_forwards
+            .iter()
+            .find(|(a, g, _)| a == adapter && *g == guest_port)
+            .map(|(_, _, host)| *host)
+    }
+
+    /// Adds a TCP forward from `127.0.0.1:host_port` to `guest_port` on `adapter`'s NAT
+    /// (QEMU's user networking) while the VM runs; it isn't saved in the spec. `adapter`
+    /// is a spec device id, which never needs quoting.
+    pub fn add_connect_forward(
+        &mut self,
+        adapter: &str,
+        guest_port: u16,
+        host_port: u16,
+    ) -> Result<(), LaunchError> {
+        if !spec::is_device_id(adapter) {
+            return Err(LaunchError::Network(format!(
+                "{adapter:?} is not an adapter id"
+            )));
+        }
+        let line = format!("hostfwd_add {adapter} tcp:127.0.0.1:{host_port}-:{guest_port}");
+        let reply = self.qmp.execute_raw(
+            "human-monitor-command",
+            serde_json::json!({"command-line": line}),
+        )?;
+        // The monitor answers nothing on success and its message on failure.
+        match reply.as_str().map(str::trim) {
+            None | Some("") => {
+                self.connect_forwards
+                    .push((adapter.to_owned(), guest_port, host_port));
+                Ok(())
+            }
+            Some(message) => Err(LaunchError::Network(format!(
+                "QEMU couldn't forward port {host_port}: {}",
+                message.chars().take(200).collect::<String>()
+            ))),
+        }
     }
 
     pub fn pid(&self) -> u32 {

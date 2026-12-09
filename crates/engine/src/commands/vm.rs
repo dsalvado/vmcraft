@@ -100,6 +100,26 @@ const CREATE_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const CONNECT_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::optional(
+        "adapter",
+        ParamKind::Text { max_len: 32 },
+        "Connect through this network adapter (such as net1); by default the best one.",
+    ),
+    ParamSpec::optional(
+        "user",
+        ParamKind::Text { max_len: 32 },
+        "The account to log in as; by default the cloud-init account, or your ssh settings' choice.",
+    ),
+    ParamSpec::with_default(
+        "terminal",
+        ParamKind::Bool,
+        "false",
+        "Open the connection in a terminal (or the Remote Desktop client) when the guest answers.",
+    ),
+];
+
 const IMPORT_PARAMS: &[ParamSpec] = &[
     ParamSpec::required("source", ParamKind::Path, "The bundle folder to copy."),
     ParamSpec::required(
@@ -198,6 +218,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(addresses),
         },
         Command {
+            id: "vm.connect",
+            label: "Connect Now",
+            description: "Connects to the running VM: SSH for Linux and BSD guests, Remote Desktop for Windows ones. Picks an address this computer can reach (or makes a port forward on the VM's own NAT), checks the guest answers, and gives the command; with terminal, opens it. For VMs made with a cloud-init seed, your vmcraft key is lent to ssh for a few minutes and the guest's host key is checked against the one vmcraft gave it.",
+            shortcut: Some("Ctrl+Shift+C"),
+            params: CONNECT_PARAMS,
+            enabled: when_running,
+            implementation: Implementation::Ready(connect),
+        },
+        Command {
             id: "vm.open",
             label: "Open VM Bundle",
             description: "Adds a VM bundle on this host to the library, where it stays.",
@@ -250,15 +279,6 @@ pub fn commands() -> Vec<Command> {
             params: &[BUNDLE],
             enabled: when_stopped,
             implementation: Implementation::Ready(discard_state),
-        },
-        Command {
-            shortcut: Some("Ctrl+Shift+C"),
-            ..planned(
-                "vm.connect",
-                "Connect Now",
-                "Opens an SSH or RDP session to the running VM.",
-                "M2",
-            )
         },
         planned(
             "vm.console",
@@ -727,10 +747,14 @@ const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const MAX_ARP: u64 = 256 * 1024;
 
 fn addresses(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    Ok(address_report(engine, bundle.spec()))
+}
+
+/// What `vm.addresses` reports for the VM with `spec`.
+pub(crate) fn address_report(engine: &mut Engine, spec: &spec::VmSpec) -> Value {
     use std::io::Read;
 
-    let bundle = open(params)?;
-    let spec = bundle.spec().clone();
     engine.reap_exited();
     let here = engine.running_mut(&spec.id).is_some();
     let running = here || engine.is_running_elsewhere(&spec.id);
@@ -772,7 +796,141 @@ fn addresses(engine: &mut Engine, params: &Params) -> Output {
             adapter_addresses(nic, network, running, agent == "answered", &sources)
         })
         .collect();
-    Ok(json!({"running": running, "guest_agent": agent, "adapters": adapters}))
+    json!({"running": running, "guest_agent": agent, "adapters": adapters})
+}
+
+fn connect(engine: &mut Engine, params: &Params) -> Output {
+    use crate::connect::{self as c, Choice};
+
+    let bundle = open(params)?;
+    let spec = bundle.spec().clone();
+    let id = spec.id;
+    let rdp = spec.guest.family == GuestFamily::Windows;
+    let (protocol, guest_port) = if rdp {
+        ("rdp", c::RDP_PORT)
+    } else {
+        ("ssh", c::SSH_PORT)
+    };
+    let report = address_report(engine, &spec);
+    let choice = c::choose(&report, params.text("adapter"), guest_port);
+    let waiting = |hint: String| json!({"ready": false, "protocol": protocol, "hint": hint});
+    let (adapter, host, port, via) = match choice {
+        Choice::Waiting { hint } => return Ok(waiting(hint)),
+        Choice::Address { adapter, address } => (adapter, address, guest_port, "address"),
+        Choice::Forward {
+            adapter,
+            host,
+            port,
+        } => (adapter, host, port, "forward"),
+        Choice::NeedsForward { adapter } => {
+            let vm = engine
+                .running_mut(&id)
+                .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
+            let localhost = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+            match vm.connect_forward(&adapter, guest_port) {
+                Some(port) => (adapter, localhost, port, "forward"),
+                None => {
+                    // A port free a moment ago can be taken before QEMU binds it.
+                    let mut made = None;
+                    let mut last = None;
+                    for _ in 0..3 {
+                        let port = c::free_port().ok_or_else(|| {
+                            CommandError::Failed("no free port on 127.0.0.1".into())
+                        })?;
+                        match vm.add_connect_forward(&adapter, guest_port, port) {
+                            Ok(()) => {
+                                made = Some(port);
+                                break;
+                            }
+                            Err(e) => last = Some(e),
+                        }
+                    }
+                    match (made, last) {
+                        (Some(port), _) => (adapter, localhost, port, "new-forward"),
+                        (None, Some(e)) => return Err(CommandError::failed(e)),
+                        (None, None) => return Err(CommandError::Failed("no port forward".into())),
+                    }
+                }
+            }
+        }
+    };
+    let mut result = json!({
+        "ready": false,
+        "protocol": protocol,
+        "adapter": adapter,
+        "host": host.to_string(),
+        "port": port,
+        "via": via,
+    });
+    let set = |result: &mut Value, key: &str, value: Value| {
+        if let Some(object) = result.as_object_mut() {
+            object.insert(key.into(), value);
+        }
+    };
+    if !c::answers(std::net::SocketAddr::new(host, port), !rdp) {
+        let hint = if rdp {
+            "Waiting for Remote Desktop: the guest doesn't answer on its port yet. It may still be starting; Remote Desktop must be turned on in Windows' settings."
+        } else {
+            "Waiting for SSH: the guest doesn't answer yet. It may still be starting; if this goes on, check an SSH server is installed and running in it."
+        };
+        set(&mut result, "hint", json!(hint));
+        return Ok(result);
+    }
+
+    let command = if rdp {
+        c::rdp_args(host, port).ok_or_else(|| {
+            CommandError::Failed(
+                "no Remote Desktop client is installed: install FreeRDP (xfreerdp) or Remmina"
+                    .into(),
+            )
+        })?
+    } else {
+        let seed = cloud_init::config_of(&bundle).map_err(CommandError::failed)?;
+        let user = params
+            .text("user")
+            .map(str::to_owned)
+            .or_else(|| seed.as_ref().map(|s| s.user.clone()));
+        let pinned = match &seed {
+            Some(seed) => {
+                let alias = format!("vmcraft-{id}");
+                let known_hosts = c::write_known_hosts(&engine.host, &alias, &seed.host_key)
+                    .map_err(CommandError::failed)?;
+                let agent = c::ensure_agent(&engine.host).map_err(CommandError::failed)?;
+                c::load_key(&engine.host, &agent).map_err(CommandError::failed)?;
+                Some(c::Pinned {
+                    agent,
+                    known_hosts,
+                    alias,
+                })
+            }
+            None => None,
+        };
+        set(
+            &mut result,
+            "host_key",
+            json!(if pinned.is_some() { "pinned" } else { "ask" }),
+        );
+        set(&mut result, "user", json!(user));
+        c::ssh_args(user.as_deref(), host, port, pinned.as_ref()).map_err(CommandError::failed)?
+    };
+    set(&mut result, "ready", json!(true));
+    set(&mut result, "command_line", json!(c::shell_line(&command)));
+    set(&mut result, "command", json!(command));
+    let mut opened = false;
+    if params.flag("terminal").unwrap_or(false) {
+        let to_run: Vec<std::ffi::OsString> = if rdp {
+            command.iter().map(std::ffi::OsString::from).collect()
+        } else {
+            let (name, program) = c::find_terminal().ok_or_else(|| {
+                CommandError::Failed("no terminal program found to open ssh in".into())
+            })?;
+            c::terminal_command(name, &program, &command)
+        };
+        c::spawn_detached(&to_run).map_err(CommandError::failed)?;
+        opened = true;
+    }
+    set(&mut result, "opened", json!(opened));
+    Ok(result)
 }
 
 /// What `vm.addresses` reads its addresses from.

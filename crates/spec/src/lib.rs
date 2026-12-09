@@ -294,6 +294,12 @@ pub fn is_network_name(name: &str) -> bool {
     validate::is_device_id(name)
 }
 
+/// Whether `id` can be a device id (a disk, drive or adapter): 1 to 32 lowercase
+/// letters, digits or '-', not starting with '-'.
+pub fn is_device_id(id: &str) -> bool {
+    validate::is_device_id(id)
+}
+
 /// The isolation preset chosen at creation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

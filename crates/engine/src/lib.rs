@@ -18,6 +18,7 @@ pub mod cloud_init;
 pub mod cmdline;
 #[cfg(unix)]
 pub mod commands;
+pub mod connect;
 pub mod delete;
 pub mod disk;
 pub mod firmware;

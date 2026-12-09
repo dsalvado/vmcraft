@@ -373,6 +373,38 @@ boot without one (device layout 3). An ignored test boots a real cloud image
 SHA512SUMS) and logs in over SSH through a port forward with `StrictHostKeyChecking=yes`
 against the host key from `config.json`.
 
+### Connect now
+
+`vm.connect` (`engine::connect`) runs where the VM runs (like Shut Down), since only
+that process can add a forward. Port 22 (SSH), or 3389 (Remote Desktop) for Windows
+guests. The way in comes from `vm.addresses`' report (`connect::choose`): an address on
+a host-only or NAT network, IPv4 first; else a forward on the VM's own NAT to that
+port; else a new forward from a free 127.0.0.1 port, added to the running QEMU with
+`hostfwd_add` (human monitor over QMP; the adapter id is a checked device id) and kept
+in `RunningVm` so later calls reuse it. It isn't saved in the spec and ends with QEMU.
+Bridged (macvtap) and private networks don't include the host and are never chosen.
+
+Nothing opens until the port answers: for SSH the check reads an `SSH-` banner,
+because QEMU's NAT accepts a forwarded connection even when the guest isn't listening.
+Until then the result is `ready: false` with a hint.
+
+For a VM with a cloud-init seed, vmcraft starts its own `ssh-agent` when it isn't
+running (`ssh-agent.sock` in the 0700 runtime folder, `-t 300`; its pid is kept beside
+it) and adds the user's key from the keyring through `ssh-add -` on a pipe, so the
+private key never touches a file. The guest's host key from `cloud-init/config.json` is
+written as `vmcraft-<id> <key>` to `connect/vmcraft-<id>.known_hosts`, and the command
+is `ssh -o IdentityAgent=… -o UserKnownHostsFile=… -o HostKeyAlias=vmcraft-<id> -o
+StrictHostKeyChecking=yes [-p port] -l <account> <host>`; the paths are quoted with
+`%` doubled for ssh's option parser. A VM without a seed gets a plain `ssh` command
+that uses the user's own keys and known hosts, where ssh asks about an unknown key.
+
+The result carries the command as arguments and as a shell-quoted line. Only with
+`terminal: true` (what the window's Connect Now sends) is it opened, in the first
+terminal found (GNOME Terminal, Ptyxis, Console, Konsole, Xfce Terminal, kitty,
+Alacritty, foot, WezTerm, `x-terminal-emulator`, xterm, each with its own way of taking
+a command), or for Remote Desktop with FreeRDP or Remmina, detached and reaped by a
+thread. Programmatic calls (CLI, REST, MCP) never open anything.
+
 ### Shared NAT networks
 
 A NAT network (`nat-network` adapters) is prepared as a host-only one, with three

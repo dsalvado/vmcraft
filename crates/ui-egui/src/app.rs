@@ -434,12 +434,35 @@ impl Vmcraft {
                 }
             }
             "vm.resume" => self.run_backend("vm.power-on", &context),
+            "vm.connect" => self.connect(&context),
             _ if self.commands.get(id).is_some_and(|info| !info.local) => {
                 self.run_backend(id, &context)
             }
             _ => self.notes.push(format!("{id} is not handled yet.")),
         }
         self.states_for = None;
+    }
+
+    /// Connect Now: opens the terminal (or Remote Desktop client) once the guest
+    /// answers, and otherwise says what it is waiting for.
+    fn connect(&mut self, context: &Context) {
+        let mut arguments = Map::new();
+        if let Some(bundle) = &context.bundle {
+            arguments.insert("bundle".into(), Value::String(bundle.clone()));
+        }
+        arguments.insert("terminal".into(), Value::Bool(true));
+        match self.backend.run("vm.connect", &arguments) {
+            Ok(result) => {
+                let text = |key: &str| result.get(key).and_then(Value::as_str).unwrap_or_default();
+                let note = if result.get("ready").and_then(Value::as_bool) == Some(true) {
+                    format!("Connected: {}", text("command_line"))
+                } else {
+                    text("hint").to_owned()
+                };
+                self.notes.push(note.chars().take(500).collect());
+            }
+            Err(error) => self.notes.push(error),
+        }
     }
 
     fn run_backend(&mut self, id: &str, context: &Context) {

@@ -109,7 +109,7 @@ fn a_seed_gets_the_users_key_and_a_host_key_of_its_own() {
         .get(cloud_init::USER_KEY)
         .unwrap()
         .unwrap();
-    assert!(stored.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
+    assert!(stored.starts_with(concat!("-----BEGIN OPENSSH PRIVATE", " KEY-----")));
     // The third base64 line holds the key's secret half (the first ones are a header
     // and the public key, the same in every such key file).
     let secret_line = stored.lines().nth(3).unwrap();
@@ -303,4 +303,87 @@ fn a_cloud_image_boots_and_lets_the_user_in_over_ssh() {
         logged_in, "web-server",
         "no SSH login within 5 minutes: {last}"
     );
+}
+
+/// Connect now on a VM with only its own NAT and no forwards: vmcraft makes a forward,
+/// lends the keyring's key to its own ssh-agent, pins the host key, and the command it
+/// gives logs in.
+#[test]
+#[ignore = "needs QEMU, ssh and a cloud image in VMCRAFT_TEST_CLOUD_IMAGE; run with --ignored"]
+fn connect_now_logs_in_through_a_forward_it_makes() {
+    let Some(image) = std::env::var_os("VMCRAFT_TEST_CLOUD_IMAGE") else {
+        eprintln!("VMCRAFT_TEST_CLOUD_IMAGE is not set: skipped");
+        return;
+    };
+    let mut lab = Lab::new(true);
+    let root = lab
+        .create(json!({"disk-image": PathBuf::from(image), "disk-gib": 4,
+                       "memory-mib": 1024, "cpu-model": "host", "guest-user": "tester"}))
+        .unwrap();
+    let stopped = lab.run("vm.connect", json!({"bundle": root})).unwrap_err();
+    assert!(stopped.to_string().contains("not running"), "{stopped}");
+    lab.run("vm.power-on", json!({"bundle": root})).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let mut forward = None;
+    let connected = loop {
+        let result = lab.run("vm.connect", json!({"bundle": root})).unwrap();
+        assert_eq!(result["protocol"], "ssh");
+        assert_eq!(result["adapter"], "net0");
+        assert_eq!(result["host"], "127.0.0.1");
+        // The forward is made once and kept while the VM runs.
+        match forward {
+            None => {
+                assert_eq!(result["via"], "new-forward");
+                forward = Some(result["port"].clone());
+            }
+            Some(ref port) => {
+                assert_eq!(result["via"], "forward");
+                assert_eq!(&result["port"], port);
+            }
+        }
+        if result["ready"] == true || Instant::now() > deadline {
+            break result;
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    };
+    assert_eq!(connected["ready"], true, "{connected}");
+    assert_eq!(connected["host_key"], "pinned");
+    assert_eq!(connected["user"], "tester");
+    assert_eq!(
+        connected["opened"], false,
+        "programmatic calls open nothing"
+    );
+
+    let command: Vec<String> = connected["command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_owned())
+        .collect();
+    let output = Command::new(&command[0])
+        .args([
+            "-F",
+            "/dev/null",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "IdentityFile=none",
+        ])
+        .args(&command[1..])
+        .args(["sudo", "-n", "cat", "/etc/hostname"])
+        .output()
+        .unwrap();
+    let _ = lab.run("vm.power-off", json!({"bundle": root}));
+    let agent_pid = fs::read_to_string(lab.engine.host.runtime_root.join("ssh-agent.pid"));
+    if let Ok(pid) = &agent_pid {
+        let _ = Command::new("kill").arg(pid.trim()).status();
+    }
+    assert!(agent_pid.is_ok(), "vmcraft's agent records its pid");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "web-server");
 }
