@@ -67,6 +67,66 @@ impl FakeConsole {
     }
 }
 
+/// What reached the fake's keyboard and mouse, in order.
+type Log = Arc<Mutex<Vec<String>>>;
+
+struct FakeKeyboard {
+    log: Log,
+}
+
+#[zbus::interface(name = "org.qemu.Display1.Keyboard")]
+impl FakeKeyboard {
+    fn press(&self, keycode: u32) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("key {keycode:#x} down"));
+    }
+
+    fn release(&self, keycode: u32) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("key {keycode:#x} up"));
+    }
+
+    #[zbus(property)]
+    fn modifiers(&self) -> u32 {
+        0
+    }
+}
+
+struct FakeMouse {
+    log: Log,
+}
+
+#[zbus::interface(name = "org.qemu.Display1.Mouse")]
+impl FakeMouse {
+    fn press(&self, button: u32) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("button {button} down"));
+    }
+
+    fn release(&self, button: u32) {
+        self.log.lock().unwrap().push(format!("button {button} up"));
+    }
+
+    fn set_abs_position(&self, x: u32, y: u32) {
+        self.log.lock().unwrap().push(format!("at {x},{y}"));
+    }
+
+    fn rel_motion(&self, dx: i32, dy: i32) {
+        self.log.lock().unwrap().push(format!("by {dx},{dy}"));
+    }
+
+    #[zbus(property)]
+    fn is_absolute(&self) -> bool {
+        true
+    }
+}
+
 /// A backend with one running VM whose display is the fake.
 struct Canned {
     described: Value,
@@ -74,6 +134,7 @@ struct Canned {
     displays: mpsc::Sender<Connection>,
     listeners: mpsc::Sender<Connection>,
     consoles: Rc<RefCell<usize>>,
+    log: Log,
 }
 
 impl Backend for Canned {
@@ -91,6 +152,10 @@ impl Backend for Canned {
             "vm.console" => {
                 *self.consoles.borrow_mut() += 1;
                 Ok(json!({"display": "dbus"}))
+            }
+            "vm.send-ctrl-alt-del" => {
+                self.log.lock().unwrap().push("ctrl-alt-del".into());
+                Ok(json!({}))
             }
             other => Err(format!("{other} isn't canned")),
         }
@@ -110,12 +175,24 @@ impl Backend for Canned {
             listeners: Mutex::new(self.listeners.clone()),
         };
         let displays = self.displays.clone();
+        let (keyboard, mouse) = (
+            FakeKeyboard {
+                log: Arc::clone(&self.log),
+            },
+            FakeMouse {
+                log: Arc::clone(&self.log),
+            },
+        );
         std::thread::spawn(move || {
             let display = zbus::blocking::connection::Builder::async_io_unix_stream(theirs)
                 .server(zbus::Guid::generate())
                 .unwrap()
                 .p2p()
                 .serve_at("/org/qemu/Display1/Console_0", fake)
+                .unwrap()
+                .serve_at("/org/qemu/Display1/Console_0", keyboard)
+                .unwrap()
+                .serve_at("/org/qemu/Display1/Console_0", mouse)
                 .unwrap()
                 .build()
                 .unwrap();
@@ -132,6 +209,8 @@ struct Setup {
     displays: mpsc::Receiver<Connection>,
     listeners: mpsc::Receiver<Connection>,
     consoles: Rc<RefCell<usize>>,
+    log: Log,
+    fired: Rc<RefCell<Vec<String>>>,
 }
 
 fn setup() -> Setup {
@@ -139,7 +218,9 @@ fn setup() -> Setup {
     let (displays_tx, displays) = mpsc::channel();
     let (listeners_tx, listeners) = mpsc::channel();
     let consoles = Rc::new(RefCell::new(0));
+    let log = Log::default();
     let backend = Canned {
+        log: Arc::clone(&log),
         described: Registry::default().describe(),
         running: Arc::clone(&running),
         displays: displays_tx,
@@ -154,7 +235,17 @@ fn setup() -> Setup {
     app.borrow_mut().show_vm(0);
     let input = app.borrow_mut().command_input();
     let drawn = Rc::clone(&app);
-    let mut fixture = Fixture::new(move |ui| drawn.borrow_mut().ui(ui));
+    let fired = Rc::new(RefCell::new(Vec::new()));
+    let keyed = Rc::clone(&fired);
+    let mut fixture = Fixture::new(move |ui| {
+        drawn.borrow_mut().ui(ui);
+        // The commands keys fired, as the desktop driver's frame output carries them.
+        keyed.borrow_mut().extend(
+            craft::ui::runtime::commands::take_key_fired(ui.ctx())
+                .into_iter()
+                .map(|fired| fired.command.id.to_string()),
+        );
+    });
     fixture.commands(input).room(Vec2::new(1200.0, 900.0));
     Setup {
         app,
@@ -163,6 +254,8 @@ fn setup() -> Setup {
         displays,
         listeners,
         consoles,
+        log,
+        fired,
     }
 }
 
@@ -278,4 +371,173 @@ fn a_display_that_cant_open_is_said() {
         .console()
         .and_then(|view| view.failure().map(str::to_owned));
     assert_eq!(failure.as_deref(), Some("the VM is not running"));
+}
+
+/// One frame of `events`, as the desktop driver runs it: the window's command input
+/// (with its gate) first, the commands the frame fired after.
+fn typed(setup: &mut Setup, events: Vec<egui::Event>) {
+    let input = setup.app.borrow_mut().command_input();
+    setup.fixture.commands(input).frame(events);
+    let fired = std::mem::take(&mut *setup.fired.borrow_mut());
+    for id in fired {
+        setup.app.borrow_mut().fire(&id);
+    }
+}
+
+fn key(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers,
+    }
+}
+
+/// Waits until the fake's log holds `expected` (and nothing else), then empties it.
+fn logged(setup: &mut Setup, expected: &[&str]) {
+    let started = Instant::now();
+    loop {
+        setup.fixture.idle(1);
+        let log = setup.log.lock().unwrap().clone();
+        if log == expected {
+            setup.log.lock().unwrap().clear();
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10) && log.len() <= expected.len(),
+            "expected {expected:?}, got {log:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_click_hands_the_keyboard_to_the_guest_and_ctrl_alt_takes_it_back() {
+    let mut setup = setup();
+    setup.fixture.idle(1);
+    let _display = setup
+        .displays
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let listener = setup
+        .listeners
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    // A 4 × 2 screen, so the guest pixel under a click is easy to tell.
+    send(
+        &listener,
+        "Scanout",
+        &(4_u32, 2_u32, 16_u32, XRGB, vec![0_u8; 32]),
+    );
+    setup.app.borrow_mut().fire("vm.console");
+    until(
+        &mut setup,
+        "the screen is drawn and the pointer known",
+        |app| {
+            app.console()
+                .is_some_and(|view| view.drawn().is_some() && view.absolute())
+        },
+    );
+    let rect = setup.app.borrow().console().unwrap().drawn().unwrap();
+    // The right half's top row: guest pixel (3, 0).
+    let at = egui::pos2(rect.max.x - 1.0, rect.min.y + 1.0);
+
+    // Hovering moves the guest's pointer; a click captures and clicks.
+    setup.fixture.frame(vec![egui::Event::PointerMoved(at)]);
+    logged(&mut setup, &["at 3,0"]);
+    assert!(!setup.app.borrow().context().console_captured);
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    setup
+        .fixture
+        .frame(vec![press(true)])
+        .frame(vec![press(false)]);
+    logged(
+        &mut setup,
+        &["at 3,0", "button 0 down", "at 3,0", "button 0 up"],
+    );
+    assert!(setup.app.borrow().context().console_captured);
+    assert!(
+        setup
+            .fixture
+            .by_label("Press and release Ctrl+Alt to give the keyboard and pointer back.")
+            .is_some()
+    );
+
+    // Ctrl+W goes to the guest; the window's Close Tab doesn't fire.
+    let ctrl = egui::Modifiers::CTRL;
+    typed(
+        &mut setup,
+        vec![
+            key(egui::Key::ControlLeft, true, ctrl),
+            key(egui::Key::W, true, ctrl),
+            key(egui::Key::W, false, ctrl),
+            key(egui::Key::ControlLeft, false, egui::Modifiers::NONE),
+        ],
+    );
+    logged(
+        &mut setup,
+        &[
+            "key 0x1d down",
+            "key 0x11 down",
+            "key 0x11 up",
+            "key 0x1d up",
+        ],
+    );
+    setup.fixture.idle(2);
+    assert!(
+        setup.app.borrow().context().bundle.is_some(),
+        "the VM's tab is still open"
+    );
+
+    // Ctrl+Alt alone gives the keyboard back; the guest sees them released.
+    let both = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+    typed(
+        &mut setup,
+        vec![
+            key(egui::Key::ControlLeft, true, ctrl),
+            key(egui::Key::AltLeft, true, both),
+            key(egui::Key::AltLeft, false, ctrl),
+        ],
+    );
+    logged(
+        &mut setup,
+        &[
+            "key 0x1d down",
+            "key 0x38 down",
+            "key 0x1d up",
+            "key 0x38 up",
+        ],
+    );
+    assert!(!setup.app.borrow().context().console_captured);
+    // Keys now stay with the window.
+    typed(
+        &mut setup,
+        vec![key(egui::Key::A, true, egui::Modifiers::NONE)],
+    );
+    setup.fixture.idle(2);
+    assert!(setup.log.lock().unwrap().is_empty());
+
+    // Send Ctrl+Alt+Del is the engine's.
+    setup.app.borrow_mut().fire("vm.send-ctrl-alt-del");
+    logged(&mut setup, &["ctrl-alt-del"]);
+
+    // Released, Ctrl+W is the window's again: it closes the tab.
+    typed(
+        &mut setup,
+        vec![
+            key(egui::Key::ControlLeft, true, ctrl),
+            key(egui::Key::W, true, ctrl),
+            key(egui::Key::W, false, ctrl),
+            key(egui::Key::ControlLeft, false, egui::Modifiers::NONE),
+        ],
+    );
+    setup.fixture.idle(2);
+    assert_eq!(setup.app.borrow().context().bundle, None, "Close Tab fired");
+    assert!(setup.log.lock().unwrap().is_empty());
 }

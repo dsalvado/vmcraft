@@ -77,6 +77,60 @@ fn the_firmware_shows_on_the_console() {
     };
     assert!(drawn.0 >= 320 && drawn.1 >= 200, "{drawn:?}");
     console.with_screen(|screen| assert!(screen.surface >= 1 && screen.enabled));
+
+    // QEMU says what pointer the guest has; input of that kind reaches QEMU, which
+    // takes it without complaint.
+    let started = Instant::now();
+    let absolute = loop {
+        if let Some(absolute) = console.with_screen(|screen| screen.absolute) {
+            break absolute;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "pointer kind unknown"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let motion = if absolute {
+        console::Input::Absolute { x: 10, y: 10 }
+    } else {
+        console::Input::Relative { dx: 3, dy: -2 }
+    };
+    for input in [
+        motion,
+        console::Input::Key {
+            qnum: 0x1c,
+            down: true,
+        },
+        console::Input::Key {
+            qnum: 0x1c,
+            down: false,
+        },
+        console::Input::Button {
+            button: console::Button::Left,
+            down: true,
+        },
+        console::Input::Button {
+            button: console::Button::Left,
+            down: false,
+        },
+    ] {
+        console.send(input);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    console.with_screen(|screen| {
+        assert_eq!(screen.input_errors, 0, "{:?}", screen.last_input_error);
+    });
+    // A key number QEMU has no key for is refused here, not sent.
+    console.send(console::Input::Key {
+        qnum: 0x1_0000,
+        down: true,
+    });
+    let started = Instant::now();
+    while console.with_screen(|screen| screen.input_errors == 0) {
+        assert!(started.elapsed() < Duration::from_secs(10), "never refused");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     drop(console);
     // The VM goes on without its console.
     assert!(vm.status().unwrap().running);

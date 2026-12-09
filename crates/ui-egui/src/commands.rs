@@ -247,6 +247,8 @@ pub struct Context {
     pub console_shown: bool,
     /// The console is fitted to its tab (rather than shown at its own size).
     pub console_fit: bool,
+    /// The console holds the keyboard and pointer.
+    pub console_captured: bool,
 }
 
 /// Why a template refuses a command.
@@ -361,7 +363,12 @@ impl Commands {
             let running = context.running == Some(true);
             let why = match id {
                 "vm.power-on" if running => Some("The VM is already running."),
-                "vm.shut-down" | "vm.power-off" | "vm.suspend" | "vm.connect"
+                "vm.shut-down"
+                | "vm.power-off"
+                | "vm.suspend"
+                | "vm.connect"
+                | "vm.console"
+                | "vm.send-ctrl-alt-del"
                     if context.running == Some(false) =>
                 {
                     Some("The VM is not running.")
@@ -418,6 +425,7 @@ pub fn icon(id: &str) -> Option<&'static str> {
         "vm.snapshot-manager" => "clock",
         "vm.resume" => "play",
         "vm.connect" | "vm.power-on-connect" => "link",
+        "vm.send-ctrl-alt-del" => "keyboard",
         "vm.console" | "view.full-screen-console" => "app_window",
         "vm.settings" | "edit.preferences" => "settings",
         "edit.copy-ip" => "copy",

@@ -15,7 +15,9 @@ use craft::ui::contract::{
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::runtime::commands::{ClipItem, ClipboardHandle, CommandInput, CommandStates};
+use craft::ui::runtime::commands::{
+    ClipItem, ClipboardHandle, CommandGate, CommandInput, CommandStates,
+};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::toast::{self, Toast};
@@ -279,6 +281,7 @@ impl Vmcraft {
             suspended: current.is_some_and(|tab| tab.suspended),
             console_shown: current.is_some_and(|tab| self.shows_console(tab)),
             console_fit: self.scale == Scale::Fit,
+            console_captured: self.console.as_ref().is_some_and(ConsoleView::captured),
         }
     }
 
@@ -595,6 +598,10 @@ impl Vmcraft {
             self.states_for = Some(context);
         }
         let mut input = CommandInput::new().states(&self.states);
+        if self.console.as_ref().is_some_and(ConsoleView::captured) {
+            // The guest has the keyboard: no shortcut of the window's fires.
+            input = input.gate(CommandGate::new(true, |captured: &bool, _| !*captured));
+        }
         if let Some(catalog) = self.commands.catalog() {
             input = input.catalog(catalog);
         }
@@ -1024,9 +1031,15 @@ impl Vmcraft {
         }
         let now = ui.input(|input| input.time);
         self.sync_console(ui.ctx(), now);
-        match self.current().cloned() {
+        let tab = self.current().cloned();
+        let console_shown = tab.as_ref().is_some_and(|tab| self.shows_console(tab));
+        if !console_shown && let Some(view) = &mut self.console {
+            // Only the console page takes the keyboard.
+            view.release_input();
+        }
+        match tab {
             None => self.home(ui),
-            Some(tab) if self.shows_console(&tab) => self.console_page(ui),
+            Some(_) if console_shown => self.console_page(ui),
             Some(tab) => self.summary(ui, &tab),
         }
     }
@@ -1040,8 +1053,12 @@ impl Vmcraft {
                 }
             }
         });
-        match &self.console {
-            Some(view) => view.show(ui, self.scale),
+        let scale = self.scale;
+        if let Some(hint) = self.console.as_ref().and_then(ConsoleView::hint) {
+            Text::new(hint).shade(Shade::Muted).show(ui);
+        }
+        match &mut self.console {
+            Some(view) => view.show(ui, scale),
             None => {
                 Text::new("Opening the console…")
                     .shade(Shade::Muted)

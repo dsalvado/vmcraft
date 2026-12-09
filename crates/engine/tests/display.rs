@@ -114,6 +114,13 @@ fn the_engine_hands_out_the_display_of_a_vm_it_runs() {
         .run(&mut engine, "vm.console", arguments.as_object().unwrap())
         .unwrap();
     assert_eq!(console, json!({"display": "dbus"}));
+    registry
+        .run(
+            &mut engine,
+            "vm.send-ctrl-alt-del",
+            arguments.as_object().unwrap(),
+        )
+        .unwrap();
     let (name, _) = vm_on(engine.open_display(bundle.root()).unwrap());
     assert_eq!(name, bundle.spec().name);
     registry

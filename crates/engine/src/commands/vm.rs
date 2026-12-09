@@ -282,6 +282,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(discard_state),
         },
         Command {
+            id: "vm.send-ctrl-alt-del",
+            label: "Send Ctrl+Alt+Del",
+            description: "Presses Ctrl+Alt+Del in the guest, as the host keeps those keys for itself.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_running,
+            implementation: Implementation::Ready(send_ctrl_alt_del),
+        },
+        Command {
             id: "vm.console",
             label: "Open Console",
             description: "Shows the VM's screen and takes its keyboard and mouse. From here it checks the VM has a display; the window shows it, and other programs reach it through the host agent's `display` method.",
@@ -1069,6 +1078,21 @@ fn forward_forms(forwards: &[spec::PortForward]) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// Presses Ctrl+Alt+Del in the running guest.
+fn send_ctrl_alt_del(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let id = bundle.spec().id;
+    if engine.is_running_elsewhere(&id) {
+        return Err(CommandError::Disabled(ELSEWHERE.into()));
+    }
+    engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?
+        .send_ctrl_alt_del()
+        .map_err(CommandError::failed)?;
+    Ok(json!({}))
 }
 
 /// Checks the running VM has a display a console can open.

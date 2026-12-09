@@ -4,9 +4,12 @@ pub mod about;
 pub mod app;
 pub mod backend;
 pub mod commands;
+#[cfg(target_os = "linux")]
+pub mod console_input;
 pub mod console_view;
 pub mod dialogs;
 pub mod editor;
+pub mod keys;
 pub mod menus;
 pub mod network;
 pub mod new_vm;

@@ -787,6 +787,19 @@ of the console that opens it when clicked. On other systems, and in the browser 
 the view says why there is no console (the browser gets one with M3.10's VNC or the
 WebRTC console).
 
+Input (M3.4) goes the other way on the same connection: `Console::send(console::Input)`
+queues keys (QEMU key numbers), pointer buttons, absolute positions and relative motion,
+and the console's thread delivers them in order to `org.qemu.Display1.Keyboard` and
+`Mouse`. It also follows `Mouse.IsAbsolute` into `Screen::absolute`. In the window,
+`console_input::Capture` decides what goes: a click on the screen captures; Ctrl+Alt
+alone, the window losing focus, or an absolute pointer leaving the screen releases, and
+lifts whatever the guest still holds. While captured, `Vmcraft::command_input` adds a
+command gate that refuses every command, so no window shortcut takes a key from the
+guest. Keys go by position (`keys::qnum`, from egui's physical keys), so the guest's
+own layout applies. A relative pointer locks and hides the host's while captured. The
+guest's pointer shape (`CursorDefine`, `MouseSet`) is drawn over the screen. Ctrl+Alt+Del,
+which the host keeps, is `vm.send-ctrl-alt-del` (QMP `send-key`).
+
 ## Commands
 
 `engine::commands` holds every user-visible action. A `Command` has an id

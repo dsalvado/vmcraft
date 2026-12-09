@@ -519,6 +519,20 @@ impl RunningVm {
         Ok(())
     }
 
+    /// Presses Ctrl+Alt+Del in the guest (QMP `send-key`), which a host keyboard can't
+    /// send without the host taking it first.
+    pub fn send_ctrl_alt_del(&mut self) -> Result<(), LaunchError> {
+        self.qmp.execute_raw(
+            "send-key",
+            serde_json::json!({"keys": [
+                {"type": "qcode", "data": "ctrl"},
+                {"type": "qcode", "data": "alt"},
+                {"type": "qcode", "data": "delete"},
+            ]}),
+        )?;
+        Ok(())
+    }
+
     /// Lets a paused guest run again.
     pub fn cont(&mut self) -> Result<(), LaunchError> {
         self.qmp.execute_raw("cont", serde_json::json!({}))?;

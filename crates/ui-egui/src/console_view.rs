@@ -11,7 +11,9 @@
 //! Only Linux hosts have QEMU's D-Bus display; elsewhere, and in the browser, the view
 //! says why there is no console.
 
-use egui::{Color32, ColorImage, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{Color32, Pos2, Rect, Sense, TextureHandle, Ui, Vec2};
+#[cfg(target_os = "linux")]
+use egui::{ColorImage, TextureOptions};
 
 /// How long a console that failed waits before trying again, in seconds.
 const RETRY_AFTER: f64 = 3.0;
@@ -74,14 +76,44 @@ pub enum Polled {
 /// One VM's console.
 pub struct ConsoleView {
     bundle: String,
+    ctx: egui::Context,
     state: State,
     texture: Option<TextureHandle>,
     /// The surface the texture shows.
+    #[cfg(target_os = "linux")]
     surface: u64,
     /// The screen's size in guest pixels.
     size: [u32; 2],
     /// Whether the guest shows anything.
     enabled: bool,
+    /// The guest's pointer takes absolute positions.
+    absolute: bool,
+    /// Where the guest draws its pointer, and whether it shows it.
+    pointer: Option<(i32, i32, bool)>,
+    /// The guest's pointer shape, drawn over the screen.
+    cursor: Option<GuestCursor>,
+    #[cfg(target_os = "linux")]
+    cursor_serial: u64,
+    /// The keyboard and pointer, while they go to the guest.
+    #[cfg(target_os = "linux")]
+    capture: crate::console_input::Capture,
+    /// The host's pointer is locked to the window and hidden (a relative pointer).
+    locked: bool,
+    /// Where the screen was last drawn, in points.
+    drawn: Option<Rect>,
+}
+
+/// The guest's pointer shape.
+struct GuestCursor {
+    texture: TextureHandle,
+    size: [u32; 2],
+    hot: [u32; 2],
+}
+
+impl Drop for ConsoleView {
+    fn drop(&mut self) {
+        self.release_input();
+    }
 }
 
 impl std::fmt::Debug for ConsoleView {
@@ -114,7 +146,7 @@ impl ConsoleView {
                 retry: true,
             },
         };
-        Self::with_state(bundle, state)
+        Self::with_state(bundle, ctx, state)
     }
 
     /// No console on this system: says why.
@@ -122,7 +154,7 @@ impl ConsoleView {
     pub fn open(
         _backend: &mut dyn crate::backend::Backend,
         bundle: &str,
-        _ctx: &egui::Context,
+        ctx: &egui::Context,
         now: f64,
     ) -> Self {
         let why = if cfg!(target_arch = "wasm32") {
@@ -132,6 +164,7 @@ impl ConsoleView {
         };
         Self::with_state(
             bundle,
+            ctx,
             State::Failed {
                 why: why.into(),
                 at: now,
@@ -140,15 +173,108 @@ impl ConsoleView {
         )
     }
 
-    fn with_state(bundle: &str, state: State) -> Self {
+    fn with_state(bundle: &str, ctx: &egui::Context, state: State) -> Self {
         Self {
             bundle: bundle.to_owned(),
+            ctx: ctx.clone(),
             state,
             texture: None,
+            #[cfg(target_os = "linux")]
             surface: 0,
             size: [0, 0],
             enabled: false,
+            absolute: false,
+            pointer: None,
+            cursor: None,
+            #[cfg(target_os = "linux")]
+            cursor_serial: 0,
+            #[cfg(target_os = "linux")]
+            capture: crate::console_input::Capture::default(),
+            locked: false,
+            drawn: None,
         }
+    }
+
+    /// Whether the guest's pointer takes absolute positions, as QEMU last said.
+    pub fn absolute(&self) -> bool {
+        self.absolute
+    }
+
+    /// Where the screen was last drawn on the console page, in points.
+    pub fn drawn(&self) -> Option<Rect> {
+        self.drawn
+    }
+
+    /// Whether the keyboard and pointer go to the guest.
+    pub fn captured(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.capture.captured();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// What the user can do with the keyboard and pointer now, once there is a screen.
+    pub fn hint(&self) -> Option<&'static str> {
+        self.size()?;
+        Some(if self.captured() {
+            "Press and release Ctrl+Alt to give the keyboard and pointer back."
+        } else {
+            "Click the screen to type into the VM."
+        })
+    }
+
+    /// Gives the keyboard and pointer back, releasing whatever the guest holds down.
+    pub fn release_input(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            let lifted = self.capture.release();
+            self.send(lifted);
+        }
+        self.update_lock();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn send(&self, inputs: Vec<console::Input>) {
+        if let State::Open(console) = &self.state {
+            for input in inputs {
+                console.send(input);
+            }
+        }
+    }
+
+    /// Locks and hides the host's pointer while a relative pointer is captured.
+    fn update_lock(&mut self) {
+        let lock = self.captured() && !self.absolute;
+        if lock != self.locked {
+            let grab = if lock {
+                egui::CursorGrab::Locked
+            } else {
+                egui::CursorGrab::None
+            };
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::CursorGrab(grab));
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::CursorVisible(!lock));
+            self.locked = lock;
+        }
+    }
+
+    /// Sends this frame's keyboard and pointer events to the guest, for a screen drawn
+    /// at `rect`.
+    #[cfg(target_os = "linux")]
+    fn take_input(&mut self, ui: &Ui, rect: Rect) {
+        if !matches!(self.state, State::Open(_)) {
+            return;
+        }
+        let area = crate::console_input::Area {
+            rect,
+            size: self.size,
+            absolute: self.absolute,
+        };
+        let events = ui.input(|input| input.events.clone());
+        let inputs = self.capture.handle(&events, area);
+        self.send(inputs);
+        self.update_lock();
     }
 
     /// The VM this console shows.
@@ -206,6 +332,7 @@ impl ConsoleView {
         };
         let surface = self.surface;
         let whole = self.texture.is_none();
+        let cursor_serial = self.cursor_serial;
         // Copy under the lock, upload after it: QEMU's messages wait while it is held.
         let (picture, closed) = console.with_screen(|screen| {
             let changed = screen.take_changed();
@@ -221,13 +348,33 @@ impl ConsoleView {
                         .map(|rgba| Picture::Part(rect, rgba))
                 })
             };
+            let pointer = screen
+                .pointer
+                .map(|pointer| (pointer.x, pointer.y, pointer.visible));
+            let cursor = (screen.cursor_serial != cursor_serial)
+                .then(|| (screen.cursor_serial, screen.cursor.clone()));
+            // QEMU refuses positions until the guest drives an absolute pointer.
+            self.absolute = screen.absolute.unwrap_or(false);
+            self.pointer = pointer;
             (
-                (picture, screen.surface, size, screen.enabled),
+                (picture, screen.surface, size, screen.enabled, cursor),
                 screen.closed.clone(),
             )
         });
-        let (picture, surface, size, enabled) = picture;
+        let (picture, surface, size, enabled, cursor) = picture;
         self.enabled = enabled;
+        if let Some((serial, shape)) = cursor {
+            self.cursor_serial = serial;
+            self.cursor = shape.map(|shape| GuestCursor {
+                texture: ctx.load_texture(
+                    "guest pointer",
+                    color_image_alpha([shape.width, shape.height], &shape.rgba),
+                    TextureOptions::LINEAR,
+                ),
+                size: [shape.width, shape.height],
+                hot: [shape.hot_x, shape.hot_y],
+            });
+        }
         match picture {
             Some(Picture::Whole(size, rgba)) => {
                 let image = color_image(size, &rgba);
@@ -255,6 +402,7 @@ impl ConsoleView {
         }
         match closed {
             Some(why) => {
+                self.release_input();
                 self.state = State::Failed {
                     why,
                     at: now,
@@ -271,9 +419,11 @@ impl ConsoleView {
         Polled::Quiet
     }
 
-    /// Draws the screen in all the room `ui` has.
-    pub fn show(&self, ui: &mut Ui, scale: Scale) {
-        let Some(texture) = self.texture.as_ref().filter(|_| self.enabled) else {
+    /// Draws the screen in all the room `ui` has, and passes the keyboard and pointer
+    /// to the guest.
+    pub fn show(&mut self, ui: &mut Ui, scale: Scale) {
+        let Some(texture) = self.texture.clone().filter(|_| self.enabled) else {
+            self.release_input();
             let text = match &self.state {
                 State::Failed { why, .. } => format!("No console: {why}"),
                 #[cfg(target_os = "linux")]
@@ -291,11 +441,10 @@ impl ConsoleView {
         let ppp = ui.ctx().pixels_per_point();
         let room = ui.available_size();
         let size = drawn_size(self.size, room, scale, ppp);
-        match scale {
+        let (rect, clip) = match scale {
             Scale::Fit => {
                 let (area, _) = ui.allocate_exact_size(room, Sense::hover());
-                let rect = Rect::from_center_size(area.center(), size);
-                paint(ui, texture, rect);
+                (Rect::from_center_size(area.center(), size), area)
             }
             Scale::Actual => {
                 egui::ScrollArea::both()
@@ -303,9 +452,40 @@ impl ConsoleView {
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                        paint(ui, texture, rect);
-                    });
+                        (rect, ui.clip_rect())
+                    })
+                    .inner
             }
+        };
+        self.drawn = Some(rect);
+        let painter = ui.painter().with_clip_rect(clip);
+        painter.image(texture.id(), rect, full_uv(), Color32::WHITE);
+        #[cfg(target_os = "linux")]
+        self.take_input(ui, rect.intersect(clip));
+        self.paint_pointer(ui, &painter, rect);
+    }
+
+    /// Draws the guest's pointer shape where the guest put it, instead of the host's.
+    fn paint_pointer(&self, ui: &Ui, painter: &egui::Painter, rect: Rect) {
+        let (Some(cursor), Some((x, y, true))) = (&self.cursor, self.pointer) else {
+            return;
+        };
+        let [width, _] = self.size.map(|n| n as f32);
+        if width <= 0.0 {
+            return;
+        }
+        let scale = rect.width() / width;
+        let corner = Vec2::new(
+            x as f32 - cursor.hot[0] as f32,
+            y as f32 - cursor.hot[1] as f32,
+        );
+        let size = Vec2::new(cursor.size[0] as f32, cursor.size[1] as f32);
+        let at = Rect::from_min_size(rect.min + corner * scale, size * scale);
+        if at.is_finite() {
+            painter.image(cursor.texture.id(), at, full_uv(), Color32::WHITE);
+        }
+        if ui.rect_contains_pointer(rect) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         }
     }
 
@@ -356,6 +536,7 @@ fn connect(stream: std::os::unix::net::UnixStream, ctx: &egui::Context) -> Resul
 }
 
 /// An opaque image from RGBA bytes; a short buffer leaves the rest black.
+#[cfg(target_os = "linux")]
 fn color_image(size: [u32; 2], rgba: &[u8]) -> ColorImage {
     let [width, height] = size.map(|n| usize::try_from(n).unwrap_or(0));
     let count = width.saturating_mul(height);
@@ -370,9 +551,29 @@ fn color_image(size: [u32; 2], rgba: &[u8]) -> ColorImage {
     ColorImage::new([width, height], pixels)
 }
 
+fn full_uv() -> Rect {
+    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
+}
+
 fn paint(ui: &Ui, texture: &TextureHandle, rect: Rect) {
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+    ui.painter()
+        .image(texture.id(), rect, full_uv(), Color32::WHITE);
+}
+
+/// An image that keeps its alpha (the guest's pointer), from RGBA bytes.
+#[cfg(target_os = "linux")]
+fn color_image_alpha(size: [u32; 2], rgba: &[u8]) -> ColorImage {
+    let [width, height] = size.map(|n| usize::try_from(n).unwrap_or(0));
+    let count = width.saturating_mul(height);
+    let mut pixels: Vec<Color32> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(count)
+        .map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(*r, *g, *b, *a))
+        .collect();
+    pixels.resize(count, Color32::TRANSPARENT);
+    ColorImage::new([width, height], pixels)
 }
 
 #[cfg(test)]
@@ -417,6 +618,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn short_pictures_are_padded_not_trusted() {
         let image = color_image([2, 1], &[255, 0, 0, 0]);
         assert_eq!(image.pixels, [Color32::from_rgb(255, 0, 0), Color32::BLACK]);

@@ -25,6 +25,10 @@ mod listener;
 #[cfg(target_os = "linux")]
 pub use listener::Console;
 
+/// The largest key number QEMU takes (`Q_KEY_CODE` numbers fit in a byte, extended keys
+/// included).
+pub const MAX_QNUM: u32 = 0xff;
+
 use frame::{Cursor, Frame, Rect};
 
 /// What a front end draws: the console's state, updated as QEMU's messages arrive.
@@ -42,6 +46,8 @@ pub struct Screen {
     pub enabled: bool,
     /// The guest's pointer shape, if it set one.
     pub cursor: Option<Cursor>,
+    /// Rises with every new pointer shape.
+    pub cursor_serial: u64,
     /// Where the guest draws its pointer, and whether it shows it.
     pub pointer: Option<Pointer>,
     /// Messages refused as malformed, and the last reason.
@@ -49,6 +55,39 @@ pub struct Screen {
     pub last_refusal: Option<String>,
     /// Why the console stopped, once it has (QEMU went away, the VM stopped).
     pub closed: Option<String>,
+    /// Whether the guest's pointer takes absolute positions (a USB tablet the guest
+    /// drives), or only relative motion, which needs the pointer grabbed. Unknown until
+    /// QEMU says.
+    pub absolute: Option<bool>,
+    /// Input QEMU refused, and the last reason.
+    pub input_errors: u64,
+    pub last_input_error: Option<String>,
+}
+
+/// What a front end sends the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    /// A key, by QEMU's key number (`qnum`: XT set 1 scan codes, with `0xe0`-prefixed
+    /// codes as `0x80 | code`), pressed or released.
+    Key { qnum: u32, down: bool },
+    /// A pointer button pressed or released.
+    Button { button: Button, down: bool },
+    /// The pointer's place on the guest's screen, in its pixels (absolute pointers).
+    Absolute { x: u32, y: u32 },
+    /// Pointer motion (relative pointers).
+    Relative { dx: i32, dy: i32 },
+}
+
+/// A pointer button; the wheel is two buttons QEMU presses and releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+    Side,
+    Extra,
 }
 
 /// The guest's pointer position (`MouseSet`).

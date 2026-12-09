@@ -4,8 +4,8 @@
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 
-use futures::StreamExt as _;
-use futures::channel::oneshot;
+use futures::channel::{mpsc as channel, oneshot};
+use futures::{FutureExt as _, StreamExt as _};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use qemu_display::{
 };
 
 use crate::frame::{Cursor, Frame, Pixels};
-use crate::{ConsoleError, Pointer, Screen};
+use crate::{Button, ConsoleError, Input, MAX_QNUM, Pointer, Screen};
 
 /// How long QEMU gets to answer while the console starts.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,6 +29,7 @@ pub struct Console {
     screen: Arc<Mutex<Screen>>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    inputs: channel::UnboundedSender<Input>,
 }
 
 impl std::fmt::Debug for Console {
@@ -52,17 +53,19 @@ impl Console {
         let notify: Notify = Arc::new(changed);
         let (started, started_rx) = mpsc::channel();
         let (stop, stop_rx) = oneshot::channel::<()>();
+        let (inputs, inputs_rx) = channel::unbounded();
         let thread = {
             let screen = Arc::clone(&screen);
             std::thread::Builder::new()
                 .name("console".into())
-                .spawn(move || run(stream, screen, notify, &started, stop_rx))
+                .spawn(move || run(stream, screen, notify, &started, stop_rx, inputs_rx))
                 .map_err(|e| ConsoleError::Thread(e.to_string()))?
         };
         let mut console = Console {
             screen,
             stop: Some(stop),
             thread: Some(thread),
+            inputs,
         };
         match started_rx.recv_timeout(START_TIMEOUT) {
             Ok(Ok(())) => Ok(console),
@@ -73,6 +76,12 @@ impl Console {
                 Err(ConsoleError::Timeout)
             }
         }
+    }
+
+    /// Sends the guest a key or pointer event. Events go to QEMU in order, on the
+    /// console's thread; one QEMU refuses is counted in [`Screen::input_errors`].
+    pub fn send(&self, input: Input) {
+        let _ = self.inputs.unbounded_send(input);
     }
 
     /// Reads or updates the screen under its lock (keep it short: QEMU's messages wait).
@@ -98,7 +107,9 @@ fn run(
     notify: Notify,
     started: &mpsc::Sender<Result<(), String>>,
     stop: oneshot::Receiver<()>,
+    mut inputs: channel::UnboundedReceiver<Input>,
 ) {
+    let watched = Arc::clone(&screen);
     let handler = Listener {
         screen: Arc::clone(&screen),
         notify: Arc::clone(&notify),
@@ -129,17 +140,79 @@ fn run(
         }
     };
     // A stop request or the Console dropped ends `stop`; QEMU closing the display (the
-    // VM stopped) ends the display connection's messages.
+    // VM stopped) ends the display connection's messages. Meanwhile input goes to QEMU
+    // in order, and the pointer's kind is followed.
     futures::executor::block_on(async {
-        let mut messages = zbus::MessageStream::from(&held.0);
+        let (connection, console) = &held;
+        let mut messages = zbus::MessageStream::from(connection);
         let closed = async move { while messages.next().await.is_some() {} };
-        futures::pin_mut!(closed);
-        futures::future::select(closed, stop).await;
+        let send = async {
+            while let Some(input) = inputs.next().await {
+                if let Err(why) = deliver(console, input).await {
+                    let mut screen = lock(&watched);
+                    screen.input_errors = screen.input_errors.saturating_add(1);
+                    screen.last_input_error = Some(why);
+                }
+            }
+            // The Console is gone: so is everything else.
+        };
+        let pointer = async {
+            let mut changes = console.mouse.receive_is_absolute_changed().await;
+            if let Ok(absolute) = console.mouse.is_absolute().await {
+                lock(&watched).absolute = Some(absolute);
+                (notify)();
+            }
+            while let Some(change) = changes.next().await {
+                if let Ok(absolute) = change.get().await {
+                    lock(&watched).absolute = Some(absolute);
+                    (notify)();
+                }
+            }
+            std::future::pending::<()>().await;
+        };
+        futures::future::select_all([
+            closed.boxed_local(),
+            stop.map(|_| ()).boxed_local(),
+            send.boxed_local(),
+            pointer.boxed_local(),
+        ])
+        .await;
     });
     // Dropping the listener tells the handler (`disconnected`), which marks the screen
     // closed for the front end.
     held.1.unregister_listener();
     drop(held);
+}
+
+/// Sends one input event to QEMU's display.
+async fn deliver(console: &qemu_display::Console, input: Input) -> Result<(), String> {
+    use qemu_display::MouseButton;
+    let result = match input {
+        Input::Key { qnum, .. } if qnum == 0 || qnum > MAX_QNUM => {
+            return Err(format!("key number {qnum:#x} is out of range"));
+        }
+        Input::Key { qnum, down: true } => console.keyboard.press(qnum).await,
+        Input::Key { qnum, down: false } => console.keyboard.release(qnum).await,
+        Input::Button { button, down } => {
+            let button = match button {
+                Button::Left => MouseButton::Left,
+                Button::Middle => MouseButton::Middle,
+                Button::Right => MouseButton::Right,
+                Button::WheelUp => MouseButton::WheelUp,
+                Button::WheelDown => MouseButton::WheelDown,
+                Button::Side => MouseButton::Side,
+                Button::Extra => MouseButton::Extra,
+            };
+            if down {
+                console.mouse.press(button).await
+            } else {
+                console.mouse.release(button).await
+            }
+        }
+        Input::Absolute { x, y } => console.mouse.set_abs_position(x, y).await,
+        Input::Relative { dx, dy } => console.mouse.rel_motion(dx, dy).await,
+    };
+    result.map_err(|e| e.to_string())
 }
 
 /// What QEMU calls. Each message is checked before it touches the screen.
@@ -228,7 +301,10 @@ impl ConsoleListenerHandler for Listener {
             &cursor.data,
         );
         self.change(|screen| match shape {
-            Ok(shape) => screen.cursor = Some(shape),
+            Ok(shape) => {
+                screen.cursor = Some(shape);
+                screen.cursor_serial = screen.cursor_serial.wrapping_add(1);
+            }
             Err(why) => screen.refuse(&why),
         });
     }

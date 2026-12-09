@@ -64,6 +64,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.connect",
             "edit.copy-ip",
             "vm.console",
+            "vm.send-ctrl-alt-del",
             SEPARATOR,
             "vm.snapshot",
             "vm.snapshot-manager",
@@ -107,6 +108,7 @@ pub const SUMMARY: &[&str] = &[
 pub const CONSOLE: &[&str] = &[
     "view.summary",
     "view.fit-console",
+    "vm.send-ctrl-alt-del",
     "vm.shut-down",
     "vm.restart",
     "vm.power-off",
