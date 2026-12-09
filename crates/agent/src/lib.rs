@@ -9,7 +9,8 @@
 //! Methods: `hello` (versions), `describe` (every command), `availability` and `run`
 //! (one command), and `display` (`arguments: {"bundle": ...}`), whose reply comes with
 //! a socket attached (`SCM_RIGHTS`): a D-Bus connection to the running VM's display, for
-//! the console ([`Client::open_display`]). Replies carry the request's `id` and either
+//! the console ([`Client::open_display`]), and `serial` (the same arguments), whose reply
+//! comes with a connection to the VM's serial port ([`Client::open_serial`]). Replies carry the request's `id` and either
 //! `result` or `error` (`{"code": "disabled", "message": "..."}`); see [`protocol`].
 //!
 //! The same commands are also served as a local REST API on `api.sock` beside it; see

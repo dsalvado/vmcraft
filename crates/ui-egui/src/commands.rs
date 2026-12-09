@@ -256,6 +256,8 @@ pub struct Context {
     pub console_fit: bool,
     /// The console holds the keyboard and pointer.
     pub console_captured: bool,
+    /// The selected VM's tab shows its serial console.
+    pub serial_shown: bool,
     /// The console fills the display.
     pub full_screen: bool,
     /// The guest is asked to follow the console's size.
@@ -352,7 +354,7 @@ impl Commands {
                 "view.full-screen-console" if !context.console_shown && !context.full_screen => {
                     Err("Open the VM's console first.".into())
                 }
-                "view.summary" if !context.console_shown => {
+                "view.summary" if !context.console_shown && !context.serial_shown => {
                     Err("The VM's tab shows its summary already.".into())
                 }
                 "vm.snapshot-manager" | "vm.resume" | "vm.settings" if context.bundle.is_none() => {
@@ -394,6 +396,7 @@ impl Commands {
                 | "vm.connect"
                 | "vm.console"
                 | "vm.send-ctrl-alt-del"
+                | "vm.serial-console"
                     if context.running == Some(false) =>
                 {
                     Some("The VM is not running.")
@@ -450,6 +453,7 @@ pub fn icon(id: &str) -> Option<&'static str> {
         "vm.resume" => "play",
         "vm.connect" | "vm.power-on-connect" => "link",
         "vm.send-ctrl-alt-del" => "keyboard",
+        "vm.serial-console" => "code",
         "vm.console" | "view.full-screen-console" => "app_window",
         "vm.settings" | "edit.preferences" => "settings",
         "edit.copy-ip" => "copy",

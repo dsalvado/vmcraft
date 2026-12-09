@@ -123,6 +123,9 @@ pub struct ConsoleView {
     /// The keyboard and pointer, while they go to the guest.
     #[cfg(target_os = "linux")]
     capture: crate::console_input::Capture,
+    /// Reads each frame's input once.
+    #[cfg(target_os = "linux")]
+    once: crate::guest_input::Once,
     /// The host's pointer is locked to the window and hidden (a relative pointer).
     locked: bool,
     /// Where the screen was last drawn, in points.
@@ -223,6 +226,8 @@ impl ConsoleView {
             cursor_serial: 0,
             #[cfg(target_os = "linux")]
             capture: crate::console_input::Capture::default(),
+            #[cfg(target_os = "linux")]
+            once: crate::guest_input::Once::default(),
             locked: false,
             drawn: None,
             resizes: None,
@@ -366,7 +371,7 @@ impl ConsoleView {
             size: self.size,
             absolute: self.absolute,
         };
-        let events = ui.input(|input| input.events.clone());
+        let events = self.once.events(ui);
         let inputs = self.capture.handle(&events, area);
         self.send(inputs);
         self.update_lock();

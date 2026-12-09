@@ -56,6 +56,8 @@ nix = { version = "0.32", default-features = false, features = ["socket", "user"
 # Opening the user's own persistent taps (the ioctl needs `unsafe`, kept inside it).
 tun-rs = { version = "2.8", default-features = false }
 # polkit, from the network helper; the Secret Service (the OS keyring), from `secrets`.
+# The serial console's terminal emulation (MIT).
+vt100 = { version = "0.18.1", default-features = false, features = ["std"] }
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 egui = "0.37"
 # The console: QEMU's D-Bus display, through vmcraft's fork of qemu-display (MIT) with

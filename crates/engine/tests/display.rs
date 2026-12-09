@@ -97,6 +97,10 @@ fn the_engine_hands_out_the_display_of_a_vm_it_runs() {
             .is_err(),
         "no console for a stopped VM"
     );
+    assert!(matches!(
+        engine.open_serial(bundle.root()),
+        Err(LaunchError::NotRunning)
+    ));
     let not_running = engine.open_display(bundle.root()).unwrap_err();
     assert!(
         matches!(not_running, LaunchError::NotRunning),
@@ -109,6 +113,19 @@ fn the_engine_hands_out_the_display_of_a_vm_it_runs() {
         eprintln!("this QEMU has no D-Bus display: skipped");
         return;
     }
+    // The serial port opens, and takes what is written to it.
+    {
+        use std::io::Write as _;
+        let mut serial = engine.open_serial(bundle.root()).unwrap();
+        serial.write_all(b"\r").unwrap();
+    }
+    registry
+        .run(
+            &mut engine,
+            "vm.serial-console",
+            arguments.as_object().unwrap(),
+        )
+        .unwrap();
     // Open Console checks there is a display before the window shows it.
     let console = registry
         .run(&mut engine, "vm.console", arguments.as_object().unwrap())

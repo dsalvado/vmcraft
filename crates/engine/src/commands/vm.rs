@@ -291,6 +291,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(send_ctrl_alt_del),
         },
         Command {
+            id: "vm.serial-console",
+            label: "Open Serial Console",
+            description: "Shows the VM's serial port (COM1) as a text terminal: the boot messages and login of headless guests and cloud images. The window shows it; other programs reach it through the host agent's `serial` method.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_running,
+            implementation: Implementation::Ready(serial_console),
+        },
+        Command {
             id: "vm.console",
             label: "Open Console",
             description: "Shows the VM's screen and takes its keyboard and mouse. From here it checks the VM has a display; the window shows it, and other programs reach it through the host agent's `display` method.",
@@ -1093,6 +1102,19 @@ fn send_ctrl_alt_del(engine: &mut Engine, params: &Params) -> Output {
         .send_ctrl_alt_del()
         .map_err(CommandError::failed)?;
     Ok(json!({}))
+}
+
+/// Checks the VM runs here, so its serial port can be opened.
+fn serial_console(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let id = bundle.spec().id;
+    if engine.is_running_elsewhere(&id) {
+        return Err(CommandError::Disabled(ELSEWHERE.into()));
+    }
+    if engine.running_mut(&id).is_none() {
+        return Err(CommandError::Disabled("The VM is not running.".into()));
+    }
+    Ok(json!({"serial": "com1"}))
 }
 
 /// Checks the running VM has a display a console can open.

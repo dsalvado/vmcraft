@@ -131,6 +131,22 @@ mod engine_state {
             &self.switches
         }
 
+        /// A connection to the serial port of the VM at `bundle`, which this engine runs
+        /// ([`RunningVm::open_serial`]).
+        #[cfg(unix)]
+        pub fn open_serial(
+            &mut self,
+            bundle: &std::path::Path,
+        ) -> Result<std::os::unix::net::UnixStream, LaunchError> {
+            let id = bundle::Bundle::open(bundle)?.spec().id;
+            if self.is_running_elsewhere(&id) {
+                return Err(LaunchError::RunningElsewhere);
+            }
+            self.running_mut(&id)
+                .ok_or(LaunchError::NotRunning)?
+                .open_serial()
+        }
+
         /// A new D-Bus connection to the display of the VM at `bundle`, which this
         /// engine runs ([`RunningVm::open_display`]). For the console: front ends in
         /// this process take it directly, others through the host agent.

@@ -17,6 +17,7 @@ vm-core.workspace = true
 craft = { workspace = true, features = ["ui", "menu", "keymap"] }
 egui.workspace = true
 serde_json.workspace = true
+vt100.workspace = true
 
 # The console reads QEMU's D-Bus display, which only Linux hosts have (for now).
 [target.'cfg(target_os = "linux")'.dependencies]

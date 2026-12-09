@@ -31,6 +31,16 @@ use crate::about::{About, BuildInfo};
 use crate::backend::{Backend, FolderPicker};
 use crate::commands::{CommandInfo, Commands, Context};
 use crate::console_view::{ConsoleView, Polled, Scale};
+use crate::serial_view::SerialView;
+
+/// What a running VM's tab shows instead of its summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    /// Its screen.
+    Console,
+    /// Its serial port, as a terminal.
+    Serial,
+}
 use crate::dialogs::{
     CloneForm, Confirm, MakeTemplate, Manager, Outcome, TakeSnapshot, Target as DialogTarget,
 };
@@ -162,7 +172,9 @@ pub struct Vmcraft {
     /// The console of the VM in front, while it runs.
     console: Option<ConsoleView>,
     /// The VMs whose tabs show their console rather than their summary.
-    consoles_shown: std::collections::BTreeSet<String>,
+    consoles_shown: std::collections::BTreeMap<String, Page>,
+    /// The serial console of the VM in front, once opened, while it runs.
+    serial: Option<SerialView>,
     /// How consoles are scaled.
     scale: Scale,
     /// The guest is asked to follow the console's size.
@@ -221,7 +233,8 @@ impl Vmcraft {
             to_copy: Vec::new(),
             last_copied: None,
             console: None,
-            consoles_shown: std::collections::BTreeSet::new(),
+            consoles_shown: std::collections::BTreeMap::new(),
+            serial: None,
             scale: Scale::Fit,
             autofit: true,
             full_screen: false,
@@ -288,8 +301,10 @@ impl Vmcraft {
             template: current.is_some_and(|tab| tab.template),
             suspended: current.is_some_and(|tab| tab.suspended),
             console_shown: current.is_some_and(|tab| self.shows_console(tab)),
+            serial_shown: current.is_some_and(|tab| self.shows_serial(tab)),
             console_fit: self.scale == Scale::Fit,
-            console_captured: self.console.as_ref().is_some_and(ConsoleView::captured),
+            console_captured: self.console.as_ref().is_some_and(ConsoleView::captured)
+                || self.serial.as_ref().is_some_and(SerialView::captured),
             full_screen: self.full_screen,
             console_autofit: self.autofit,
         }
@@ -297,7 +312,25 @@ impl Vmcraft {
 
     /// Whether `tab` shows its console: asked for, and the VM runs.
     fn shows_console(&self, tab: &VmTab) -> bool {
-        tab.running == Some(true) && !tab.sample && self.consoles_shown.contains(&tab.bundle)
+        self.shows(tab) == Some(Page::Console)
+    }
+
+    /// Whether `tab` shows its serial console: asked for, and the VM runs.
+    fn shows_serial(&self, tab: &VmTab) -> bool {
+        self.shows(tab) == Some(Page::Serial)
+    }
+
+    /// The console page `tab` shows instead of its summary, if any.
+    fn shows(&self, tab: &VmTab) -> Option<Page> {
+        if tab.running != Some(true) || tab.sample {
+            return None;
+        }
+        self.consoles_shown.get(&tab.bundle).copied()
+    }
+
+    /// The serial console of the VM in front, if one is open.
+    pub fn serial(&self) -> Option<&SerialView> {
+        self.serial.as_ref()
     }
 
     /// The console of the VM in front, if one is open.
@@ -608,7 +641,9 @@ impl Vmcraft {
             self.states_for = Some(context);
         }
         let mut input = CommandInput::new().states(&self.states);
-        if self.console.as_ref().is_some_and(ConsoleView::captured) {
+        if self.console.as_ref().is_some_and(ConsoleView::captured)
+            || self.serial.as_ref().is_some_and(SerialView::captured)
+        {
             // The guest has the keyboard: no shortcut of the window's fires.
             input = input.gate(CommandGate::new(true, |captured: &bool, _| !*captured));
         }
@@ -638,6 +673,9 @@ impl Vmcraft {
             "view.summary" => {
                 if let Some(bundle) = &context.bundle {
                     self.consoles_shown.remove(bundle);
+                    if let Some(serial) = &mut self.serial {
+                        serial.release_input();
+                    }
                 }
             }
             "view.fit-console" => {
@@ -647,6 +685,7 @@ impl Vmcraft {
                 };
             }
             "vm.console" => self.open_console(&context),
+            "vm.serial-console" => self.open_page(&context, "vm.serial-console", Page::Serial),
             "view.full-screen-console" => self.full_screen = !self.full_screen,
             "view.autofit-guest" => self.autofit = !self.autofit,
             "file.close-tab" => self.close_tab(self.selected),
@@ -718,14 +757,20 @@ impl Vmcraft {
 
     /// Open Console: checks the VM has a display, then shows it in the VM's tab.
     fn open_console(&mut self, context: &Context) {
+        self.open_page(context, "vm.console", Page::Console);
+    }
+
+    /// Runs engine command `id` (which checks the VM can show `page`), then shows `page`
+    /// in the VM's tab.
+    fn open_page(&mut self, context: &Context, id: &str, page: Page) {
         let Some(bundle) = &context.bundle else {
             return;
         };
         let mut arguments = Map::new();
         arguments.insert("bundle".into(), Value::String(bundle.clone()));
-        match self.backend.run("vm.console", &arguments) {
+        match self.backend.run(id, &arguments) {
             Ok(_) => {
-                self.consoles_shown.insert(bundle.clone());
+                self.consoles_shown.insert(bundle.clone(), page);
             }
             Err(error) => self.notes.push(error),
         }
@@ -746,7 +791,7 @@ impl Vmcraft {
             && matches!(id, "vm.power-on" | "vm.power-on-connect")
             && let Some(bundle) = &context.bundle
         {
-            self.consoles_shown.insert(bundle.clone());
+            self.consoles_shown.insert(bundle.clone(), Page::Console);
         }
     }
 
@@ -1095,16 +1140,78 @@ impl Vmcraft {
         }
         let now = ui.input(|input| input.time);
         self.sync_console(ui.ctx(), now);
+        self.sync_serial(ui.ctx());
         let tab = self.current().cloned();
-        let console_shown = tab.as_ref().is_some_and(|tab| self.shows_console(tab));
-        if !console_shown && let Some(view) = &mut self.console {
-            // Only the console page takes the keyboard.
+        let page = tab.as_ref().and_then(|tab| self.shows(tab));
+        // Only the page shown takes the keyboard.
+        if page != Some(Page::Console)
+            && let Some(view) = &mut self.console
+        {
             view.release_input();
         }
-        match tab {
-            None => self.home(ui),
-            Some(_) if console_shown => self.console_page(ui),
-            Some(tab) => self.summary(ui, &tab),
+        if page != Some(Page::Serial)
+            && let Some(view) = &mut self.serial
+        {
+            view.release_input();
+        }
+        match (tab, page) {
+            (None, _) => self.home(ui),
+            (Some(_), Some(Page::Console)) => self.console_page(ui),
+            (Some(_), Some(Page::Serial)) => self.serial_page(ui),
+            (Some(tab), None) => self.summary(ui, &tab),
+        }
+    }
+
+    /// Keeps the serial console of the VM in front open while it runs, once its serial
+    /// page was shown, and reads what came in.
+    fn sync_serial(&mut self, ctx: &egui::Context) {
+        let current = self
+            .current()
+            .filter(|tab| tab.running == Some(true) && !tab.sample)
+            .map(|tab| (tab.bundle.clone(), self.shows_serial(tab)));
+        let keep = match (&self.serial, &current) {
+            (Some(view), Some((bundle, _))) => view.bundle() == bundle,
+            _ => false,
+        };
+        if !keep {
+            self.serial = None;
+        }
+        if let Some((bundle, true)) = current
+            && self.serial.is_none()
+        {
+            self.serial = Some(SerialView::open(self.backend.as_mut(), &bundle, ctx));
+        }
+        let closed = self.serial.as_mut().is_some_and(SerialView::poll);
+        if closed {
+            // Often the VM stopped: its state says what the tab shows next.
+            self.refresh_status();
+        }
+    }
+
+    /// The VM's tab showing its serial console, with a row of buttons above it.
+    fn serial_page(&mut self, ui: &mut Ui) {
+        Row::new().wrap(true).show(ui, |ui, _| {
+            for id in menus::SERIAL {
+                if menus::shown(&self.commands, id, self.preview) {
+                    Button::command(*id).show(ui);
+                }
+            }
+        });
+        match &mut self.serial {
+            Some(view) => {
+                match view.closed() {
+                    Some(why) => Text::new(format!("No serial console: {why}"))
+                        .shade(Shade::Muted)
+                        .show(ui),
+                    None => Text::new(view.hint()).shade(Shade::Muted).show(ui),
+                };
+                view.show(ui);
+            }
+            None => {
+                Text::new("Opening the serial console…")
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
         }
     }
 

@@ -394,3 +394,65 @@ fn connect_now_logs_in_through_a_forward_it_makes() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "web-server");
 }
+
+/// The serial console of a booting cloud image: the kernel and getty write to COM1, and
+/// what is typed there reaches the guest.
+#[test]
+#[ignore = "needs QEMU and a cloud image in VMCRAFT_TEST_CLOUD_IMAGE; run with --ignored"]
+fn a_cloud_image_shows_its_login_on_the_serial_console() {
+    use std::io::{Read as _, Write as _};
+
+    let Some(image) = std::env::var_os("VMCRAFT_TEST_CLOUD_IMAGE") else {
+        eprintln!("VMCRAFT_TEST_CLOUD_IMAGE is not set: skipped");
+        return;
+    };
+    let mut lab = Lab::new(true);
+    let root = lab
+        .create(json!({"disk-image": PathBuf::from(image), "disk-gib": 4,
+                       "memory-mib": 1024, "cpu-model": "host", "cloud-init": true,
+                       "guest-user": "tester"}))
+        .unwrap();
+    lab.run("vm.power-on", json!({"bundle": root})).unwrap();
+    lab.run("vm.serial-console", json!({"bundle": root}))
+        .unwrap();
+    let mut serial = lab.engine.open_serial(&root).unwrap();
+    serial
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let mut seen = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    let shown = loop {
+        match serial.read(&mut buffer) {
+            Ok(0) => break false,
+            Ok(n) => seen.extend_from_slice(&buffer[..n]),
+            // Quiet for a while: Enter asks getty for its prompt again.
+            Err(_) => {
+                let _ = serial.write_all(b"\r");
+            }
+        }
+        if String::from_utf8_lossy(&seen).contains("login:") {
+            break true;
+        }
+        if Instant::now() > deadline {
+            break false;
+        }
+    };
+    let _ = lab.run("vm.power-off", json!({"bundle": root}));
+    let tail: String = String::from_utf8_lossy(&seen)
+        .chars()
+        .rev()
+        .take(2000)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    assert!(
+        shown,
+        "no login prompt on the serial port within 5 minutes:\n{tail}"
+    );
+    assert!(
+        String::from_utf8_lossy(&seen).contains("Linux"),
+        "the kernel's messages came too"
+    );
+}

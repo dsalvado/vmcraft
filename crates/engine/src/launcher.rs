@@ -123,6 +123,8 @@ pub struct RunningVm {
     connect_forwards: Vec<(String, u16, u16)>,
     /// Whether QEMU runs its D-Bus display, so [`RunningVm::open_display`] can work.
     dbus_display: bool,
+    /// The serial port's socket ([`RunningVm::open_serial`]).
+    serial_socket: PathBuf,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
@@ -355,6 +357,7 @@ fn launch(
         qemu,
         swtpm: guard.0.take(),
         qmp,
+        serial_socket: runtime_dir.join(SERIAL_SOCKET),
         runtime_dir,
         disk_nodes,
         networks: named_networks(spec),
@@ -390,6 +393,13 @@ impl RunningVm {
             tls: None,
         })?;
         Ok(ours)
+    }
+
+    /// A connection to the VM's serial port (COM1), for a terminal: what the guest
+    /// writes there comes out of it, and what is written to it the guest reads. QEMU
+    /// serves one connection at a time; another waits until the first closes.
+    pub fn open_serial(&self) -> Result<UnixStream, LaunchError> {
+        UnixStream::connect(&self.serial_socket).map_err(|e| io(&self.serial_socket, &e))
     }
 
     /// Whether QEMU runs with its D-Bus display, so [`open_display`](Self::open_display)

@@ -65,6 +65,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.connect",
             "edit.copy-ip",
             "vm.console",
+            "vm.serial-console",
             "vm.send-ctrl-alt-del",
             SEPARATOR,
             "vm.snapshot",
@@ -113,6 +114,16 @@ pub const CONSOLE: &[&str] = &[
     "view.autofit-guest",
     "vm.send-ctrl-alt-del",
     "vm.snapshot",
+    "vm.serial-console",
+    "vm.shut-down",
+    "vm.restart",
+    "vm.power-off",
+];
+
+/// The buttons above a VM's serial console.
+pub const SERIAL: &[&str] = &[
+    "view.summary",
+    "vm.console",
     "vm.shut-down",
     "vm.restart",
     "vm.power-off",
@@ -153,6 +164,7 @@ pub fn bound_ids() -> impl Iterator<Item = &'static str> {
         .chain(SUMMARY_TEMPLATE.iter().copied())
         .chain(CONSOLE.iter().copied())
         .chain(FULL_SCREEN.iter().copied())
+        .chain(SERIAL.iter().copied())
 }
 
 /// Whether a build of this kind shows `id`: release builds leave out commands planned for a

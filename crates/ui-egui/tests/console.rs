@@ -540,6 +540,54 @@ fn a_click_hands_the_keyboard_to_the_guest_and_ctrl_alt_takes_it_back() {
     setup.app.borrow_mut().fire("vm.send-ctrl-alt-del");
     logged(&mut setup, &["ctrl-alt-del"]);
 
+    // After a click on a toolbar button, a click on the screen still captures, and
+    // Ctrl+C (which the window turns into a Copy event) reaches the guest as Ctrl and C.
+    let button = setup.fixture.by_label("Send Ctrl+Alt+Del").unwrap();
+    setup.fixture.click(&button).idle(2);
+    setup.log.lock().unwrap().clear();
+    setup
+        .fixture
+        .frame(vec![press(true)])
+        .frame(vec![press(false)]);
+    logged(
+        &mut setup,
+        &["at 3,0", "button 0 down", "at 3,0", "button 0 up"],
+    );
+    assert!(setup.app.borrow().context().console_captured);
+    typed(&mut setup, vec![key(egui::Key::ControlLeft, true, ctrl)]);
+    typed(&mut setup, vec![egui::Event::Copy]);
+    typed(
+        &mut setup,
+        vec![key(egui::Key::ControlLeft, false, egui::Modifiers::NONE)],
+    );
+    logged(
+        &mut setup,
+        &[
+            "key 0x1d down",
+            "key 0x2e down",
+            "key 0x2e up",
+            "key 0x1d up",
+        ],
+    );
+    typed(
+        &mut setup,
+        vec![
+            key(egui::Key::ControlLeft, true, ctrl),
+            key(egui::Key::AltLeft, true, both),
+            key(egui::Key::AltLeft, false, ctrl),
+        ],
+    );
+    logged(
+        &mut setup,
+        &[
+            "key 0x1d down",
+            "key 0x38 down",
+            "key 0x1d up",
+            "key 0x38 up",
+        ],
+    );
+    assert!(!setup.app.borrow().context().console_captured);
+
     // Released, Ctrl+W is the window's again: it closes the tab.
     typed(
         &mut setup,

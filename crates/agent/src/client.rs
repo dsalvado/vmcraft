@@ -109,6 +109,17 @@ impl Client {
     /// A D-Bus connection to the display of the VM at `bundle`, which the agent runs:
     /// the socket comes attached to the reply ([`engine::Engine::open_display`]).
     pub fn open_display(&mut self, bundle: &Path) -> Result<UnixStream, ClientError> {
+        self.open_socket("display", bundle)
+    }
+
+    /// A connection to the serial port of the VM at `bundle`, which the agent runs
+    /// ([`engine::Engine::open_serial`]).
+    pub fn open_serial(&mut self, bundle: &Path) -> Result<UnixStream, ClientError> {
+        self.open_socket("serial", bundle)
+    }
+
+    /// Asks for `method`'s socket for the VM at `bundle`; it comes attached to the reply.
+    fn open_socket(&mut self, method: &str, bundle: &Path) -> Result<UnixStream, ClientError> {
         if !self.reader.buffer().is_empty() {
             return Err(ClientError::BadReply(
                 "the agent sent more than was asked for".into(),
@@ -119,7 +130,7 @@ impl Client {
         let bundle = bundle
             .to_str()
             .ok_or_else(|| ClientError::Refused("the bundle's path is not UTF-8".into()))?;
-        let request = json!({"id": id, "method": "display", "arguments": {"bundle": bundle}});
+        let request = json!({"id": id, "method": method, "arguments": {"bundle": bundle}});
         let mut line =
             serde_json::to_vec(&request).map_err(|e| ClientError::BadReply(e.to_string()))?;
         line.push(b'\n');
@@ -149,10 +160,10 @@ impl Client {
             return Err(ClientError::Refused(error_from_json(error).to_string()));
         }
         if reply.get("id") != Some(&json!(id)) || reply.get("result").is_none() {
-            return Err(ClientError::BadReply("not the reply to display".into()));
+            return Err(ClientError::BadReply(format!("not the reply to {method}")));
         }
         file.map(UnixStream::from)
-            .ok_or_else(|| ClientError::BadReply("the display's socket didn't come".into()))
+            .ok_or_else(|| ClientError::BadReply(format!("the {method} socket didn't come")))
     }
 
     /// Every command the agent offers, as [`engine::commands::Registry::describe`].

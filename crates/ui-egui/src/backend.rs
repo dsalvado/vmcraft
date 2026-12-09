@@ -24,6 +24,12 @@ pub trait Backend {
     fn open_display(&mut self, _bundle: &str) -> Result<std::os::unix::net::UnixStream, String> {
         Err("This backend can't show consoles.".into())
     }
+
+    /// A connection to the running VM's serial port, for its serial console.
+    #[cfg(target_os = "linux")]
+    fn open_serial(&mut self, _bundle: &str) -> Result<std::os::unix::net::UnixStream, String> {
+        Err("This backend can't show serial consoles.".into())
+    }
 }
 
 /// A backend with no commands, for the interface's tests and a host it can't reach.

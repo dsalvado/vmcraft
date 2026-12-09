@@ -811,6 +811,27 @@ at least 640 × 400, each size once. Guests with virtio-gpu drivers or spice-vda
 follow; a display that can't (QEMU refuses) is noted in `Screen::resizes`, and the
 console stops asking.
 
+The window takes guest input once per frame (`guest_input::Once`): never in a
+measuring run, and once only when a frame runs several passes. Pointer, wheel and focus
+come from egui's input; keys, text and Copy/Cut/Paste come from
+`craft::ui::runtime::keys::leftover_events`, the events no command took. egui turns
+Ctrl+C, Ctrl+X and Ctrl+V into clipboard events, so a captured console turns them back
+into key presses (`Capture::clipboard_key`).
+
+The serial console (M3.11, `vm.serial-console`, `ui_egui::serial_view`) is a second page
+in the VM's tab. COM1's chardev (`serial.sock`) takes one client at a time;
+`RunningVm::open_serial` connects, and the agent's `serial` method hands the socket over
+like `display`. The window reads on a thread of its own into a bounded channel (16 KiB
+pieces, at most 256 KiB taken per frame), so a guest flooding the port never stalls it,
+and writes on another. `terminal::Terminal` wraps the vt100 crate (MIT): its calls run
+under `catch_unwind`, and a parser that panics on hostile output is replaced with a
+fresh one. Size is clamped (24 × 80 to 200 × 500), with 2,000 lines of scrollback.
+A click on the terminal captures the keyboard (the same command gate as the console);
+keys are encoded as an xterm does (`terminal::key_bytes`, application cursor mode
+honoured), pastes are bracketed when the guest asked and never carry the markers
+themselves. The serial port has no size signal, so the page suggests the `stty rows …
+cols …` to type.
+
 ## Commands
 
 `engine::commands` holds every user-visible action. A `Command` has an id
@@ -857,8 +878,8 @@ group so a terminal's Ctrl+C reaches vmcraft rather than killing QEMU outright.
 so VMs keep running after the command or window that started them is gone. It serves
 the JSON control channel on `$XDG_RUNTIME_DIR/vmcraft/agent.sock`: one JSON object per
 line each way, methods `hello` (versions and protocol number), `describe`,
-`availability`, `run` and `display` (the console's socket, attached to the reply; see
-"Console"). Replies carry the request's `id` and either `result` or
+`availability`, `run`, `display` and `serial` (the console's or serial port's socket,
+attached to the reply; see "Console"). Replies carry the request's `id` and either `result` or
 `error` with a code (`unknown`, `not-implemented`, `disabled`, `bad-arguments`,
 `failed`, `bad-request`), so clients rebuild the same `CommandError` a local run gives.
 

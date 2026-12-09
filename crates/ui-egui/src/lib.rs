@@ -9,11 +9,14 @@ pub mod console_input;
 pub mod console_view;
 pub mod dialogs;
 pub mod editor;
+pub mod guest_input;
 pub mod keys;
 pub mod menus;
 pub mod network;
 pub mod new_vm;
+pub mod serial_view;
 pub mod settings;
+pub mod terminal;
 
 pub use about::BuildInfo;
 pub use app::Vmcraft;

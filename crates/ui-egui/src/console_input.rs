@@ -160,6 +160,13 @@ impl Capture {
                         });
                     }
                 }
+                // The window turns its clipboard shortcuts into these and drops their
+                // key: the guest gets the key back, with the modifiers it already holds.
+                Event::Copy | Event::Cut | Event::Paste(_) if self.captured => {
+                    let key = self.clipboard_key(event);
+                    self.key(&mut out, key, true);
+                    self.key(&mut out, key, false);
+                }
                 Event::Key {
                     key,
                     physical_key,
@@ -175,6 +182,20 @@ impl Capture {
             }
         }
         out
+    }
+
+    /// The key behind a clipboard event: Ctrl+C, Ctrl+X, Ctrl+V, or with Shift held,
+    /// Shift+Delete and Shift+Insert; Ctrl+Insert copies too, but Ctrl+C is the likely one.
+    fn clipboard_key(&self, event: &Event) -> egui::Key {
+        let shift = self.keys.iter().any(|qnum| matches!(qnum, 0x2a | 0x36));
+        let ctrl = !self.ctrl.is_empty();
+        match event {
+            Event::Cut if shift && !ctrl => egui::Key::Delete,
+            Event::Cut => egui::Key::X,
+            Event::Paste(_) if shift && !ctrl => egui::Key::Insert,
+            Event::Paste(_) => egui::Key::V,
+            _ => egui::Key::C,
+        }
     }
 
     fn button(
@@ -469,6 +490,51 @@ mod tests {
                 down: true
             }),
             "{out:?}"
+        );
+    }
+
+    #[test]
+    fn clipboard_shortcuts_reach_the_guest_as_keys() {
+        let mut capture = Capture::default();
+        capture.handle(&[click(200.0, 200.0, true)], area(true));
+        let mut ctrl = |event: Event| {
+            capture.handle(
+                &[
+                    key(Key::ControlLeft, true),
+                    event,
+                    key(Key::ControlLeft, false),
+                ],
+                area(true),
+            )
+        };
+        let down_up = |qnum| {
+            [
+                Input::Key {
+                    qnum: 0x1d,
+                    down: true,
+                },
+                Input::Key { qnum, down: true },
+                Input::Key { qnum, down: false },
+                Input::Key {
+                    qnum: 0x1d,
+                    down: false,
+                },
+            ]
+        };
+        assert_eq!(ctrl(Event::Copy), down_up(0x2e), "Ctrl+C");
+        assert_eq!(ctrl(Event::Cut), down_up(0x2d), "Ctrl+X");
+        assert_eq!(ctrl(Event::Paste("text".into())), down_up(0x2f), "Ctrl+V");
+        let shifted = capture.handle(
+            &[key(Key::ShiftLeft, true), Event::Paste(String::new())],
+            area(true),
+        );
+        assert_eq!(
+            shifted.get(1),
+            Some(&Input::Key {
+                qnum: 0xd2,
+                down: true
+            }),
+            "Shift+Insert"
         );
     }
 

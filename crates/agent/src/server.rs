@@ -208,12 +208,14 @@ impl Server {
         let _ = rest::write_response(&mut stream, &response);
     }
 
-    /// Answers one request line, with the console's socket attached for `display`.
+    /// Answers one request line, with a socket attached for `display` (the console's
+    /// D-Bus connection) and `serial` (the serial port).
     fn answer_line(&self, line: &[u8]) -> (Value, Option<UnixStream>) {
         let request = serde_json::from_slice::<Value>(line).unwrap_or(Value::Null);
-        if request.get("method").and_then(Value::as_str) != Some("display") {
-            return (self.handle(line), None);
-        }
+        let method = match request.get("method").and_then(Value::as_str) {
+            Some(method @ ("display" | "serial")) => method,
+            _ => return (self.handle(line), None),
+        };
         let id = match request.get("id") {
             Some(id @ Value::Number(_)) => id.clone(),
             _ => Value::Null,
@@ -223,10 +225,23 @@ impl Server {
             .and_then(|a| a.get("bundle"))
             .and_then(Value::as_str)
         else {
-            return (bad_request(id, "display needs the VM's bundle"), None);
+            return (
+                bad_request(id, &format!("{method} needs the VM's bundle")),
+                None,
+            );
         };
-        match self.engine().open_display(std::path::Path::new(bundle)) {
-            Ok(stream) => (reply(id, Ok(json!({"display": "dbus"}))), Some(stream)),
+        let bundle = std::path::Path::new(bundle);
+        let opened = if method == "serial" {
+            self.engine()
+                .open_serial(bundle)
+                .map(|stream| (json!({"serial": "com1"}), stream))
+        } else {
+            self.engine()
+                .open_display(bundle)
+                .map(|stream| (json!({"display": "dbus"}), stream))
+        };
+        match opened {
+            Ok((answer, stream)) => (reply(id, Ok(answer)), Some(stream)),
             Err(e) => (
                 reply(id, Err(error_to_json(&CommandError::Failed(e.to_string())))),
                 None,
@@ -283,7 +298,7 @@ impl Server {
             (Some("availability" | "run"), None) => bad_request(id, "command is required"),
             _ => bad_request(
                 id,
-                "method must be hello, describe, availability, run or display",
+                "method must be hello, describe, availability, run, display or serial",
             ),
         }
     }
