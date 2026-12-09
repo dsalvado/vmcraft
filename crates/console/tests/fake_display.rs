@@ -177,6 +177,37 @@ fn frames_from_the_display_land_on_the_screen() {
 }
 
 #[test]
+fn the_console_notices_when_qemu_closes_the_display() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (sender, listeners) = mpsc::channel();
+    let fake = FakeConsole {
+        listeners: Mutex::new(sender),
+    };
+    let server = std::thread::spawn(move || {
+        zbus::blocking::connection::Builder::async_io_unix_stream(theirs)
+            .server(zbus::Guid::generate())
+            .unwrap()
+            .p2p()
+            .serve_at("/org/qemu/Display1/Console_0", fake)
+            .unwrap()
+            .build()
+            .unwrap()
+    });
+    let console = Console::connect(ours, || {}).unwrap();
+    let display = server.join().unwrap();
+    let listener = listeners.recv_timeout(Duration::from_secs(10)).unwrap();
+    console.with_screen(|screen| assert_eq!(screen.closed, None));
+    // QEMU exits: both its connections go.
+    drop(listener);
+    drop(display);
+    let started = std::time::Instant::now();
+    while console.with_screen(|screen| screen.closed.is_none()) {
+        assert!(started.elapsed() < Duration::from_secs(10), "never noticed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn a_peer_that_isnt_a_display_is_refused() {
     let (ours, theirs) = UnixStream::pair().unwrap();
     drop(theirs);

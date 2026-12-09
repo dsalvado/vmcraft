@@ -99,9 +99,9 @@ fn exit_codes_tell_mistakes_from_failures() {
     assert_eq!(stopped.status.code(), Some(3));
     assert!(stderr(&stopped).contains("The VM is not running."));
 
-    let planned = vmcraft(dir.path(), &["vm", "console", &bundle]);
+    let planned = vmcraft(dir.path(), &["vm", "move", &bundle]);
     assert_eq!(planned.status.code(), Some(3));
-    assert!(stderr(&planned).contains("planned for M3"));
+    assert!(stderr(&planned).contains("planned for M7"));
 
     let missing = vmcraft(dir.path(), &["vm", "info", "Missing.vmcraft"]);
     assert_eq!(missing.status.code(), Some(1));
@@ -264,9 +264,9 @@ fn commands_go_to_the_host_agent_when_it_runs() {
     let info: Value = serde_json::from_str(&stdout(&info)).unwrap();
     assert_eq!(info["spec"]["machine"]["version"], "9.0");
 
-    let planned = vmcraft(dir.path(), &["vm", "console", "Remote.vmcraft"]);
+    let planned = vmcraft(dir.path(), &["vm", "move", "Remote.vmcraft"]);
     assert_eq!(planned.status.code(), Some(3));
-    assert!(stderr(&planned).contains("planned for M3"));
+    assert!(stderr(&planned).contains("planned for M7"));
     let bad = vmcraft(dir.path(), &["vm", "create", ".", "X", "--memory-mib", "1"]);
     assert_eq!(bad.status.code(), Some(2));
 

@@ -281,12 +281,15 @@ pub fn commands() -> Vec<Command> {
             enabled: when_stopped,
             implementation: Implementation::Ready(discard_state),
         },
-        planned(
-            "vm.console",
-            "Open Console",
-            "Shows the VM's screen and takes its keyboard and mouse.",
-            "M3",
-        ),
+        Command {
+            id: "vm.console",
+            label: "Open Console",
+            description: "Shows the VM's screen and takes its keyboard and mouse. From here it checks the VM has a display; the window shows it, and other programs reach it through the host agent's `display` method.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_running,
+            implementation: Implementation::Ready(console),
+        },
         planned(
             "vm.move",
             "Move to Another Host",
@@ -1066,6 +1069,24 @@ fn forward_forms(forwards: &[spec::PortForward]) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// Checks the running VM has a display a console can open.
+fn console(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let id = bundle.spec().id;
+    if engine.is_running_elsewhere(&id) {
+        return Err(CommandError::Disabled(ELSEWHERE.into()));
+    }
+    let vm = engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
+    if !vm.has_display() {
+        return Err(CommandError::Failed(
+            crate::launcher::LaunchError::NoDisplay.to_string(),
+        ));
+    }
+    Ok(json!({"display": "dbus"}))
 }
 
 fn status(engine: &mut Engine, params: &Params) -> Output {

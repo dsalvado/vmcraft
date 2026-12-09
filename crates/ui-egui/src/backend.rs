@@ -17,6 +17,13 @@ pub trait Backend {
 
     /// Where the commands run, for the status bar: "Host agent", "This app".
     fn place(&self) -> String;
+
+    /// A new connection to the running VM's display (QEMU's D-Bus display), for its
+    /// console. Backends without consoles keep the default, which says so.
+    #[cfg(target_os = "linux")]
+    fn open_display(&mut self, _bundle: &str) -> Result<std::os::unix::net::UnixStream, String> {
+        Err("This backend can't show consoles.".into())
+    }
 }
 
 /// A backend with no commands, for the interface's tests and a host it can't reach.

@@ -1,0 +1,426 @@
+//! The console view: a running VM's screen, drawn as an egui texture.
+//!
+//! The window keeps one [`ConsoleView`] for the VM in front while it runs. It opens the
+//! VM's display through the backend (`Backend::open_display`), connects the `console`
+//! crate to it on a thread of its own (so a QEMU that never answers can't freeze the
+//! window), and from then on uploads only the part of the screen that changed since
+//! the last frame. A new surface (the guest changed mode) replaces the whole texture.
+//! The view draws the screen fitted to the room it has or at one guest pixel per
+//! screen pixel, and a small live copy for the summary page.
+//!
+//! Only Linux hosts have QEMU's D-Bus display; elsewhere, and in the browser, the view
+//! says why there is no console.
+
+use egui::{Color32, ColorImage, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2};
+
+/// How long a console that failed waits before trying again, in seconds.
+const RETRY_AFTER: f64 = 3.0;
+
+/// How the console is scaled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scale {
+    /// As large as fits the room, keeping its shape.
+    #[default]
+    Fit,
+    /// One guest pixel per screen pixel, scrolled when larger than the room.
+    Actual,
+}
+
+/// The size the screen is drawn at, in points: `frame` is its size in guest pixels,
+/// `room` the space there is, in points.
+pub fn drawn_size(frame: [u32; 2], room: Vec2, scale: Scale, pixels_per_point: f32) -> Vec2 {
+    let [width, height] = frame.map(|n| n as f32);
+    if width <= 0.0 || height <= 0.0 {
+        return Vec2::ZERO;
+    }
+    let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    let actual = Vec2::new(width / ppp, height / ppp);
+    match scale {
+        Scale::Actual => actual,
+        Scale::Fit => {
+            if !(room.x > 0.0 && room.y > 0.0) {
+                return Vec2::ZERO;
+            }
+            actual * (room.x / actual.x).min(room.y / actual.y)
+        }
+    }
+}
+
+/// Where the console stands.
+enum State {
+    /// The display is open and the console connecting on its thread.
+    #[cfg(target_os = "linux")]
+    Connecting(std::sync::mpsc::Receiver<Result<console::Console, String>>),
+    /// Showing the screen.
+    #[cfg(target_os = "linux")]
+    Open(console::Console),
+    /// No console, and why; `at` is when (the window's clock), to try again later.
+    Failed { why: String, at: f64, retry: bool },
+}
+
+/// What [`ConsoleView::poll`] saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Polled {
+    /// Nothing the window needs to act on.
+    Quiet,
+    /// The display closed (often: the VM stopped), so the VM's state is worth reading.
+    Closed,
+}
+
+/// One VM's console.
+pub struct ConsoleView {
+    bundle: String,
+    state: State,
+    texture: Option<TextureHandle>,
+    /// The surface the texture shows.
+    surface: u64,
+    /// The screen's size in guest pixels.
+    size: [u32; 2],
+    /// Whether the guest shows anything.
+    enabled: bool,
+}
+
+impl std::fmt::Debug for ConsoleView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConsoleView")
+            .field("bundle", &self.bundle)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConsoleView {
+    /// Opens the console of the VM at `bundle`; `now` is the window's clock.
+    #[cfg(target_os = "linux")]
+    pub fn open(
+        backend: &mut dyn crate::backend::Backend,
+        bundle: &str,
+        ctx: &egui::Context,
+        now: f64,
+    ) -> Self {
+        let state = match backend.open_display(bundle) {
+            Ok(stream) => connect(stream, ctx).unwrap_or_else(|why| State::Failed {
+                why,
+                at: now,
+                retry: true,
+            }),
+            Err(why) => State::Failed {
+                why,
+                at: now,
+                retry: true,
+            },
+        };
+        Self::with_state(bundle, state)
+    }
+
+    /// No console on this system: says why.
+    #[cfg(not(target_os = "linux"))]
+    pub fn open(
+        _backend: &mut dyn crate::backend::Backend,
+        bundle: &str,
+        _ctx: &egui::Context,
+        now: f64,
+    ) -> Self {
+        let why = if cfg!(target_arch = "wasm32") {
+            "The console isn't in the browser yet: use the vmcraft desktop app on the host."
+        } else {
+            "The console isn't on this system yet: it comes with vmcraft for it."
+        };
+        Self::with_state(
+            bundle,
+            State::Failed {
+                why: why.into(),
+                at: now,
+                retry: false,
+            },
+        )
+    }
+
+    fn with_state(bundle: &str, state: State) -> Self {
+        Self {
+            bundle: bundle.to_owned(),
+            state,
+            texture: None,
+            surface: 0,
+            size: [0, 0],
+            enabled: false,
+        }
+    }
+
+    /// The VM this console shows.
+    pub fn bundle(&self) -> &str {
+        &self.bundle
+    }
+
+    /// Why there is no console, if there isn't.
+    pub fn failure(&self) -> Option<&str> {
+        match &self.state {
+            State::Failed { why, .. } => Some(why),
+            #[cfg(target_os = "linux")]
+            _ => None,
+        }
+    }
+
+    /// Whether it failed long enough ago to try again.
+    pub fn due_for_retry(&self, now: f64) -> bool {
+        match &self.state {
+            State::Failed { at, retry, .. } => *retry && now - at >= RETRY_AFTER,
+            #[cfg(target_os = "linux")]
+            _ => false,
+        }
+    }
+
+    /// The screen's size in guest pixels, once there is one.
+    pub fn size(&self) -> Option<[u32; 2]> {
+        (self.texture.is_some() && self.enabled).then_some(self.size)
+    }
+
+    /// Takes what came from QEMU since the last frame: finishes connecting, uploads the
+    /// changed part of the screen, notices a closed display.
+    #[cfg(target_os = "linux")]
+    pub fn poll(&mut self, ctx: &egui::Context, now: f64) -> Polled {
+        use std::sync::mpsc::TryRecvError;
+
+        if let State::Connecting(started) = &self.state {
+            self.state = match started.try_recv() {
+                Ok(Ok(console)) => State::Open(console),
+                Ok(Err(why)) => State::Failed {
+                    why,
+                    at: now,
+                    retry: true,
+                },
+                Err(TryRecvError::Empty) => return Polled::Quiet,
+                Err(TryRecvError::Disconnected) => State::Failed {
+                    why: "the console stopped while connecting".into(),
+                    at: now,
+                    retry: true,
+                },
+            };
+        }
+        let State::Open(console) = &self.state else {
+            return Polled::Quiet;
+        };
+        let surface = self.surface;
+        let whole = self.texture.is_none();
+        // Copy under the lock, upload after it: QEMU's messages wait while it is held.
+        let (picture, closed) = console.with_screen(|screen| {
+            let changed = screen.take_changed();
+            let size = [screen.frame.width, screen.frame.height];
+            let picture = if screen.surface != surface || whole {
+                (size[0] > 0 && size[1] > 0)
+                    .then(|| Picture::Whole(size, screen.frame.rgba.clone()))
+            } else {
+                changed.and_then(|rect| {
+                    screen
+                        .frame
+                        .region(rect)
+                        .map(|rgba| Picture::Part(rect, rgba))
+                })
+            };
+            (
+                (picture, screen.surface, size, screen.enabled),
+                screen.closed.clone(),
+            )
+        });
+        let (picture, surface, size, enabled) = picture;
+        self.enabled = enabled;
+        match picture {
+            Some(Picture::Whole(size, rgba)) => {
+                let image = color_image(size, &rgba);
+                match &mut self.texture {
+                    Some(texture) => texture.set(image, TextureOptions::LINEAR),
+                    None => {
+                        self.texture = Some(ctx.load_texture(
+                            format!("console {}", self.bundle),
+                            image,
+                            TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+                self.surface = surface;
+                self.size = size;
+            }
+            Some(Picture::Part(rect, rgba)) if size == self.size => {
+                if let Some(texture) = &mut self.texture {
+                    let image = color_image([rect.width, rect.height], &rgba);
+                    let at = [rect.x, rect.y].map(|n| usize::try_from(n).unwrap_or(0));
+                    texture.set_partial(at, image, TextureOptions::LINEAR);
+                }
+            }
+            _ => {}
+        }
+        match closed {
+            Some(why) => {
+                self.state = State::Failed {
+                    why,
+                    at: now,
+                    retry: true,
+                };
+                Polled::Closed
+            }
+            None => Polled::Quiet,
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn poll(&mut self, _ctx: &egui::Context, _now: f64) -> Polled {
+        Polled::Quiet
+    }
+
+    /// Draws the screen in all the room `ui` has.
+    pub fn show(&self, ui: &mut Ui, scale: Scale) {
+        let Some(texture) = self.texture.as_ref().filter(|_| self.enabled) else {
+            let text = match &self.state {
+                State::Failed { why, .. } => format!("No console: {why}"),
+                #[cfg(target_os = "linux")]
+                State::Connecting(_) => "Connecting to the VM's screen…".into(),
+                #[cfg(target_os = "linux")]
+                State::Open(_) if self.texture.is_some() => {
+                    "The guest turned its display off.".into()
+                }
+                #[cfg(target_os = "linux")]
+                State::Open(_) => "Waiting for the VM's screen…".into(),
+            };
+            ui.centered_and_justified(|ui| ui.label(text));
+            return;
+        };
+        let ppp = ui.ctx().pixels_per_point();
+        let room = ui.available_size();
+        let size = drawn_size(self.size, room, scale, ppp);
+        match scale {
+            Scale::Fit => {
+                let (area, _) = ui.allocate_exact_size(room, Sense::hover());
+                let rect = Rect::from_center_size(area.center(), size);
+                paint(ui, texture, rect);
+            }
+            Scale::Actual => {
+                egui::ScrollArea::both()
+                    .id_salt("console")
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                        paint(ui, texture, rect);
+                    });
+            }
+        }
+    }
+
+    /// A small live copy, `width` points wide; returns whether it was clicked.
+    pub fn thumbnail(&self, ui: &mut Ui, width: f32) -> bool {
+        let Some(texture) = self.texture.as_ref().filter(|_| self.enabled) else {
+            return false;
+        };
+        let [w, h] = self.size.map(|n| n as f32);
+        if w <= 0.0 {
+            return false;
+        }
+        let size = Vec2::new(width, width * h / w);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        paint(ui, texture, rect);
+        response
+            .on_hover_text("Open the console")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    }
+}
+
+/// What changed on the screen, copied out of it.
+#[cfg(target_os = "linux")]
+enum Picture {
+    /// A new surface, or the first picture.
+    Whole([u32; 2], Vec<u8>),
+    /// A changed rectangle of the current one.
+    Part(console::frame::Rect, Vec<u8>),
+}
+
+/// Opens the console on a thread, so the window never waits on QEMU.
+#[cfg(target_os = "linux")]
+fn connect(stream: std::os::unix::net::UnixStream, ctx: &egui::Context) -> Result<State, String> {
+    let (sender, started) = std::sync::mpsc::channel();
+    let repaint = ctx.clone();
+    let wake = ctx.clone();
+    std::thread::Builder::new()
+        .name("console-connect".into())
+        .spawn(move || {
+            let console = console::Console::connect(stream, move || repaint.request_repaint())
+                .map_err(|e| e.to_string());
+            let _ = sender.send(console);
+            wake.request_repaint();
+        })
+        .map_err(|e| format!("the console's thread couldn't start: {e}"))?;
+    Ok(State::Connecting(started))
+}
+
+/// An opaque image from RGBA bytes; a short buffer leaves the rest black.
+fn color_image(size: [u32; 2], rgba: &[u8]) -> ColorImage {
+    let [width, height] = size.map(|n| usize::try_from(n).unwrap_or(0));
+    let count = width.saturating_mul(height);
+    let mut pixels: Vec<Color32> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(count)
+        .map(|[r, g, b, _]| Color32::from_rgb(*r, *g, *b))
+        .collect();
+    pixels.resize(count, Color32::BLACK);
+    ColorImage::new([width, height], pixels)
+}
+
+fn paint(ui: &Ui, texture: &TextureHandle, rect: Rect) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_keeps_the_shape_and_fills_one_side() {
+        let room = Vec2::new(800.0, 300.0);
+        assert_eq!(
+            drawn_size([640, 480], room, Scale::Fit, 1.0),
+            Vec2::new(400.0, 300.0)
+        );
+        assert_eq!(
+            drawn_size([1920, 1080], Vec2::new(960.0, 1000.0), Scale::Fit, 2.0),
+            Vec2::new(960.0, 540.0),
+            "the pixel density doesn't change a fitted size"
+        );
+        assert_eq!(
+            drawn_size([640, 480], Vec2::ZERO, Scale::Fit, 1.0),
+            Vec2::ZERO
+        );
+    }
+
+    #[test]
+    fn actual_size_is_one_guest_pixel_per_screen_pixel() {
+        let room = Vec2::new(100.0, 100.0);
+        assert_eq!(
+            drawn_size([640, 480], room, Scale::Actual, 1.0),
+            Vec2::new(640.0, 480.0)
+        );
+        assert_eq!(
+            drawn_size([640, 480], room, Scale::Actual, 2.0),
+            Vec2::new(320.0, 240.0)
+        );
+        assert_eq!(
+            drawn_size([640, 480], room, Scale::Actual, f32::NAN),
+            Vec2::new(640.0, 480.0),
+            "a nonsense density counts as 1"
+        );
+        assert_eq!(drawn_size([0, 480], room, Scale::Actual, 1.0), Vec2::ZERO);
+    }
+
+    #[test]
+    fn short_pictures_are_padded_not_trusted() {
+        let image = color_image([2, 1], &[255, 0, 0, 0]);
+        assert_eq!(image.pixels, [Color32::from_rgb(255, 0, 0), Color32::BLACK]);
+        let image = color_image([1, 1], &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(image.pixels, [Color32::from_rgb(1, 2, 3)]);
+    }
+}

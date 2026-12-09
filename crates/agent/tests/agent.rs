@@ -122,10 +122,10 @@ fn commands_run_in_the_shared_engine() {
     );
     assert_eq!(
         other
-            .availability("vm.console", &args(bundle.clone()))
+            .availability("vm.move", &args(bundle.clone()))
             .unwrap(),
         Availability::NotImplemented {
-            planned: "M3".into()
+            planned: "M7".into()
         }
     );
     assert_eq!(agent.server.engine().running_count(), 0);
@@ -140,10 +140,10 @@ fn command_errors_arrive_intact() {
         Err(CommandError::Unknown("vm.explode".into()))
     );
     assert_eq!(
-        client.run("vm.console", &Map::new()),
+        client.run("vm.move", &Map::new()),
         Err(CommandError::NotImplemented {
-            id: "vm.console".into(),
-            planned: "M3".into()
+            id: "vm.move".into(),
+            planned: "M7".into()
         })
     );
     let Err(CommandError::BadArguments(problems)) =

@@ -765,6 +765,28 @@ The D-Bus side is vmcraft's fork of `qemu-display` 0.2.1 (MIT) in
 which links the LGPL libusbredir and libusb, is an optional feature there, off.
 `VMCRAFT.md` there lists every change.
 
+The console thread holds the connections until the front end drops the `Console` or
+QEMU closes the display (the display connection's messages end, as when the VM stops);
+either way the listener goes, and the screen is marked closed.
+
+The window (`ui_egui::console_view`, M3.3) keeps one `ConsoleView` for the VM in front
+while it runs, whichever page its tab shows. `Backend::open_display` (Linux only; the
+agent's `display`, or the engine in the desktop app's own process) gives the socket, and
+`Console::connect` runs on a short-lived thread so the window never waits on QEMU. Each
+frame takes the changed rectangle under the screen's lock, copies it out
+(`Frame::region`) and uploads it with `TextureHandle::set_partial`; a new surface
+replaces the whole texture. A failed or closed console is retried every 3 seconds while
+the tab thinks the VM runs, and a closed one makes the window read the VM's state again.
+
+`vm.console` is an engine command: it checks the VM runs here with a display, which a
+CLI or MCP caller can use too. The window catches it, as it does `vm.connect`, and
+shows the console in the VM's tab instead of the summary (`view.summary` goes back);
+Power On from the window does the same. `view.fit-console` toggles between fitting the
+tab and one guest pixel per screen pixel, scrolled. The summary page shows a live copy
+of the console that opens it when clicked. On other systems, and in the browser build,
+the view says why there is no console (the browser gets one with M3.10's VNC or the
+WebRTC console).
+
 ## Commands
 
 `engine::commands` holds every user-visible action. A `Command` has an id

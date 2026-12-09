@@ -28,6 +28,7 @@ use serde_json::{Map, Value};
 use crate::about::{About, BuildInfo};
 use crate::backend::{Backend, FolderPicker};
 use crate::commands::{CommandInfo, Commands, Context};
+use crate::console_view::{ConsoleView, Polled, Scale};
 use crate::dialogs::{
     CloneForm, Confirm, MakeTemplate, Manager, Outcome, TakeSnapshot, Target as DialogTarget,
 };
@@ -53,6 +54,9 @@ struct NetworkPanel {
 
 /// The library's least width, in points.
 const LIBRARY_WIDTH: f32 = 220.0;
+
+/// How wide the summary page's live copy of the console is, in points.
+const THUMBNAIL_WIDTH: f32 = 320.0;
 
 /// One VM, in the library or in a tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +157,12 @@ pub struct Vmcraft {
     to_copy: Vec<String>,
     /// What was last put on the clipboard.
     last_copied: Option<String>,
+    /// The console of the VM in front, while it runs.
+    console: Option<ConsoleView>,
+    /// The VMs whose tabs show their console rather than their summary.
+    consoles_shown: std::collections::BTreeSet<String>,
+    /// How consoles are scaled.
+    scale: Scale,
 }
 
 /// A dialog open over the window ([`crate::dialogs`]).
@@ -203,6 +213,9 @@ impl Vmcraft {
             network: None,
             to_copy: Vec::new(),
             last_copied: None,
+            console: None,
+            consoles_shown: std::collections::BTreeSet::new(),
+            scale: Scale::Fit,
         };
         app.refresh_library();
         app
@@ -264,7 +277,19 @@ impl Vmcraft {
             can_pick: self.picker.is_some(),
             template: current.is_some_and(|tab| tab.template),
             suspended: current.is_some_and(|tab| tab.suspended),
+            console_shown: current.is_some_and(|tab| self.shows_console(tab)),
+            console_fit: self.scale == Scale::Fit,
         }
+    }
+
+    /// Whether `tab` shows its console: asked for, and the VM runs.
+    fn shows_console(&self, tab: &VmTab) -> bool {
+        tab.running == Some(true) && !tab.sample && self.consoles_shown.contains(&tab.bundle)
+    }
+
+    /// The console of the VM in front, if one is open.
+    pub fn console(&self) -> Option<&ConsoleView> {
+        self.console.as_ref()
     }
 
     /// The VM in front, for a dialog about it.
@@ -593,6 +618,18 @@ impl Vmcraft {
         match id {
             "view.library" => self.library_shown = !self.library_shown,
             "view.home" => self.selected = 0,
+            "view.summary" => {
+                if let Some(bundle) = &context.bundle {
+                    self.consoles_shown.remove(bundle);
+                }
+            }
+            "view.fit-console" => {
+                self.scale = match self.scale {
+                    Scale::Fit => Scale::Actual,
+                    Scale::Actual => Scale::Fit,
+                };
+            }
+            "vm.console" => self.open_console(&context),
             "file.close-tab" => self.close_tab(self.selected),
             "help.about" => self.about_open = true,
             "vm.open" => {
@@ -660,14 +697,37 @@ impl Vmcraft {
         }
     }
 
+    /// Open Console: checks the VM has a display, then shows it in the VM's tab.
+    fn open_console(&mut self, context: &Context) {
+        let Some(bundle) = &context.bundle else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle.clone()));
+        match self.backend.run("vm.console", &arguments) {
+            Ok(_) => {
+                self.consoles_shown.insert(bundle.clone());
+            }
+            Err(error) => self.notes.push(error),
+        }
+    }
+
     fn run_backend(&mut self, id: &str, context: &Context) {
         let mut arguments = Map::new();
         if let Some(bundle) = &context.bundle {
             arguments.insert("bundle".into(), Value::String(bundle.clone()));
         }
-        if self.run_with(id, &arguments).is_some() && id == "library.remove" {
+        let done = self.run_with(id, &arguments).is_some();
+        if done && id == "library.remove" {
             self.close_tab(self.selected);
             self.refresh_library();
+        }
+        // A VM started here shows its console, as it boots.
+        if done
+            && matches!(id, "vm.power-on" | "vm.power-on-connect")
+            && let Some(bundle) = &context.bundle
+        {
+            self.consoles_shown.insert(bundle.clone());
         }
     }
 
@@ -908,6 +968,40 @@ impl Vmcraft {
         });
     }
 
+    /// Keeps a console open for the VM in front while it runs, and takes what came in.
+    fn sync_console(&mut self, ctx: &egui::Context, now: f64) {
+        let wanted = self
+            .current()
+            .filter(|tab| tab.running == Some(true) && !tab.sample && !tab.template)
+            .map(|tab| tab.bundle.clone());
+        let Some(bundle) = wanted else {
+            self.console = None;
+            return;
+        };
+        let stale = match &self.console {
+            Some(view) => view.bundle() != bundle || view.due_for_retry(now),
+            None => true,
+        };
+        if stale {
+            self.console = Some(ConsoleView::open(self.backend.as_mut(), &bundle, ctx, now));
+        }
+        let Some(view) = &mut self.console else {
+            return;
+        };
+        if view.poll(ctx, now) == Polled::Closed {
+            // Often the VM stopped: its state says whether to try again.
+            self.refresh_status();
+        }
+        if self
+            .console
+            .as_ref()
+            .and_then(ConsoleView::failure)
+            .is_some()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+        }
+    }
+
     fn body(&mut self, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         let keys: Vec<usize> = (0..=self.tabs.len()).collect();
         let source = keyed(&keys, |key: &usize| *key);
@@ -928,9 +1022,31 @@ impl Vmcraft {
         for key in out.closed {
             self.close_tab(key);
         }
+        let now = ui.input(|input| input.time);
+        self.sync_console(ui.ctx(), now);
         match self.current().cloned() {
             None => self.home(ui),
+            Some(tab) if self.shows_console(&tab) => self.console_page(ui),
             Some(tab) => self.summary(ui, &tab),
+        }
+    }
+
+    /// The VM's tab showing its console, with a row of buttons above it.
+    fn console_page(&mut self, ui: &mut Ui) {
+        Row::new().wrap(true).show(ui, |ui, _| {
+            for id in menus::CONSOLE {
+                if menus::shown(&self.commands, id, self.preview) {
+                    Button::command(*id).show(ui);
+                }
+            }
+        });
+        match &self.console {
+            Some(view) => view.show(ui, self.scale),
+            None => {
+                Text::new("Opening the console…")
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
         }
     }
 
@@ -978,6 +1094,7 @@ impl Vmcraft {
             (_, _, Some(false)) => "Powered off",
             (_, _, None) => "State unknown",
         };
+        let mut open_console = false;
         Stack::new()
             .pad(Pad::Page)
             .gap(Gap::Stack)
@@ -989,6 +1106,16 @@ impl Vmcraft {
                         Button::command(*id).show(ui);
                     }
                 });
+                let thumbnail = self
+                    .console
+                    .as_ref()
+                    .filter(|view| view.bundle() == tab.bundle && view.size().is_some());
+                if let Some(view) = thumbnail {
+                    Text::new("Console").role(TypeRole::Title).show(ui);
+                    if view.thumbnail(ui, THUMBNAIL_WIDTH) {
+                        open_console = true;
+                    }
+                }
                 if let Some(copy) = self.network_panel(ui) {
                     self.to_copy.push(copy);
                 }
@@ -999,6 +1126,9 @@ impl Vmcraft {
                 Text::new("Details").role(TypeRole::Title).show(ui);
                 Text::new(format!("Bundle: {}", tab.bundle)).show(ui);
             });
+        if open_console {
+            self.fire("vm.console");
+        }
     }
 }
 

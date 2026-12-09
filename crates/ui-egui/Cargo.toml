@@ -18,11 +18,20 @@ craft = { workspace = true, features = ["ui", "menu", "keymap"] }
 egui.workspace = true
 serde_json.workspace = true
 
+# The console reads QEMU's D-Bus display, which only Linux hosts have (for now).
+[target.'cfg(target_os = "linux")'.dependencies]
+console.workspace = true
+
 [dev-dependencies]
 # The binding test checks every control against the engine's registry.
 engine.workspace = true
 tempfile.workspace = true
 craft = { workspace = true, features = ["ui", "menu", "keymap", "ui-testing"] }
+
+# The console test serves a fake QEMU display.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { workspace = true, features = ["p2p"] }
+serde.workspace = true
 
 [lints]
 workspace = true

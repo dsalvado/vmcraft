@@ -4,6 +4,7 @@ pub mod about;
 pub mod app;
 pub mod backend;
 pub mod commands;
+pub mod console_view;
 pub mod dialogs;
 pub mod editor;
 pub mod menus;

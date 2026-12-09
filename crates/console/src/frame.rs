@@ -298,6 +298,27 @@ impl Frame {
             ..rect
         }))
     }
+
+    /// The RGBA pixels of `rect`, row by row, for a front end to upload just the part
+    /// that changed; `None` when `rect` is empty or reaches outside the surface.
+    pub fn region(&self, rect: Rect) -> Option<Vec<u8>> {
+        let right = rect.x.checked_add(rect.width)?;
+        let bottom = rect.y.checked_add(rect.height)?;
+        if rect.width == 0 || rect.height == 0 || right > self.width || bottom > self.height {
+            return None;
+        }
+        let frame_row = usize::try_from(self.width).ok()? * 4;
+        let left = usize::try_from(rect.x).ok()? * 4;
+        let keep = usize::try_from(rect.width).ok()? * 4;
+        let top = usize::try_from(rect.y).ok()?;
+        let rows = usize::try_from(rect.height).ok()?;
+        let mut out = Vec::with_capacity(keep * rows);
+        for row in top..top + rows {
+            let start = row * frame_row + left;
+            out.extend_from_slice(self.rgba.get(start..start + keep)?);
+        }
+        Some(out)
+    }
 }
 
 /// The guest's pointer shape, as RGBA with its hot spot.
@@ -524,5 +545,41 @@ mod tests {
                 height: 3
             }
         );
+    }
+
+    #[test]
+    fn a_region_is_cut_from_the_surface() {
+        // 3 × 2: pixel n has red n.
+        let data: Vec<u8> = (0..6_u8).flat_map(|n| [0, 0, n, 0]).collect();
+        let frame = Frame::scanout(
+            3,
+            2,
+            Pixels {
+                stride: 12,
+                format: XRGB,
+                data: &data,
+            },
+        )
+        .unwrap();
+        let red = |rect| {
+            frame.region(rect).map(|rgba| {
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| p[0])
+                    .collect::<Vec<_>>()
+            })
+        };
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(red(rect(1, 0, 2, 2)), Some(vec![1, 2, 4, 5]));
+        assert_eq!(red(rect(0, 1, 3, 1)), Some(vec![3, 4, 5]));
+        assert_eq!(red(rect(2, 1, 2, 1)), None, "past the right edge");
+        assert_eq!(red(rect(0, 0, 0, 1)), None, "empty");
+        assert_eq!(red(rect(u32::MAX, 0, 2, 1)), None, "overflowing");
     }
 }

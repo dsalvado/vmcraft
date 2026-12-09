@@ -44,6 +44,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "view.library",
             "view.home",
             SEPARATOR,
+            "view.summary",
+            "view.fit-console",
             "view.full-screen-console",
         ],
     ),
@@ -101,6 +103,15 @@ pub const SUMMARY: &[&str] = &[
     "vm.settings",
 ];
 
+/// The buttons above a VM's console.
+pub const CONSOLE: &[&str] = &[
+    "view.summary",
+    "view.fit-console",
+    "vm.shut-down",
+    "vm.restart",
+    "vm.power-off",
+];
+
 /// The summary page's buttons for a suspended VM.
 pub const SUMMARY_SUSPENDED: &[&str] = &[
     "vm.resume",
@@ -125,6 +136,7 @@ pub fn bound_ids() -> impl Iterator<Item = &'static str> {
         .chain(SUMMARY.iter().copied())
         .chain(SUMMARY_SUSPENDED.iter().copied())
         .chain(SUMMARY_TEMPLATE.iter().copied())
+        .chain(CONSOLE.iter().copied())
 }
 
 /// Whether a build of this kind shows `id`: release builds leave out commands planned for a

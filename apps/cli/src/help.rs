@@ -172,7 +172,7 @@ mod tests {
             );
         }
         assert!(text.contains("VM commands:"));
-        assert!(text.contains("(planned for M3)"));
+        assert!(text.contains("(planned for M7)"));
     }
 
     #[test]

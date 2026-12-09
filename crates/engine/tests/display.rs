@@ -91,6 +91,12 @@ fn the_engine_hands_out_the_display_of_a_vm_it_runs() {
     let mut engine = engine::Engine::new(host);
     let registry = engine::commands::Registry::default();
     let arguments = json!({"bundle": bundle.root()});
+    assert!(
+        registry
+            .run(&mut engine, "vm.console", arguments.as_object().unwrap())
+            .is_err(),
+        "no console for a stopped VM"
+    );
     let not_running = engine.open_display(bundle.root()).unwrap_err();
     assert!(
         matches!(not_running, LaunchError::NotRunning),
@@ -103,6 +109,11 @@ fn the_engine_hands_out_the_display_of_a_vm_it_runs() {
         eprintln!("this QEMU has no D-Bus display: skipped");
         return;
     }
+    // Open Console checks there is a display before the window shows it.
+    let console = registry
+        .run(&mut engine, "vm.console", arguments.as_object().unwrap())
+        .unwrap();
+    assert_eq!(console, json!({"display": "dbus"}));
     let (name, _) = vm_on(engine.open_display(bundle.root()).unwrap());
     assert_eq!(name, bundle.spec().name);
     registry

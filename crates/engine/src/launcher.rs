@@ -392,6 +392,12 @@ impl RunningVm {
         Ok(ours)
     }
 
+    /// Whether QEMU runs with its D-Bus display, so [`open_display`](Self::open_display)
+    /// can give a console.
+    pub fn has_display(&self) -> bool {
+        self.dbus_display
+    }
+
     /// The QMP connection, for commands this type doesn't wrap.
     pub fn qmp(&mut self) -> &mut Client<UnixStream> {
         &mut self.qmp

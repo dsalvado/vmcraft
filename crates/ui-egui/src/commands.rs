@@ -68,6 +68,20 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         None,
     ),
     (
+        "view.summary",
+        "Show Summary",
+        "Shows the VM's summary page in its tab instead of its console.",
+        None,
+        None,
+    ),
+    (
+        "view.fit-console",
+        "Fit Console to Window",
+        "Scales the VM's screen to fit its tab; off, it shows one guest pixel per screen pixel.",
+        None,
+        None,
+    ),
+    (
         "view.full-screen-console",
         "Full Screen Console",
         "Shows the VM's screen on the whole display.",
@@ -229,6 +243,10 @@ pub struct Context {
     pub template: bool,
     /// The selected VM is suspended.
     pub suspended: bool,
+    /// The selected VM's tab shows its console.
+    pub console_shown: bool,
+    /// The console is fitted to its tab (rather than shown at its own size).
+    pub console_fit: bool,
 }
 
 /// Why a template refuses a command.
@@ -275,7 +293,7 @@ impl Commands {
                 if let Some(binding) = info.shortcut.as_deref().and_then(binding) {
                     def = def.with_default(binding);
                 }
-                if info.id == "view.library" {
+                if matches!(info.id.as_str(), "view.library" | "view.fit-console") {
                     def = def.toggle();
                 }
                 def
@@ -307,6 +325,9 @@ impl Commands {
         if info.local {
             return match id {
                 "file.close-tab" if context.bundle.is_none() => Err("No VM tab is open.".into()),
+                "view.summary" if !context.console_shown => {
+                    Err("The VM's tab shows its summary already.".into())
+                }
                 "vm.snapshot-manager" | "vm.resume" | "vm.settings" if context.bundle.is_none() => {
                     Err("Select a VM first.".into())
                 }
@@ -369,10 +390,10 @@ impl Commands {
                     .hint(info.description.as_str()),
                 Err(reason) => CommandState::new().enabled(false).hint(reason),
             };
-            let state = if info.id == "view.library" {
-                state.checked(context.library_shown)
-            } else {
-                state
+            let state = match info.id.as_str() {
+                "view.library" => state.checked(context.library_shown),
+                "view.fit-console" => state.checked(context.console_fit),
+                _ => state,
             };
             states.set(info.id.as_str(), state);
         }
@@ -402,6 +423,8 @@ pub fn icon(id: &str) -> Option<&'static str> {
         "edit.copy-ip" => "copy",
         "edit.network-editor" => "network",
         "view.home" => "home",
+        "view.summary" => "info",
+        "view.fit-console" => "scan",
         "help.about" | "help.contents" => "info",
         _ => return None,
     })
