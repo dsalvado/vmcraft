@@ -13,6 +13,8 @@ layer = "low"
 
 [dependencies]
 spec.workspace = true
+vm-core.workspace = true
+uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

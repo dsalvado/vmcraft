@@ -3,7 +3,11 @@
 //! A request is checked before polkit is asked, so a malformed one never prompts for a
 //! password. Changes run one at a time.
 
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
 
 use serde_json::{Value, json};
 use vm_core::branding::{APP_ID, DIR_NAME, NETWORK_HELPER};
@@ -58,7 +62,62 @@ pub struct Service {
     runner: Box<dyn Runner>,
     authority: Box<dyn Authority>,
     interfaces: Interfaces,
+    /// Where the bridges are listed, so they are made again after a restart.
+    state: Option<PathBuf>,
     changing: Mutex<()>,
+}
+
+/// The longest bridge list read back.
+const MAX_STATE: u64 = 64 * 1024;
+
+/// A bridge the helper keeps, as saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedBridge {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
+}
+
+/// The saved bridges at `path`, skipping any that fail the checks a request gets.
+fn load_bridges(path: &Path) -> Vec<SavedBridge> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut text = Vec::new();
+    if file.take(MAX_STATE + 1).read_to_end(&mut text).is_err() || text.len() as u64 > MAX_STATE {
+        return Vec::new();
+    }
+    let saved: Vec<SavedBridge> = serde_json::from_slice(&text).unwrap_or_default();
+    saved
+        .into_iter()
+        .filter(|bridge| {
+            is_ours(&bridge.name)
+                && bridge
+                    .address
+                    .as_deref()
+                    .is_none_or(|a| HostAddress::parse(a).is_some())
+        })
+        .take(MAX_BRIDGES)
+        .collect()
+}
+
+fn save_bridges(path: &Path, bridges: &[SavedBridge]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_vec_pretty(bridges).map_err(std::io::Error::other)?;
+    let temporary = path.with_extension("json.new");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    file.write_all(&text)?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, path)
 }
 
 impl std::fmt::Debug for Service {
@@ -128,8 +187,51 @@ impl Service {
             runner,
             authority,
             interfaces: Interfaces::new(sysfs),
+            state: None,
             changing: Mutex::new(()),
         }
+    }
+
+    /// Keeps the list of bridges at `path` (`/var/lib/vmcraft-netd/bridges.json`).
+    pub fn with_state(mut self, path: impl Into<PathBuf>) -> Self {
+        self.state = Some(path.into());
+        self
+    }
+
+    /// Makes again the saved bridges that are missing (after a reboot), returning a
+    /// problem for each that couldn't be made.
+    pub fn restore(&self) -> Vec<String> {
+        let Some(path) = &self.state else {
+            return Vec::new();
+        };
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        load_bridges(path)
+            .into_iter()
+            .filter(|bridge| !self.interfaces.exists(&bridge.name))
+            .filter_map(|bridge| {
+                let address = bridge.address.as_deref().and_then(HostAddress::parse);
+                self.make_bridge(&bridge.name, address)
+                    .err()
+                    .map(|reply| format!("{}: {reply:?}", bridge.name))
+            })
+            .collect()
+    }
+
+    /// Changes the saved list with `change`. A list that can't be saved costs the
+    /// bridge after a reboot only, so it is reported, not fatal.
+    fn change_saved(&self, change: impl FnOnce(&mut Vec<SavedBridge>)) -> bool {
+        let Some(path) = &self.state else {
+            return true;
+        };
+        let mut bridges = load_bridges(path);
+        change(&mut bridges);
+        save_bridges(path, &bridges).is_ok()
+    }
+
+    fn is_saved(&self, name: &str) -> bool {
+        self.state
+            .as_deref()
+            .is_some_and(|path| load_bridges(path).iter().any(|bridge| bridge.name == name))
     }
 
     /// The answer to `request` from `peer`.
@@ -215,6 +317,19 @@ impl Service {
     }
 
     fn bridge_create(&self, name: &str, address: Option<HostAddress>) -> Outcome {
+        self.make_bridge(name, address)?;
+        let saved = SavedBridge {
+            name: name.to_owned(),
+            address: address.map(|a| a.to_string()),
+        };
+        let kept = self.change_saved(|bridges| {
+            bridges.retain(|bridge| bridge.name != name);
+            bridges.push(saved);
+        });
+        Ok(json!({"name": name, "address": address.map(|a| a.to_string()), "kept": kept}))
+    }
+
+    fn make_bridge(&self, name: &str, address: Option<HostAddress>) -> Result<(), Reply> {
         if self.interfaces.exists(name) {
             return Err(Reply::failed(format!("{name} already exists")));
         }
@@ -233,17 +348,20 @@ impl Service {
             steps.push(vec!["addr", "add", address.as_str(), "dev", name]);
         }
         steps.push(vec!["link", "set", "dev", name, "up"]);
-        self.finish(name, &steps)?;
-        Ok(json!({"name": name, "address": address}))
+        self.finish(name, &steps)
     }
 
     fn bridge_delete(&self, name: &str) -> Outcome {
         match self.interfaces.kind(name) {
-            Some(Kind::Bridge) => {}
+            Some(Kind::Bridge) => {
+                self.run(Program::Ip, &["link", "del", "dev", name])?;
+            }
             Some(_) => return Err(Reply::invalid(format!("{name} is not a bridge"))),
+            // Gone already (not yet made again after a reboot): only forget it.
+            None if self.is_saved(name) => {}
             None => return Err(Reply::invalid(format!("{name} doesn't exist"))),
         }
-        self.run(Program::Ip, &["link", "del", "dev", name])?;
+        self.change_saved(|bridges| bridges.retain(|bridge| bridge.name != name));
         Ok(json!({"name": name}))
     }
 
@@ -610,6 +728,71 @@ pub(crate) mod tests {
             json!({"name": "vmct-a", "kind": "tap", "owner": 1000})
         );
         assert_eq!(result["interfaces"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn bridges_are_kept_and_made_again_after_a_restart() {
+        let recorder = Recorder::default();
+        let (dir, service) = service(&recorder, vec![Action::Configure]);
+        let state = dir.path().join("state").join("bridges.json");
+        let service = service.with_state(&state);
+        let reply = service.handle(
+            &USER,
+            &Request::BridgeCreate {
+                name: "vmcb-new".into(),
+                address: Some("10.9.0.1/24".into()),
+            },
+        );
+        let Reply::Ok { result } = reply else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(result["kept"], true);
+        assert_eq!(
+            serde_json::from_str::<Value>(&std::fs::read_to_string(&state).unwrap()).unwrap(),
+            json!([{"name": "vmcb-new", "address": "10.9.0.1/24"}])
+        );
+
+        // After a reboot the bridge is gone (the fake sysfs never had it): the helper
+        // makes it again when it starts.
+        recorder.ran.lock().unwrap().clear();
+        assert!(service.restore().is_empty());
+        assert_eq!(
+            ran(&recorder),
+            [
+                "ip link add name vmcb-new type bridge",
+                "ip addr add 10.9.0.1/24 dev vmcb-new",
+                "ip link set dev vmcb-new up",
+            ]
+        );
+        // Deleting it while it is still missing only forgets it.
+        recorder.ran.lock().unwrap().clear();
+        let reply = service.handle(
+            &USER,
+            &Request::BridgeDelete {
+                name: "vmcb-new".into(),
+            },
+        );
+        assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
+        assert!(ran(&recorder).is_empty());
+        assert!(service.restore().is_empty());
+        assert!(ran(&recorder).is_empty(), "nothing left to make");
+    }
+
+    #[test]
+    fn a_damaged_or_hostile_bridge_list_is_ignored() {
+        let recorder = Recorder::default();
+        let (dir, service) = service(&recorder, vec![]);
+        let state = dir.path().join("bridges.json");
+        let service = service.with_state(&state);
+        for text in [
+            "not json".to_owned(),
+            r#"[{"name": "eth0"}, {"name": "vmcb-x", "address": "8.8.8.8/24"}, {"name": "vmcb-y", "extra": 1}]"#.to_owned(),
+            format!("[{}]", vec![r#"{"name":"vmcb-z"}"#; 20_000].join(",")),
+        ] {
+            std::fs::write(&state, text).unwrap();
+            assert!(service.restore().is_empty());
+        }
+        assert!(ran(&recorder).is_empty());
     }
 
     #[test]

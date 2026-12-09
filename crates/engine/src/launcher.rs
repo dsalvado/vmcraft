@@ -102,11 +102,23 @@ pub struct RunningVm {
     /// Each disk's id and the QEMU node at the top of its chain: the image the VM writes
     /// to. A snapshot of the running VM puts a new node on top.
     disk_nodes: Vec<(String, String)>,
-    /// The private networks the VM's adapters are on.
-    private_networks: Vec<String>,
+    /// The named networks (private, host-only, ...) the VM's adapters are on.
+    networks: Vec<String>,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
+}
+
+/// The named networks `spec`'s adapters are on, each once.
+fn named_networks(spec: &VmSpec) -> Vec<String> {
+    let mut names: Vec<String> = spec
+        .nics
+        .iter()
+        .filter_map(|nic| net::Mode::of(&nic.network).map(|(_, name)| name.to_owned()))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Starts the VM in `bundle`. A suspended VM is started with [`resume`] instead.
@@ -261,9 +273,7 @@ fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, Lau
         qmp,
         runtime_dir,
         disk_nodes,
-        private_networks: crate::switches::private_networks(spec)
-            .into_iter()
-            .collect(),
+        networks: named_networks(spec),
         _lock: lock,
     })
 }
@@ -290,9 +300,9 @@ impl RunningVm {
     }
 
     /// QEMU's process id.
-    /// The private networks the VM's adapters are on.
-    pub fn private_networks(&self) -> &[String] {
-        &self.private_networks
+    /// The named networks the VM's adapters are on.
+    pub fn networks(&self) -> &[String] {
+        &self.networks
     }
 
     pub fn pid(&self) -> u32 {

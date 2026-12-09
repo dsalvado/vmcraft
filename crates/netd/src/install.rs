@@ -17,6 +17,11 @@ pub fn socket_path() -> PathBuf {
     PathBuf::from(format!("/run/{NETWORK_HELPER}/netd.sock"))
 }
 
+/// Where the helper lists the bridges it keeps, so it makes them again after a reboot.
+pub fn state_path() -> PathBuf {
+    PathBuf::from(format!("/var/lib/{NETWORK_HELPER}/bridges.json"))
+}
+
 /// Where each installed file goes, under `root`.
 #[derive(Debug, Clone)]
 pub struct Layout {
@@ -106,6 +111,8 @@ pub fn unit_file() -> String {
          ExecStart={program} serve\n\
          RuntimeDirectory={NETWORK_HELPER}\n\
          RuntimeDirectoryMode=0755\n\
+         StateDirectory={NETWORK_HELPER}\n\
+         StateDirectoryMode=0700\n\
          CapabilityBoundingSet=CAP_NET_ADMIN\n\
          NoNewPrivileges=yes\n\
          ProtectSystem=strict\n\
@@ -128,25 +135,29 @@ pub fn unit_file() -> String {
     )
 }
 
-/// The polkit actions: attaching VMs needs no password for the person at the
-/// computer; changing the host's networks asks for an administrator once in a while.
+/// The polkit actions. Attaching VMs needs no password for any local user: the host
+/// agent runs as a user service, outside a login session, and a tap only ever joins
+/// one of vmcraft's own bridges. Changing the host's networks asks for an
+/// administrator, at most once every few minutes.
 pub fn policy_file() -> String {
     let mut actions = String::new();
     for action in Action::ALL {
-        let (description, message, active) = match action {
+        let (description, message, any, active) = match action {
             Action::Attach => (
                 "Connect virtual machines to virtual networks",
                 "Authentication is required to connect a virtual machine to a network",
+                "yes",
                 "yes",
             ),
             Action::Configure => (
                 "Change virtual networks",
                 "Authentication is required to change this computer's virtual networks",
                 "auth_admin_keep",
+                "auth_admin_keep",
             ),
         };
         actions.push_str(&format!(
-            "  <action id=\"{id}\">\n    <description>{description}</description>\n    <message>{message}</message>\n    <defaults>\n      <allow_any>auth_admin</allow_any>\n      <allow_inactive>auth_admin</allow_inactive>\n      <allow_active>{active}</allow_active>\n    </defaults>\n  </action>\n",
+            "  <action id=\"{id}\">\n    <description>{description}</description>\n    <message>{message}</message>\n    <defaults>\n      <allow_any>{any}</allow_any>\n      <allow_inactive>{any}</allow_inactive>\n      <allow_active>{active}</allow_active>\n    </defaults>\n  </action>\n",
             id = action.id()
         ));
     }
@@ -199,6 +210,7 @@ mod tests {
         assert!(unit.contains("CapabilityBoundingSet=CAP_NET_ADMIN\n"));
         assert!(unit.contains("ProtectSystem=strict\n"));
         assert!(unit.contains("RuntimeDirectory=vmcraft-netd\n"));
+        assert!(unit.contains("StateDirectory=vmcraft-netd\n"));
     }
 
     #[test]
@@ -207,7 +219,8 @@ mod tests {
         for action in Action::ALL {
             assert!(policy.contains(&format!("<action id=\"{}\">", action.id())));
         }
-        assert!(policy.contains("<allow_active>yes</allow_active>"));
+        assert!(policy.contains("<allow_any>yes</allow_any>"));
+        assert!(policy.contains("<allow_any>auth_admin_keep</allow_any>"));
         assert!(policy.contains("<allow_active>auth_admin_keep</allow_active>"));
         assert_eq!(policy.matches("<action ").count(), 2);
     }

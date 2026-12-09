@@ -29,7 +29,7 @@ mod app {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use netd::install::{Layout, socket_path};
+    use netd::install::{Layout, socket_path, state_path};
     use netd::system::SystemRunner;
     use netd::{Action, Authority, Peer, Service};
     use vm_core::branding::NETWORK_HELPER;
@@ -118,11 +118,12 @@ mod app {
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666))
             .map_err(|e| format!("{}: {e}", socket.display()))?;
         let polkit = Polkit::connect()?;
-        let service = Arc::new(Service::new(
-            Box::new(SystemRunner),
-            Box::new(polkit),
-            "/sys",
-        ));
+        let service =
+            Service::new(Box::new(SystemRunner), Box::new(polkit), "/sys").with_state(state_path());
+        for problem in service.restore() {
+            eprintln!("{PROGRAM}: couldn't make a saved bridge again: {problem}");
+        }
+        let service = Arc::new(service);
 
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);

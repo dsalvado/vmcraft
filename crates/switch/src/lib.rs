@@ -17,6 +17,8 @@
 //! keep up loses frames rather than slowing the others.
 
 mod table;
+#[cfg(target_os = "linux")]
+pub mod tap;
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -88,7 +90,7 @@ struct Port {
 }
 
 #[derive(Debug)]
-struct DhcpHost {
+pub(crate) struct DhcpHost {
     server: Server,
     leases: Option<PathBuf>,
     saved: Vec<LeaseRecord>,
@@ -113,18 +115,7 @@ impl Switch {
         fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
 
-        let dhcp = dhcp.map(|dhcp| {
-            let mut server = Server::new(dhcp.config);
-            if let Some(path) = &dhcp.leases {
-                server.restore(&load_leases(path));
-            }
-            let saved = server.records();
-            DhcpHost {
-                server,
-                leases: dhcp.leases,
-                saved,
-            }
-        });
+        let dhcp = dhcp.map(DhcpHost::new);
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -338,8 +329,25 @@ fn send(state: &State, port: PortId, frame: Arc<[u8]>) {
 }
 
 impl DhcpHost {
+    pub(crate) fn new(dhcp: Dhcp) -> Self {
+        let mut server = Server::new(dhcp.config);
+        if let Some(path) = &dhcp.leases {
+            server.restore(&load_leases(path));
+        }
+        let saved = server.records();
+        Self {
+            server,
+            leases: dhcp.leases,
+            saved,
+        }
+    }
+
+    pub(crate) fn records(&self) -> Vec<LeaseRecord> {
+        self.server.records()
+    }
+
     /// The server's answer to `frame`, if it is DHCP or ARP for the server.
-    fn answer(&mut self, frame: &[u8]) -> Option<Vec<u8>> {
+    pub(crate) fn answer(&mut self, frame: &[u8]) -> Option<Vec<u8>> {
         let ip = self.server.config().server();
         if let Some(reply) = arp_reply(frame, ip) {
             return Some(reply);

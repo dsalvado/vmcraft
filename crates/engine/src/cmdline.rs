@@ -477,7 +477,16 @@ fn network(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
                 return Err(CmdlineError::NotYet("Bridged networking"));
             }
             NetworkAttachment::HostOnly { .. } => {
-                return Err(CmdlineError::NotYet("Host-only networking"));
+                // The adapter's own tap, made by the network helper on the network's
+                // bridge before QEMU starts (`crate::bridges`).
+                args.push("-netdev");
+                args.push(format!(
+                    "tap,id={id},ifname={},script=no,downscript=no",
+                    net::interfaces::adapter_tap(&spec.id, id)
+                ));
+                if let Some(object) = device.as_object_mut() {
+                    object.insert("netdev".into(), json!(id));
+                }
             }
             NetworkAttachment::Private { network } => {
                 args.push("-netdev");
@@ -649,6 +658,18 @@ mod tests {
         assert_eq!(
             values(&args, "-netdev"),
             ["user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=udp:0.0.0.0:5353-:53"]
+        );
+    }
+
+    #[test]
+    fn host_only_adapters_open_their_own_tap() {
+        let spec =
+            spec_with(|v| v["nics"][0]["network"] = json!({"mode": "host-only", "network": "lab"}));
+        let args = args_for(&spec, &firmware(false), Accel::Kvm).unwrap();
+        let tap = net::interfaces::adapter_tap(&spec.id, "net0");
+        assert_eq!(
+            values(&args, "-netdev"),
+            [format!("tap,id=net0,ifname={tap},script=no,downscript=no")]
         );
     }
 
@@ -910,10 +931,6 @@ mod tests {
             (
                 json!({"mode": "nat-network", "network": "lab"}),
                 "Shared NAT networking",
-            ),
-            (
-                json!({"mode": "host-only", "network": "lab"}),
-                "Host-only networking",
             ),
         ] {
             let spec = spec_with(|v| v["nics"][0]["network"] = network);

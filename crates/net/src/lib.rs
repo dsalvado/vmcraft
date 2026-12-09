@@ -12,6 +12,8 @@
 //! read is reported and left alone. Changes take a lock, read the file again, and replace
 //! it in one step, so the CLI, the agent and the window never lose each other's changes.
 
+pub mod interfaces;
+
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::Ipv4Addr;
@@ -170,6 +172,12 @@ impl Subnet {
     /// The host's address on the network: the first one.
     pub fn host(self) -> Ipv4Addr {
         Ipv4Addr::from(self.network_bits().saturating_add(1))
+    }
+
+    /// The last host address: where vmcraft's DHCP server answers on a bridge, so it
+    /// never shares the host's address.
+    pub fn last_host(self) -> Ipv4Addr {
+        Ipv4Addr::from(self.last().saturating_sub(1))
     }
 
     /// Whether the two share any address.

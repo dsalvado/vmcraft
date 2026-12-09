@@ -8,7 +8,10 @@
 //! - [`disk`]: creating disk images.
 //! - [`library`]: the VMs the user has opened or made.
 //! - [`switches`]: the switches of private networks.
+//! - [`bridges`]: host-only networks' bridges, taps and DHCP.
 
+#[cfg(target_os = "linux")]
+pub mod bridges;
 pub mod clone;
 pub mod cmdline;
 #[cfg(unix)]
@@ -46,6 +49,8 @@ mod engine_state {
         pub host: Host,
         running: HashMap<Uuid, RunningVm>,
         switches: Switches,
+        #[cfg(target_os = "linux")]
+        bridges: crate::bridges::Bridges,
     }
 
     impl Engine {
@@ -54,6 +59,8 @@ mod engine_state {
                 host,
                 running: HashMap::new(),
                 switches: Switches::default(),
+                #[cfg(target_os = "linux")]
+                bridges: crate::bridges::Bridges::default(),
             }
         }
 
@@ -82,7 +89,28 @@ mod engine_state {
         /// Starts the switches of the private networks `spec` uses, if not running.
         /// Call before starting the VM.
         pub fn prepare_networks(&mut self, spec: &VmSpec) -> Result<(), LaunchError> {
-            self.switches.ensure(&self.host, spec)
+            self.switches.ensure(&self.host, spec)?;
+            #[cfg(target_os = "linux")]
+            self.bridges.ensure(&self.host, spec)?;
+            Ok(())
+        }
+
+        /// Whether a VM this engine runs has an adapter on network `name`.
+        pub fn network_in_use(&self, name: &str) -> bool {
+            self.running
+                .values()
+                .any(|vm| vm.networks().iter().any(|n| n == name))
+        }
+
+        /// Host-only networks' DHCP servers this engine runs.
+        #[cfg(target_os = "linux")]
+        pub fn bridges(&self) -> &crate::bridges::Bridges {
+            &self.bridges
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(crate) fn bridges_mut(&mut self) -> &mut crate::bridges::Bridges {
+            &mut self.bridges
         }
 
         /// The private networks' switches this engine runs.
@@ -117,6 +145,8 @@ mod engine_state {
                 let _ = vm.power_off();
             }
             self.switches.stop_all();
+            #[cfg(target_os = "linux")]
+            self.bridges.stop_all();
         }
 
         /// Forgets VMs whose QEMU has exited (the guest shut down), returning their ids,
@@ -133,7 +163,7 @@ mod engine_state {
             let in_use: HashSet<String> = self
                 .running
                 .values()
-                .flat_map(|vm| vm.private_networks().iter().cloned())
+                .flat_map(|vm| vm.networks().iter().cloned())
                 .collect();
             self.switches.stop_idle(&in_use);
             exited

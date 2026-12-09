@@ -323,11 +323,13 @@ fn edit(engine: &mut Engine, params: &Params) -> Output {
     let subnet = subnet_argument(params)?;
     let adapter = adapter_argument(params);
     let dhcp = params.flag("dhcp");
+    let mut before = None;
     let changed = Networks::update(&engine.host.networks, |networks| {
         let mut network = networks
             .get(&name)
             .cloned()
             .ok_or_else(|| NetworkError::NotFound(name.clone()))?;
+        before = Some(network.clone());
         if let Some(subnet) = subnet {
             network.subnet = subnet;
             if subnet.is_none() {
@@ -344,8 +346,36 @@ fn edit(engine: &mut Engine, params: &Params) -> Output {
         Ok(network)
     })
     .map_err(refusal)?;
+    let warning = before.and_then(|before| apply_change(engine, &before, Some(&changed)));
     let users = users(engine)?;
-    Ok(describe(&changed, &users))
+    let mut result = describe(&changed, &users);
+    if let (Some(warning), Some(object)) = (warning, result.as_object_mut()) {
+        object.insert("warning".into(), json!(warning));
+    }
+    Ok(result)
+}
+
+/// What a changed or deleted network leaves on the host: its DHCP server stops (unless
+/// a running VM uses it; the change then applies once they stop), and a host-only
+/// network's kept bridge goes when the subnet changes or the network is deleted.
+/// Returns a warning when the bridge couldn't be removed.
+fn apply_change(engine: &mut Engine, before: &Network, after: Option<&Network>) -> Option<String> {
+    if before.mode != Mode::HostOnly || engine.network_in_use(&before.name) {
+        return None;
+    }
+    let settings_changed =
+        after.is_none_or(|after| after.subnet != before.subnet || after.dhcp != before.dhcp);
+    if !settings_changed {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        engine.bridges_mut().stop(&before.name);
+        if after.is_none_or(|after| after.subnet != before.subnet) {
+            return crate::bridges::retire_bridge(&engine.host, &before.name);
+        }
+    }
+    None
 }
 
 fn delete(engine: &mut Engine, params: &Params) -> Output {
@@ -364,7 +394,13 @@ fn delete(engine: &mut Engine, params: &Params) -> Output {
     }
     let removed = Networks::update(&engine.host.networks, |networks| networks.remove(&name))
         .map_err(refusal)?;
-    Ok(json!({"deleted": removed.name}))
+    let mut result = json!({"deleted": removed.name});
+    if let (Some(warning), Some(object)) =
+        (apply_change(engine, &removed, None), result.as_object_mut())
+    {
+        object.insert("warning".into(), json!(warning));
+    }
+    Ok(result)
 }
 
 fn attach(engine: &mut Engine, params: &Params) -> Output {

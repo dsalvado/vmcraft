@@ -52,9 +52,19 @@ pub struct Config {
     router: Option<Ipv4Addr>,
     dns: Vec<Ipv4Addr>,
     lease: u32,
+    /// Addresses never handed out, such as the host's own on a bridge.
+    reserved: Vec<Ipv4Addr>,
 }
 
 impl Config {
+    /// Never hands out `addresses` (at most 16), such as the host's own address when
+    /// the server isn't the host. Addresses outside the network change nothing.
+    #[must_use]
+    pub fn with_reserved(mut self, addresses: &[Ipv4Addr]) -> Self {
+        self.reserved = addresses.iter().copied().take(16).collect();
+        self
+    }
+
     /// A server at `server` on `network/prefix` (prefix 16 to 30), telling clients
     /// their router and DNS servers, with leases of `lease` seconds.
     pub fn new(
@@ -80,6 +90,7 @@ impl Config {
             router,
             dns: dns.into_iter().take(8).collect(),
             lease,
+            reserved: Vec::new(),
         };
         if !config.is_host(server) {
             return Err(ConfigError::ServerOutside);
@@ -115,7 +126,10 @@ impl Config {
 
     /// An address the server may give a client.
     fn in_pool(&self, ip: Ipv4Addr) -> bool {
-        self.is_host(ip) && ip != self.server && Some(ip) != self.router
+        self.is_host(ip)
+            && ip != self.server
+            && Some(ip) != self.router
+            && !self.reserved.contains(&ip)
     }
 
     fn pool(&self) -> impl Iterator<Item = Ipv4Addr> + '_ {
@@ -745,6 +759,32 @@ mod tests {
         let offer = server.handle(&newcomer, 101).unwrap();
         assert_eq!(offer.reply.yiaddr, ip, "the expired lease is reused");
         assert_eq!(server.lease_of(&CLIENT), None);
+    }
+
+    #[test]
+    fn reserved_addresses_are_never_handed_out() {
+        // The server at the last address, the host at the first, no router.
+        let config = Config::new(
+            Ipv4Addr::new(10, 0, 0, 0),
+            24,
+            Ipv4Addr::new(10, 0, 0, 254),
+            None,
+            vec![],
+            600,
+        )
+        .unwrap()
+        .with_reserved(&[SERVER]);
+        let mut server = Server::new(config);
+        assert_eq!(
+            send(&mut server, 1, NONE, &[(50, &SERVER.octets())], 0)
+                .unwrap()
+                .reply
+                .yiaddr,
+            Ipv4Addr::new(10, 0, 0, 2),
+            "neither the host's address, even when asked for"
+        );
+        let ack = send(&mut server, 3, NONE, &[(50, &SERVER.octets())], 1).unwrap();
+        assert_eq!(ack.reply.kind, MessageType::Nak);
     }
 
     #[test]

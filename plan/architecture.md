@@ -201,7 +201,9 @@ Bridges, taps and firewall rules need root, so they are made by `vmcraft-netd`
 host agent stays unprivileged and asks it. It listens on `/run/vmcraft-netd/netd.sock`
 (mode 0666: anyone may ask, polkit decides), one JSON object a line each way:
 `hello` and `list` need no permission; `tap.create` and `tap.delete` need the polkit
-action `<app id>.network.attach` (allowed for the person at the computer);
+action `<app id>.network.attach` (allowed for any local user without a password: the
+host agent runs as a user service outside a login session, and a tap only joins one of
+vmcraft's bridges);
 `bridge.create`, `bridge.delete`, `firewall.create` and `firewall.delete` need
 `<app id>.network.configure` (an administrator's password, kept for a few minutes).
 
@@ -216,7 +218,10 @@ IPv4 host addresses (/16 to /30). Taps are owned by the caller's uid, and only t
 owner (or root) may delete them. At most 64 bridges and 256 taps a user. Then `ip` or
 `nft` (found in the system folders, never through `PATH`) run with fixed arguments,
 no shell and an empty environment, one change at a time; when a later step fails, the
-interface just made is removed. The firewall table is `inet vmcraft` only.
+interface just made is removed. The firewall table is `inet vmcraft` only. Bridges
+are listed in `/var/lib/vmcraft-netd/bridges.json` (its systemd state folder) and made
+again when the helper starts, so after a reboot starting a VM never needs a password;
+deleting a bridge that isn't there yet only forgets it.
 
 `vmcraft-netd install` copies the program to `/opt/vmcraft/bin`, writes
 `vmcraft-netd.service` (only `CAP_NET_ADMIN`, `ProtectSystem=strict`, netlink and Unix
@@ -232,6 +237,36 @@ Tests use a fake polkit and a fake `ip`/`nft` against a sysfs-like folder; one i
 test re-runs itself inside new user, mount and network namespaces (`unshare -rnm`,
 with a fresh sysfs) and drives the real `ip` and `nft` there, never on the host's own
 network; another asks the real polkit about the test process.
+
+### Host-only networks
+
+`engine::bridges` (Linux) prepares a host-only network when a VM on it starts, after
+checking every such network against the registry (it must exist, be host-only and have
+a subnet) and before asking the helper for anything:
+
+- its bridge (`net::interfaces::bridge`, `vmcb-` and 8 hex digits of a hash of the
+  name, so every process derives the same name with nothing stored) with the subnet's
+  first address for the host, made through the helper the first time;
+- with DHCP on, vmcraft's DHCP server for it, run by this process
+  (`switch::tap::TapDhcp`) on a tap of its own (`vmcd-…`) on the bridge, opened with
+  `tun-rs` (opening a tap one owns needs no privilege, so guest packets are parsed by
+  the user's agent, never by root). It answers as the subnet's last host address with
+  its own MAC and answers ARP for it, so renewals reach it and the host's address is
+  never claimed by another MAC; the host's address is reserved, and no router is given,
+  so a VM's other adapters keep their default route. A lock file stops a second
+  process serving the same network; the server runs until its process ends;
+- a fresh tap for each of the VM's adapters on it (`vmct-` and a hash of the VM id
+  and adapter id), owned by this user and joined to the bridge, which QEMU opens by
+  name (`-netdev tap,ifname=…,script=no,downscript=no`). An old tap of the same name
+  is removed first; taps are left in place when the VM stops and remade at the next
+  start.
+
+Changing a host-only network's subnet or DHCP, or deleting it, stops its DHCP server
+when no VM of this process runs on it (otherwise the change applies once they stop),
+and a new subnet or a deletion removes its kept bridge through the helper (asking for
+an administrator's password; a refusal becomes a warning in the result). One ignored
+test does it all inside a user and network namespace: the helper in-process with the
+real `ip`, the bridge, the taps, and a diskless VM whose iPXE ROM gets 10.43.0.2.
 
 ## VM bundles
 
