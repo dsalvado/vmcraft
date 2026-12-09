@@ -34,10 +34,12 @@ version = "0.1.0"
 dependencies = [
  "engine",
  "httparse",
+ "rustix 1.1.6",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "vm-core",
+ "zbus",
 ]
 
 [[package]]
@@ -2411,6 +2413,7 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "vm-core",
+ "zbus",
  "zeroize",
 ]
 
@@ -5230,6 +5233,7 @@ name = "qmp"
 version = "0.1.0"
 dependencies = [
  "qapi",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
