@@ -70,6 +70,20 @@ it over the REST API later.
   answer the dialog refuses (a bad port) stays in it as a message. A running, suspended
   or template VM shows its settings without letting them change. Tests answer it through
   `Vmcraft::answer_dialog` (`ui-egui/tests/settings.rs`).
+- The Virtual Network Editor (`ui-egui::editor`, `edit.network-editor`, M2.11c) is built
+  from `network.list`, `host.adapters` and `host.setup-status`. It lists this host's
+  networks in words (kind, subnet, DHCP, the host adapter of a bridged one, the VMs using
+  each) with a New network entry, and a form below: name and kind only for a new one;
+  the subnet (blank is a free /24 for NAT and host-only, none for private) and DHCP; for
+  bridged networks Automatic or one of the host's adapters, with those it refuses (Wi-Fi
+  and the like) greyed with the reason. Create or Save answers `network.create` or
+  `network.edit`; the window runs it and opens the editor again on that network, or, if
+  the engine refused it, brings it back as it was. Delete is refused while a VM uses the
+  network, and otherwise asks through a Confirm before `network.delete`, coming back to
+  the editor either way. Install System Components is offered as in Settings.
+  `host.adapters` lists the physical adapters (`netd::system::Interfaces::physical`: a
+  `device` link, not vmcraft's own) with whether bridging to each is allowed and which
+  has the default route; other hosts get an empty list.
 
 ## Library
 

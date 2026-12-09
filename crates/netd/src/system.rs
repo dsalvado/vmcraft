@@ -247,6 +247,23 @@ impl Interfaces {
         names.sort();
         names
     }
+
+    /// The host's physical adapters (those sysfs links to a device), sorted, at most 64:
+    /// what a bridged network can be on. Bridges, taps, veths and other virtual
+    /// interfaces have no device.
+    pub fn physical(&self) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(self.root.join("class").join("net")) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| is_adapter_name(name) && !is_ours(name))
+            .filter(|name| self.dir(name).join("device").exists())
+            .take(64)
+            .collect();
+        names.sort();
+        names
+    }
 }
 
 /// Opens macvtaps' character devices.
@@ -379,6 +396,26 @@ pub(crate) mod tests {
                 "vmctun",
                 "vmcv-m"
             ]
+        );
+    }
+
+    #[test]
+    fn physical_adapters_are_those_with_a_device() {
+        let dir = tempfile::TempDir::new().unwrap();
+        fake_sysfs(dir.path());
+        let net = dir.path().join("class").join("net");
+        for name in ["wlp2s0", "enp3s0"] {
+            std::fs::create_dir_all(net.join(name).join("device")).unwrap();
+        }
+        std::fs::create_dir_all(net.join("wlp2s0").join("wireless")).unwrap();
+        std::fs::create_dir_all(net.join("docker0").join("bridge")).unwrap();
+        let interfaces = Interfaces::new(dir.path());
+        assert_eq!(interfaces.physical(), ["enp3s0", "wlp2s0"]);
+        assert!(
+            interfaces
+                .uplink_problem("wlp2s0")
+                .unwrap()
+                .contains("Wi-Fi")
         );
     }
 

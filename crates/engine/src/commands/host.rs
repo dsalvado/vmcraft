@@ -36,6 +36,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(setup),
         },
         Command {
+            id: "host.adapters",
+            label: "Host Adapters",
+            description: "Lists this computer's physical network adapters, which bridged networks can be on: whether each can carry bridged VMs (Wi-Fi and non-Ethernet adapters can't) and which has the default route.",
+            shortcut: None,
+            params: &[],
+            enabled: always,
+            implementation: Implementation::Ready(adapters),
+        },
+        Command {
             id: "host.add",
             label: "Add a Host",
             description: "Adds another host's agent by its address and fingerprint, to manage its VMs here.",
@@ -99,6 +108,36 @@ fn when_setup_possible(engine: &Engine, _: &Map<String, Value>) -> Result<(), St
         return Err("polkit's pkexec isn't installed, so the setup can't ask for an administrator's password.".into());
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn adapters(_engine: &mut Engine, _params: &Params) -> Output {
+    use std::io::Read;
+
+    let sysfs = netd::system::Interfaces::new("/sys");
+    let mut routes = String::new();
+    let _ = std::fs::File::open("/proc/net/route")
+        .and_then(|file| file.take(256 * 1024).read_to_string(&mut routes));
+    let default = crate::bridges::default_route_adapter(&routes);
+    let adapters: Vec<Value> = sysfs
+        .physical()
+        .into_iter()
+        .map(|name| {
+            let problem = sysfs.uplink_problem(&name);
+            json!({
+                "default_route": default.as_deref() == Some(name.as_str()),
+                "usable": problem.is_none(),
+                "problem": problem,
+                "name": name,
+            })
+        })
+        .collect();
+    Ok(json!({"adapters": adapters}))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn adapters(_engine: &mut Engine, _params: &Params) -> Output {
+    Ok(json!({"adapters": [], "note": "Bridged networks are for Linux hosts for now."}))
 }
 
 fn setup_status(engine: &mut Engine, _params: &Params) -> Output {

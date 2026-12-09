@@ -86,7 +86,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "Virtual Network Editor",
         "Adds and changes the named networks VMs attach to.",
         None,
-        Some("M2"),
+        None,
     ),
     (
         "edit.preferences",

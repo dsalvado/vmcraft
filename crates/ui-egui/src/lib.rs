@@ -5,6 +5,7 @@ pub mod app;
 pub mod backend;
 pub mod commands;
 pub mod dialogs;
+pub mod editor;
 pub mod menus;
 pub mod network;
 pub mod settings;

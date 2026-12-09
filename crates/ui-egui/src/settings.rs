@@ -99,7 +99,7 @@ fn port(value: &Value, key: &str) -> u16 {
 }
 
 /// Each mode in words, with what it does in one line.
-fn mode_words(mode: &str) -> (&'static str, &'static str) {
+pub(crate) fn mode_words(mode: &str) -> (&'static str, &'static str) {
     match mode {
         "nat" => (
             "NAT network",

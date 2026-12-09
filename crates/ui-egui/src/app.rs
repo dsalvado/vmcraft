@@ -31,6 +31,7 @@ use crate::commands::{CommandInfo, Commands, Context};
 use crate::dialogs::{
     CloneForm, Confirm, MakeTemplate, Manager, Outcome, TakeSnapshot, Target as DialogTarget,
 };
+use crate::editor::NetworkEditor;
 use crate::menus;
 use crate::network;
 use crate::settings::NetworkSettings;
@@ -143,6 +144,8 @@ pub struct Vmcraft {
     dialog: Option<Open>,
     /// The Snapshot Manager comes back when the dialog opened from it finishes.
     back_to_manager: bool,
+    /// Whether the Virtual Network Editor comes back once the open dialog closes.
+    back_to_editor: bool,
     /// The Network panel's report for the VM in front.
     network: Option<NetworkPanel>,
     /// Text to put on the clipboard on the next pass.
@@ -160,6 +163,7 @@ pub enum Open {
     Template(MakeTemplate),
     Confirm(Confirm),
     Settings(NetworkSettings),
+    Editor(NetworkEditor),
 }
 
 impl Vmcraft {
@@ -193,6 +197,7 @@ impl Vmcraft {
             about_open: false,
             dialog: None,
             back_to_manager: false,
+            back_to_editor: false,
             network: None,
             to_copy: Vec::new(),
             last_copied: None,
@@ -337,7 +342,7 @@ impl Vmcraft {
             Some(Open::Clone(form)) => form.accept(),
             Some(Open::Template(form)) => Ok(form.accept()),
             Some(Open::Confirm(confirm)) => Ok(confirm.outcome.clone()),
-            Some(Open::Manager(_) | Open::Settings(_)) | None => return,
+            Some(Open::Manager(_) | Open::Settings(_) | Open::Editor(_)) | None => return,
         };
         self.finish(outcome);
     }
@@ -366,6 +371,16 @@ impl Vmcraft {
             networks,
             setup,
             adapter.as_deref(),
+        )));
+    }
+
+    /// Opens the Virtual Network Editor, read afresh, showing network `select`.
+    fn open_editor(&mut self, select: Option<&str>) {
+        let networks = self.backend.run("network.list", &Map::new());
+        let adapters = self.backend.run("host.adapters", &Map::new());
+        let setup = self.backend.run("host.setup-status", &Map::new());
+        self.dialog = Some(Open::Editor(NetworkEditor::new(
+            networks, adapters, setup, select,
         )));
     }
 
@@ -405,6 +420,17 @@ impl Vmcraft {
             Some(Open::Settings(settings)) => Some(settings.current().map(|a| a.id.clone())),
             _ => None,
         };
+        // So does the network editor, on the network it showed; a failed command
+        // brings it back as it was, with what was typed.
+        let from_editor = std::mem::take(&mut self.back_to_editor);
+        let editor = match &self.dialog {
+            Some(Open::Editor(editor)) => Some(editor.clone()),
+            _ => None,
+        };
+        let back_to_editor = match &editor {
+            Some(editor) => Some(editor.reselect()),
+            None => from_editor.then_some(None),
+        };
         self.dialog = None;
         let from_manager = std::mem::take(&mut self.back_to_manager);
         let target = self.target();
@@ -413,6 +439,14 @@ impl Vmcraft {
                 let made = self.run_with(&id, &arguments);
                 if let Some(adapter) = back_to_settings {
                     self.open_settings(adapter);
+                } else if let Some(select) = back_to_editor {
+                    match (made, editor) {
+                        (None, Some(mut editor)) => {
+                            editor.reopen();
+                            self.dialog = Some(Open::Editor(editor));
+                        }
+                        _ => self.open_editor(select.as_deref()),
+                    }
                 } else if from_manager {
                     self.open_manager();
                 } else if id == "vm.clone"
@@ -465,7 +499,20 @@ impl Vmcraft {
                     },
                 )));
             }
+            (Outcome::DeleteNetwork { name }, _) => {
+                self.back_to_editor = true;
+                self.dialog = Some(Open::Confirm(Confirm::new(
+                    format!("Delete network {name}?"),
+                    "VMs can no longer be connected to it. No VM uses it now.".into(),
+                    "Delete",
+                    Outcome::Run {
+                        id: "network.delete".into(),
+                        arguments: Map::from_iter([("name".to_owned(), Value::String(name))]),
+                    },
+                )));
+            }
             (Outcome::Closed, _) if from_manager => self.open_manager(),
+            (Outcome::Closed, _) if from_editor => self.open_editor(None),
             _ => {}
         }
         self.states_for = None;
@@ -481,6 +528,7 @@ impl Vmcraft {
             Some(Open::Template(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Settings(dialog)) => dialog.show(ui),
+            Some(Open::Editor(dialog)) => dialog.show(ui),
         };
         if let Some(answer) = answer {
             self.finish(answer);
@@ -554,6 +602,11 @@ impl Vmcraft {
             }
             "vm.resume" => self.run_backend("vm.power-on", &context),
             "vm.settings" => self.open_settings(None),
+            "edit.network-editor" => {
+                self.back_to_manager = false;
+                self.back_to_editor = false;
+                self.open_editor(None);
+            }
             "vm.connect" => self.connect(&context),
             "vm.addresses" => self.refresh_network(),
             "edit.copy-ip" => self.copy_ip(),

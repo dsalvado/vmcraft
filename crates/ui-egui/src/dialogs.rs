@@ -48,6 +48,10 @@ pub enum Outcome {
         id: String,
         name: String,
     },
+    /// From the Virtual Network Editor: delete network `name`, once the user agrees.
+    DeleteNetwork {
+        name: String,
+    },
     /// Closed without doing anything.
     Closed,
 }
