@@ -2,15 +2,22 @@
 //!
 //! A request is checked before polkit is asked, so a malformed one never prompts for a
 //! password. Changes run one at a time.
+//!
+//! The helper keeps the list of bridges it made, with whether each shares the host's
+//! connection (NAT), and writes vmcraft's firewall table from that list
+//! ([`crate::firewall`]) whenever it changes, so the table always matches the bridges.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
 use serde_json::{Value, json};
-use vm_core::branding::{APP_ID, DIR_NAME, NETWORK_HELPER};
+use vm_core::branding::{APP_ID, NETWORK_HELPER};
+
+use crate::firewall;
 
 use crate::names::{HostAddress, is_ours};
 use crate::proto::{PROTOCOL, Reply, Request};
@@ -36,7 +43,7 @@ pub struct Peer {
 pub enum Action {
     /// Making and removing one's own taps: what starting a VM needs.
     Attach,
-    /// Bridges and the firewall table: changing the host's networks.
+    /// Bridges and NAT: changing the host's networks.
     Configure,
 }
 
@@ -64,7 +71,12 @@ pub struct Service {
     interfaces: Interfaces,
     /// Where the bridges are listed, so they are made again after a restart.
     state: Option<PathBuf>,
-    changing: Mutex<()>,
+    /// The bridges the helper made; holding the lock is also what makes changes run
+    /// one at a time.
+    bridges: Mutex<Vec<SavedBridge>>,
+    /// Whether vmcraft's firewall table may exist, so a host without NAT networks
+    /// never needs nft.
+    firewall_on: AtomicBool,
 }
 
 /// The longest bridge list read back.
@@ -77,6 +89,24 @@ struct SavedBridge {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     address: Option<String>,
+    /// Shares the host's connection (a shared NAT network).
+    #[serde(default, skip_serializing_if = "is_false")]
+    nat: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl SavedBridge {
+    fn firewall(&self) -> firewall::Bridge {
+        firewall::Bridge {
+            name: self.name.clone(),
+            address: self.address.as_deref().and_then(HostAddress::parse),
+            nat: self.nat,
+        }
+    }
 }
 
 /// The saved bridges at `path`, skipping any that fail the checks a request gets.
@@ -134,8 +164,8 @@ fn action_of(request: &Request) -> Option<Action> {
         Request::TapCreate { .. } | Request::TapDelete { .. } => Some(Action::Attach),
         Request::BridgeCreate { .. }
         | Request::BridgeDelete { .. }
-        | Request::FirewallCreate
-        | Request::FirewallDelete => Some(Action::Configure),
+        | Request::NatEnable { .. }
+        | Request::NatDisable { .. } => Some(Action::Configure),
     }
 }
 
@@ -153,9 +183,7 @@ fn check_name(name: &str) -> Result<(), Reply> {
 /// Checks a request on its own, before anyone is asked about it.
 fn check(request: &Request) -> Result<(), Reply> {
     match request {
-        Request::Hello | Request::List | Request::FirewallCreate | Request::FirewallDelete => {
-            Ok(())
-        }
+        Request::Hello | Request::List => Ok(()),
         Request::BridgeCreate { name, address } => {
             check_name(name)?;
             match address {
@@ -165,7 +193,10 @@ fn check(request: &Request) -> Result<(), Reply> {
                 _ => Ok(()),
             }
         }
-        Request::BridgeDelete { name } | Request::TapDelete { name } => check_name(name),
+        Request::BridgeDelete { name }
+        | Request::TapDelete { name }
+        | Request::NatEnable { name }
+        | Request::NatDisable { name } => check_name(name),
         Request::TapCreate { name, bridge } => {
             check_name(name)?;
             bridge.as_deref().map_or(Ok(()), check_name)
@@ -188,25 +219,31 @@ impl Service {
             authority,
             interfaces: Interfaces::new(sysfs),
             state: None,
-            changing: Mutex::new(()),
+            bridges: Mutex::new(Vec::new()),
+            firewall_on: AtomicBool::new(false),
         }
     }
 
     /// Keeps the list of bridges at `path` (`/var/lib/vmcraft-netd/bridges.json`).
     pub fn with_state(mut self, path: impl Into<PathBuf>) -> Self {
-        self.state = Some(path.into());
+        let path = path.into();
+        self.bridges = Mutex::new(load_bridges(&path));
+        self.state = Some(path);
         self
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<SavedBridge>> {
+        self.bridges.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Makes again the saved bridges that are missing (after a reboot), returning a
     /// problem for each that couldn't be made.
+    /// and loads the firewall table again, returning a problem for each thing that
+    /// couldn't be done.
     pub fn restore(&self) -> Vec<String> {
-        let Some(path) = &self.state else {
-            return Vec::new();
-        };
-        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
-        load_bridges(path)
-            .into_iter()
+        let bridges = self.lock();
+        let mut problems: Vec<String> = bridges
+            .iter()
             .filter(|bridge| !self.interfaces.exists(&bridge.name))
             .filter_map(|bridge| {
                 let address = bridge.address.as_deref().and_then(HostAddress::parse);
@@ -214,24 +251,66 @@ impl Service {
                     .err()
                     .map(|reply| format!("{}: {reply:?}", bridge.name))
             })
-            .collect()
+            .collect();
+        if bridges.iter().any(|bridge| bridge.nat)
+            && let Err(reply) = self.load_firewall(&bridges)
+        {
+            problems.push(format!("the firewall table: {reply:?}"));
+        }
+        problems
     }
 
-    /// Changes the saved list with `change`. A list that can't be saved costs the
-    /// bridge after a reboot only, so it is reported, not fatal.
-    fn change_saved(&self, change: impl FnOnce(&mut Vec<SavedBridge>)) -> bool {
-        let Some(path) = &self.state else {
-            return true;
-        };
-        let mut bridges = load_bridges(path);
-        change(&mut bridges);
-        save_bridges(path, &bridges).is_ok()
-    }
-
-    fn is_saved(&self, name: &str) -> bool {
+    /// Saves `bridges`. A list that can't be saved costs the bridges after a reboot
+    /// only, so it is reported, not fatal.
+    fn save(&self, bridges: &[SavedBridge]) -> bool {
         self.state
             .as_deref()
-            .is_some_and(|path| load_bridges(path).iter().any(|bridge| bridge.name == name))
+            .is_none_or(|path| save_bridges(path, bridges).is_ok())
+    }
+
+    /// Writes the firewall table for `bridges`, turning IP forwarding on when one of
+    /// them has NAT. Returns the other firewalls' chains that may still drop the
+    /// forwarded traffic.
+    fn load_firewall(&self, bridges: &[SavedBridge]) -> Result<Vec<String>, Reply> {
+        let nat = bridges.iter().any(|bridge| bridge.nat);
+        if !nat && !self.firewall_on.load(Ordering::SeqCst) {
+            return Ok(Vec::new());
+        }
+        if nat {
+            self.run(Program::Sysctl, &["-w", "net.ipv4.ip_forward=1"])?;
+        }
+        let wanted: Vec<firewall::Bridge> = if nat {
+            bridges.iter().map(SavedBridge::firewall).collect()
+        } else {
+            Vec::new()
+        };
+        self.runner
+            .run_input(
+                Program::Nft,
+                &["-f".into(), "-".into()],
+                &firewall::ruleset(&wanted),
+            )
+            .map_err(Reply::failed)?;
+        // IP forwarding stays on: something else on the host may rely on it now.
+        self.firewall_on.store(nat, Ordering::SeqCst);
+        if !nat {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .run(Program::Nft, &["-j", "list", "chains"])
+            .map(|listing| firewall::blocking_chains(&listing))
+            .unwrap_or_default())
+    }
+
+    /// Loads the firewall after a bridge came or went, when NAT is in use: a problem
+    /// there doesn't undo the bridge, so it is reported in the result.
+    fn refresh_firewall(&self, bridges: &[SavedBridge]) -> Option<String> {
+        self.load_firewall(bridges).err().map(|reply| match reply {
+            Reply::Failed { message } | Reply::Invalid { message } | Reply::Denied { message } => {
+                message
+            }
+            Reply::Ok { .. } => String::new(),
+        })
     }
 
     /// The answer to `request` from `peer`.
@@ -254,22 +333,24 @@ impl Service {
                 }
             }
         }
-        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut bridges = self.lock();
         let outcome = match request {
             Request::Hello => Ok(json!({
                 "helper": NETWORK_HELPER,
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL,
             })),
-            Request::List => Ok(self.list()),
-            Request::BridgeCreate { name, address } => {
-                self.bridge_create(name, address.as_deref().and_then(HostAddress::parse))
-            }
-            Request::BridgeDelete { name } => self.bridge_delete(name),
+            Request::List => Ok(self.list(&bridges)),
+            Request::BridgeCreate { name, address } => self.bridge_create(
+                &mut bridges,
+                name,
+                address.as_deref().and_then(HostAddress::parse),
+            ),
+            Request::BridgeDelete { name } => self.bridge_delete(&mut bridges, name),
             Request::TapCreate { name, bridge } => self.tap_create(peer, name, bridge.as_deref()),
             Request::TapDelete { name } => self.tap_delete(peer, name),
-            Request::FirewallCreate => self.firewall_create(),
-            Request::FirewallDelete => self.firewall_delete(),
+            Request::NatEnable { name } => self.set_nat(&mut bridges, name, true),
+            Request::NatDisable { name } => self.set_nat(&mut bridges, name, false),
         };
         outcome.map_or_else(|reply| reply, |result| Reply::Ok { result })
     }
@@ -290,13 +371,16 @@ impl Service {
         Ok(())
     }
 
-    fn list(&self) -> Value {
+    fn list(&self, bridges: &[SavedBridge]) -> Value {
         let interfaces: Vec<Value> = self
             .interfaces
             .ours()
             .into_iter()
             .map(|name| match self.interfaces.kind(&name) {
-                Some(Kind::Bridge) => json!({"name": name, "kind": "bridge"}),
+                Some(Kind::Bridge) => {
+                    let nat = bridges.iter().any(|b| b.name == name && b.nat);
+                    json!({"name": name, "kind": "bridge", "nat": nat})
+                }
                 Some(Kind::Tap { owner }) => json!({"name": name, "kind": "tap", "owner": owner}),
                 _ => json!({"name": name, "kind": "other"}),
             })
@@ -316,17 +400,28 @@ impl Service {
             .count()
     }
 
-    fn bridge_create(&self, name: &str, address: Option<HostAddress>) -> Outcome {
+    fn bridge_create(
+        &self,
+        bridges: &mut Vec<SavedBridge>,
+        name: &str,
+        address: Option<HostAddress>,
+    ) -> Outcome {
         self.make_bridge(name, address)?;
-        let saved = SavedBridge {
+        bridges.retain(|bridge| bridge.name != name);
+        bridges.push(SavedBridge {
             name: name.to_owned(),
             address: address.map(|a| a.to_string()),
-        };
-        let kept = self.change_saved(|bridges| {
-            bridges.retain(|bridge| bridge.name != name);
-            bridges.push(saved);
+            nat: false,
         });
-        Ok(json!({"name": name, "address": address.map(|a| a.to_string()), "kept": kept}))
+        let kept = self.save(bridges);
+        // A new bridge is shut off from the NAT bridges.
+        let firewall = self.refresh_firewall(bridges);
+        Ok(json!({
+            "name": name,
+            "address": address.map(|a| a.to_string()),
+            "kept": kept,
+            "firewall_problem": firewall,
+        }))
     }
 
     fn make_bridge(&self, name: &str, address: Option<HostAddress>) -> Result<(), Reply> {
@@ -351,18 +446,42 @@ impl Service {
         self.finish(name, &steps)
     }
 
-    fn bridge_delete(&self, name: &str) -> Outcome {
+    fn bridge_delete(&self, bridges: &mut Vec<SavedBridge>, name: &str) -> Outcome {
         match self.interfaces.kind(name) {
             Some(Kind::Bridge) => {
                 self.run(Program::Ip, &["link", "del", "dev", name])?;
             }
             Some(_) => return Err(Reply::invalid(format!("{name} is not a bridge"))),
             // Gone already (not yet made again after a reboot): only forget it.
-            None if self.is_saved(name) => {}
+            None if bridges.iter().any(|bridge| bridge.name == name) => {}
             None => return Err(Reply::invalid(format!("{name} doesn't exist"))),
         }
-        self.change_saved(|bridges| bridges.retain(|bridge| bridge.name != name));
-        Ok(json!({"name": name}))
+        bridges.retain(|bridge| bridge.name != name);
+        self.save(bridges);
+        let firewall = self.refresh_firewall(bridges);
+        Ok(json!({"name": name, "firewall_problem": firewall}))
+    }
+
+    fn set_nat(&self, bridges: &mut [SavedBridge], name: &str, nat: bool) -> Outcome {
+        let Some(index) = bridges.iter().position(|bridge| bridge.name == name) else {
+            return Err(Reply::invalid(format!(
+                "{name} isn't a bridge vmcraft made"
+            )));
+        };
+        let mut wanted = bridges.to_vec();
+        if let Some(bridge) = wanted.get_mut(index) {
+            if nat && bridge.address.is_none() {
+                return Err(Reply::invalid(format!(
+                    "{name} has no host address, so it can't share the host's connection"
+                )));
+            }
+            bridge.nat = nat;
+        }
+        // The flag changes only once the table matches it.
+        let blocked_by = self.load_firewall(&wanted)?;
+        bridges.clone_from_slice(&wanted);
+        let kept = self.save(bridges);
+        Ok(json!({"name": name, "nat": nat, "kept": kept, "blocked_by": blocked_by}))
     }
 
     fn tap_create(&self, peer: &Peer, name: &str, bridge: Option<&str>) -> Outcome {
@@ -413,21 +532,6 @@ impl Service {
         self.run(Program::Ip, &["link", "del", "dev", name])?;
         Ok(json!({"name": name}))
     }
-
-    fn firewall_create(&self) -> Outcome {
-        // `add` leaves an existing table as it is.
-        self.run(Program::Nft, &["add", "table", "inet", DIR_NAME])?;
-        Ok(json!({"table": format!("inet {DIR_NAME}")}))
-    }
-
-    fn firewall_delete(&self) -> Outcome {
-        let tables = self.run(Program::Nft, &["list", "tables"])?;
-        let ours = format!("table inet {DIR_NAME}");
-        if tables.lines().any(|line| line.trim() == ours) {
-            self.run(Program::Nft, &["delete", "table", "inet", DIR_NAME])?;
-        }
-        Ok(json!({"table": format!("inet {DIR_NAME}")}))
-    }
 }
 
 #[cfg(test)]
@@ -445,6 +549,8 @@ pub(crate) mod tests {
         pub(crate) ran: Arc<Mutex<Vec<String>>>,
         pub(crate) fail_on: Option<&'static str>,
         pub(crate) output: String,
+        /// What was given on standard input, in order.
+        pub(crate) inputs: Arc<Mutex<Vec<String>>>,
     }
 
     impl Runner for Recorder {
@@ -455,6 +561,16 @@ pub(crate) mod tests {
                 Some(text) if line.contains(text) => Err(format!("{line}: refused")),
                 _ => Ok(self.output.clone()),
             }
+        }
+
+        fn run_input(
+            &self,
+            program: Program,
+            args: &[String],
+            input: &str,
+        ) -> Result<String, String> {
+            self.inputs.lock().unwrap().push(input.to_owned());
+            self.run(program, args)
         }
     }
 
@@ -659,7 +775,12 @@ pub(crate) mod tests {
             Reply::Ok { .. }
         ));
         assert!(matches!(
-            service.handle(&USER, &Request::FirewallCreate),
+            service.handle(
+                &USER,
+                &Request::NatEnable {
+                    name: "vmcbr-lab".into()
+                }
+            ),
             Reply::Denied { .. }
         ));
         assert!(matches!(
@@ -688,27 +809,157 @@ pub(crate) mod tests {
             Box::new(Broken),
             "/nonexistent",
         );
-        match service.handle(&USER, &Request::FirewallCreate) {
+        match service.handle(
+            &USER,
+            &Request::NatDisable {
+                name: "vmcb-x".into(),
+            },
+        ) {
             Reply::Denied { message } => assert!(message.contains("no system bus")),
             other => panic!("{other:?}"),
         }
     }
 
     #[test]
-    fn the_firewall_table_is_ours_alone() {
-        let recorder = Recorder {
-            output: "table inet filter\ntable inet vmcraft\n".into(),
-            ..Recorder::default()
+    fn nat_loads_the_whole_table_and_turns_forwarding_on() {
+        let recorder = Recorder::default();
+        let (dir, service) = service(&recorder, vec![Action::Configure]);
+        let state = dir.path().join("bridges.json");
+        let service = service.with_state(&state);
+        let create = |name: &str, address: Option<&str>| {
+            service.handle(
+                &USER,
+                &Request::BridgeCreate {
+                    name: name.into(),
+                    address: address.map(Into::into),
+                },
+            )
         };
-        let (_dir, service) = service(&recorder, vec![Action::Configure]);
-        service.handle(&USER, &Request::FirewallCreate);
-        service.handle(&USER, &Request::FirewallDelete);
+        assert!(matches!(
+            create("vmcb-n", Some("10.8.0.1/24")),
+            Reply::Ok { .. }
+        ));
+        assert!(matches!(
+            create("vmcb-h", Some("10.9.0.1/24")),
+            Reply::Ok { .. }
+        ));
+        assert!(matches!(create("vmcb-bare", None), Reply::Ok { .. }));
+        // Host-only bridges alone never need nft.
+        assert!(!ran(&recorder).iter().any(|line| line.starts_with("nft")));
+        recorder.ran.lock().unwrap().clear();
+
+        let enable = |name: &str| service.handle(&USER, &Request::NatEnable { name: name.into() });
+        let Reply::Ok { result } = enable("vmcb-n") else {
+            panic!()
+        };
+        assert_eq!(result["nat"], true);
+        assert_eq!(result["blocked_by"], json!([]));
         assert_eq!(
             ran(&recorder),
             [
-                "nft add table inet vmcraft",
-                "nft list tables",
-                "nft delete table inet vmcraft",
+                "sysctl -w net.ipv4.ip_forward=1",
+                "nft -f -",
+                "nft -j list chains",
+            ]
+        );
+        let table = recorder.inputs.lock().unwrap().last().cloned().unwrap();
+        assert!(table.contains("ip saddr 10.8.0.0/24 oifname != \"vmcb-n\" masquerade"));
+        assert!(table.contains("iifname \"vmcb-h\" drop"), "{table}");
+        assert!(
+            std::fs::read_to_string(&state)
+                .unwrap()
+                .contains("\"nat\": true")
+        );
+        let Reply::Ok { result } = service.handle(&USER, &Request::List) else {
+            panic!()
+        };
+        let listed = result["interfaces"].as_array().unwrap();
+        assert!(
+            !listed.iter().any(|i| i["name"] == "vmcb-n"),
+            "not in the fake sysfs"
+        );
+
+        // A bridge without an address, or one vmcraft didn't make, can't have NAT.
+        for name in ["vmcb-bare", "vmcbr-lab"] {
+            assert!(matches!(enable(name), Reply::Invalid { .. }), "{name}");
+        }
+
+        // Deleting the NAT bridge's neighbour reloads the table without it.
+        recorder.ran.lock().unwrap().clear();
+        service.handle(
+            &USER,
+            &Request::BridgeDelete {
+                name: "vmcb-h".into(),
+            },
+        );
+        let table = recorder.inputs.lock().unwrap().last().cloned().unwrap();
+        assert!(!table.contains("vmcb-h"));
+
+        // Turning the last NAT off removes the table; forwarding is left alone.
+        recorder.ran.lock().unwrap().clear();
+        service.handle(
+            &USER,
+            &Request::NatDisable {
+                name: "vmcb-n".into(),
+            },
+        );
+        assert_eq!(ran(&recorder), ["nft -f -"]);
+        let table = recorder.inputs.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(table, "table inet vmcraft\ndelete table inet vmcraft\n");
+        assert!(!std::fs::read_to_string(&state).unwrap().contains("nat"));
+    }
+
+    #[test]
+    fn a_table_that_fails_to_load_leaves_nat_off() {
+        let recorder = Recorder {
+            fail_on: Some("nft -f"),
+            ..Recorder::default()
+        };
+        let (dir, service) = service(&recorder, vec![Action::Configure]);
+        let service = service.with_state(dir.path().join("bridges.json"));
+        service.handle(
+            &USER,
+            &Request::BridgeCreate {
+                name: "vmcb-n".into(),
+                address: Some("10.8.0.1/24".into()),
+            },
+        );
+        assert!(matches!(
+            service.handle(
+                &USER,
+                &Request::NatEnable {
+                    name: "vmcb-n".into()
+                }
+            ),
+            Reply::Failed { .. }
+        ));
+        // Restoring finds no NAT bridge, so it doesn't try the table again.
+        recorder.ran.lock().unwrap().clear();
+        let _ = service.restore();
+        assert!(!ran(&recorder).iter().any(|line| line.starts_with("nft")));
+    }
+
+    #[test]
+    fn nat_comes_back_after_a_restart() {
+        let recorder = Recorder::default();
+        let (dir, service) = service(&recorder, vec![]);
+        let state = dir.path().join("bridges.json");
+        std::fs::write(
+            &state,
+            r#"[{"name": "vmcb-n", "address": "10.8.0.1/24", "nat": true}]"#,
+        )
+        .unwrap();
+        let service = service.with_state(&state);
+        assert!(service.restore().is_empty());
+        assert_eq!(
+            ran(&recorder),
+            [
+                "ip link add name vmcb-n type bridge",
+                "ip addr add 10.8.0.1/24 dev vmcb-n",
+                "ip link set dev vmcb-n up",
+                "sysctl -w net.ipv4.ip_forward=1",
+                "nft -f -",
+                "nft -j list chains",
             ]
         );
     }
@@ -721,7 +972,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             result["interfaces"][0],
-            json!({"name": "vmcbr-lab", "kind": "bridge"})
+            json!({"name": "vmcbr-lab", "kind": "bridge", "nat": false})
         );
         assert_eq!(
             result["interfaces"][1],
@@ -781,15 +1032,20 @@ pub(crate) mod tests {
     #[test]
     fn a_damaged_or_hostile_bridge_list_is_ignored() {
         let recorder = Recorder::default();
-        let (dir, service) = service(&recorder, vec![]);
+        let (dir, _) = service(&recorder, vec![]);
         let state = dir.path().join("bridges.json");
-        let service = service.with_state(&state);
         for text in [
             "not json".to_owned(),
             r#"[{"name": "eth0"}, {"name": "vmcb-x", "address": "8.8.8.8/24"}, {"name": "vmcb-y", "extra": 1}]"#.to_owned(),
             format!("[{}]", vec![r#"{"name":"vmcb-z"}"#; 20_000].join(",")),
         ] {
             std::fs::write(&state, text).unwrap();
+            let service = Service::new(
+                Box::new(recorder.clone()),
+                Box::new(Allow(vec![])),
+                dir.path(),
+            )
+            .with_state(&state);
             assert!(service.restore().is_empty());
         }
         assert!(ran(&recorder).is_empty());

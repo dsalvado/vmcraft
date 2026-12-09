@@ -204,8 +204,9 @@ host agent stays unprivileged and asks it. It listens on `/run/vmcraft-netd/netd
 action `<app id>.network.attach` (allowed for any local user without a password: the
 host agent runs as a user service outside a login session, and a tap only joins one of
 vmcraft's bridges);
-`bridge.create`, `bridge.delete`, `firewall.create` and `firewall.delete` need
+`bridge.create`, `bridge.delete`, `nat.enable` and `nat.disable` need
 `<app id>.network.configure` (an administrator's password, kept for a few minutes).
+`hello` reports protocol 2 (1 had `firewall.create`/`firewall.delete` instead of NAT).
 
 Who asks comes from the socket, never the request: the kernel's peer credentials
 (`SO_PEERCRED`, via `nix`) and the process's start time from `/proc`, read when the
@@ -215,17 +216,33 @@ asked, so a malformed one never prompts: interface names must have vmcraft's pre
 (`branding::INTERFACE_PREFIX`, `vmc`; at most 15 characters of `a-z0-9-`), and must be
 of the expected kind in sysfs (a bridge, or a tap); bridge addresses must be private
 IPv4 host addresses (/16 to /30). Taps are owned by the caller's uid, and only their
-owner (or root) may delete them. At most 64 bridges and 256 taps a user. Then `ip` or
-`nft` (found in the system folders, never through `PATH`) run with fixed arguments,
+owner (or root) may delete them. At most 64 bridges and 256 taps a user. Then `ip`,
+`nft` or `sysctl` (found in the system folders, never through `PATH`) run with fixed arguments,
 no shell and an empty environment, one change at a time; when a later step fails, the
-interface just made is removed. The firewall table is `inet vmcraft` only. Bridges
-are listed in `/var/lib/vmcraft-netd/bridges.json` (its systemd state folder) and made
+interface just made is removed. Bridges, each with its address and NAT flag, are
+listed in `/var/lib/vmcraft-netd/bridges.json` (its systemd state folder) and made
 again when the helper starts, so after a reboot starting a VM never needs a password;
 deleting a bridge that isn't there yet only forgets it.
 
+The firewall is vmcraft's own table, `inet vmcraft`, written whole from that list
+(`netd::firewall::ruleset`) and loaded with `nft -f -` in one transaction (create,
+delete, then the new table), so it is never half-made or left behind: on every NAT
+change, on bridge changes while NAT is in use, and at start. A forward chain drops
+traffic between vmcraft's bridges, lets a NAT bridge's subnet out and only replies
+back in, and drops everything else to or from any vmcraft bridge (host-only bridges
+are never forwarded, even with forwarding on); a postrouting chain masquerades each NAT
+subnet leaving through any other interface. Turning NAT on also runs
+`sysctl -w net.ipv4.ip_forward=1`, which stays on afterwards (something else may rely
+on it). With no NAT bridge left the table is removed; a host with only host-only
+networks never runs nft. Other tables still see forwarded packets and a drop there
+wins, so `nat.enable` returns the other forward chains with a drop policy
+(`nft -j list chains`; Docker's and ufw's usually), which the engine turns into a
+warning. Rules made with iptables-legacy aren't visible to nft and aren't detected.
+
 `vmcraft-netd install` copies the program to `/opt/vmcraft/bin`, writes
-`vmcraft-netd.service` (only `CAP_NET_ADMIN`, `ProtectSystem=strict`, netlink and Unix
-sockets only, and more) and the polkit policy, then enables and restarts the service;
+`vmcraft-netd.service` (only `CAP_NET_ADMIN`, `ProtectSystem=strict`, kernel settings
+read-only except `/proc/sys/net/ipv4/ip_forward`, netlink and Unix sockets only, and
+more) and the polkit policy, then enables and restarts the service;
 `--root DIR` writes under a test folder instead. `uninstall` reverses it. The engine's
 `host.setup-status` lists what the setup installs with an explanation of each, and
 whether the helper answers; `host.setup` copies the helper into the private runtime
@@ -235,7 +252,8 @@ M2.11.
 
 Tests use a fake polkit and a fake `ip`/`nft` against a sysfs-like folder; one ignored
 test re-runs itself inside new user, mount and network namespaces (`unshare -rnm`,
-with a fresh sysfs) and drives the real `ip` and `nft` there, never on the host's own
+with a fresh sysfs) and drives the real `ip`, `nft` and `sysctl` there (including a
+dropping `FORWARD` chain of another table being reported), never on the host's own
 network; another asks the real polkit about the test process.
 
 ### Host-only networks
@@ -267,6 +285,21 @@ and a new subnet or a deletion removes its kept bridge through the helper (askin
 an administrator's password; a refusal becomes a warning in the result). One ignored
 test does it all inside a user and network namespace: the helper in-process with the
 real `ip`, the bridge, the taps, and a diskless VM whose iPXE ROM gets 10.43.0.2.
+
+### Shared NAT networks
+
+A NAT network (`nat-network` adapters) is prepared as a host-only one, with three
+differences: once its bridge exists, the engine asks the helper for `nat.enable` when
+the helper's list doesn't already show the bridge with NAT (so after the first time no
+password is asked; a host-only network whose bridge has NAT gets `nat.disable`); DHCP
+names the host's address as router and the host's upstream DNS servers
+(`/run/systemd/resolve/resolv.conf`, else `/etc/resolv.conf`, at most three,
+loopback stubs left out since a VM can't reach them); and a helper older than
+protocol 2 is refused with a message to run the setup again. Warnings from the helper
+about other firewalls come back in `vm.start`'s result as `warnings`. Port forwards to
+VMs on a NAT network need the guest's address, so they come with M2.9b. An ignored
+test does it in a namespace with a VM's iPXE getting 10.44.0.2, checks the masquerade
+rule and forwarding, and deletes the network, which removes the table.
 
 ## VM bundles
 

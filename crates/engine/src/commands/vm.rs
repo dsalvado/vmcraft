@@ -618,9 +618,15 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
     if engine.is_running(&id) {
         return Err(CommandError::Disabled("The VM is already running.".into()));
     }
-    engine
+    let warnings = engine
         .prepare_networks(bundle.spec())
         .map_err(CommandError::failed)?;
+    let with_warnings = |mut result: Value| {
+        if let (false, Some(object)) = (warnings.is_empty(), result.as_object_mut()) {
+            object.insert("warnings".into(), json!(warnings));
+        }
+        result
+    };
     if bundle.suspended().map_err(CommandError::failed)?.is_some() {
         let mut vm = launcher::resume(&bundle, &engine.host).map_err(CommandError::failed)?;
         // The saved state goes before the guest runs, so it is never loaded twice: once
@@ -632,12 +638,14 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
         vm.cont().map_err(CommandError::failed)?;
         let pid = vm.pid();
         engine.insert_running(id, vm);
-        return Ok(json!({"id": id, "pid": pid, "resumed": true}));
+        return Ok(with_warnings(
+            json!({"id": id, "pid": pid, "resumed": true}),
+        ));
     }
     let vm = launcher::start(&bundle, &engine.host).map_err(CommandError::failed)?;
     let pid = vm.pid();
     engine.insert_running(id, vm);
-    Ok(json!({"id": id, "pid": pid}))
+    Ok(with_warnings(json!({"id": id, "pid": pid})))
 }
 
 fn shut_down(engine: &mut Engine, params: &Params) -> Output {

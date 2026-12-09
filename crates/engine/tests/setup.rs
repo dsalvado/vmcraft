@@ -71,6 +71,14 @@ fn a_running_helper_is_reported_with_its_version() {
         fn run(&self, _: netd::system::Program, _: &[String]) -> Result<String, String> {
             Ok(String::new())
         }
+        fn run_input(
+            &self,
+            _: netd::system::Program,
+            _: &[String],
+            _: &str,
+        ) -> Result<String, String> {
+            Ok(String::new())
+        }
     }
     struct No;
     impl netd::Authority for No {

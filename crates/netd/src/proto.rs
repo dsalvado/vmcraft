@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version `hello` reports.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// The longest request line.
 pub const MAX_REQUEST: usize = 4096;
 /// The longest reply line a client reads.
@@ -43,11 +43,13 @@ pub enum Request {
     /// One of the caller's own taps.
     #[serde(rename = "tap.delete")]
     TapDelete { name: String },
-    /// vmcraft's own nftables table (`inet vmcraft`), empty until shared NAT uses it.
-    #[serde(rename = "firewall.create")]
-    FirewallCreate,
-    #[serde(rename = "firewall.delete")]
-    FirewallDelete,
+    /// Shares the host's connection with one of vmcraft's bridges (shared NAT): its
+    /// subnet is masqueraded on the way out, and IP forwarding is turned on.
+    #[serde(rename = "nat.enable")]
+    NatEnable { name: String },
+    /// The bridge stops being forwarded; it stays as a host-only bridge.
+    #[serde(rename = "nat.disable")]
+    NatDisable { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

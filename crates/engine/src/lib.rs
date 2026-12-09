@@ -88,11 +88,14 @@ mod engine_state {
 
         /// Starts the switches of the private networks `spec` uses, if not running.
         /// Call before starting the VM.
-        pub fn prepare_networks(&mut self, spec: &VmSpec) -> Result<(), LaunchError> {
+        /// Returns warnings that don't stop the VM, such as a firewall that may block a
+        /// NAT network.
+        pub fn prepare_networks(&mut self, spec: &VmSpec) -> Result<Vec<String>, LaunchError> {
             self.switches.ensure(&self.host, spec)?;
             #[cfg(target_os = "linux")]
-            self.bridges.ensure(&self.host, spec)?;
-            Ok(())
+            return self.bridges.ensure(&self.host, spec);
+            #[cfg(not(target_os = "linux"))]
+            Ok(Vec::new())
         }
 
         /// Whether a VM this engine runs has an adapter on network `name`.
@@ -102,7 +105,7 @@ mod engine_state {
                 .any(|vm| vm.networks().iter().any(|n| n == name))
         }
 
-        /// Host-only networks' DHCP servers this engine runs.
+        /// Host-only and NAT networks' DHCP servers this engine runs.
         #[cfg(target_os = "linux")]
         pub fn bridges(&self) -> &crate::bridges::Bridges {
             &self.bridges

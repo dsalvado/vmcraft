@@ -1,7 +1,7 @@
-//! What the helper reads and runs on the host: `ip` and `nft`, and the network
+//! What the helper reads and runs on the host: `ip`, `nft` and `sysctl`, and the network
 //! interfaces in sysfs.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -12,6 +12,7 @@ use crate::names::is_ours;
 pub enum Program {
     Ip,
     Nft,
+    Sysctl,
 }
 
 impl Program {
@@ -19,6 +20,7 @@ impl Program {
         match self {
             Self::Ip => "ip",
             Self::Nft => "nft",
+            Self::Sysctl => "sysctl",
         }
     }
 }
@@ -26,9 +28,11 @@ impl Program {
 /// Runs a program with fixed arguments, returning its output or its error message.
 pub trait Runner: Send + Sync {
     fn run(&self, program: Program, args: &[String]) -> Result<String, String>;
+    /// Runs a program with `input` on its standard input (`nft -f -`).
+    fn run_input(&self, program: Program, args: &[String], input: &str) -> Result<String, String>;
 }
 
-/// The folders searched for `ip` and `nft`. A root service never uses `PATH`.
+/// The folders searched for the programs. A root service never uses `PATH`.
 pub const SYSTEM_DIRS: &[&str] = &["/usr/sbin", "/sbin", "/usr/bin", "/bin"];
 
 /// How much of a program's output is kept.
@@ -40,6 +44,16 @@ pub struct SystemRunner;
 
 impl Runner for SystemRunner {
     fn run(&self, program: Program, args: &[String]) -> Result<String, String> {
+        run_system(program, args, None)
+    }
+
+    fn run_input(&self, program: Program, args: &[String], input: &str) -> Result<String, String> {
+        run_system(program, args, Some(input))
+    }
+}
+
+fn run_system(program: Program, args: &[String], input: Option<&str>) -> Result<String, String> {
+    {
         let path = SYSTEM_DIRS
             .iter()
             .map(|dir| Path::new(dir).join(program.name()))
@@ -50,11 +64,19 @@ impl Runner for SystemRunner {
             .env_clear()
             .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
             .env("LC_ALL", "C")
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("can't run {}: {e}", program.name()))?;
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            // The input is small (a ruleset), and nft reads all of it before writing.
+            let _ = stdin.write_all(input.as_bytes());
+        }
         let mut output = String::new();
         let mut errors = String::new();
         if let Some(stdout) = child.stdout.take() {

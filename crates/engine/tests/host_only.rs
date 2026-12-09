@@ -1,7 +1,8 @@
-//! A host-only network for real: the network helper (in this process) makes the bridge
-//! and taps with the real `ip`, QEMU joins through its tap, and the VM's boot ROM gets
-//! its address from vmcraft's DHCP server on the bridge. All inside a throwaway user,
-//! mount and network namespace, never on the host's own network.
+//! Host-only and shared NAT networks for real: the network helper (in this process)
+//! makes the bridge and taps with the real `ip` (and for NAT, the real `nft` and
+//! `sysctl`), QEMU joins through its tap, and the VM's boot ROM gets its address from
+//! vmcraft's DHCP server on the bridge. All inside a throwaway user, mount and network
+//! namespace, never on the host's own network.
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -16,7 +17,7 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use bundle::Bundle;
@@ -69,7 +70,70 @@ fn a_vm_on_a_host_only_network_gets_an_address_on_the_bridge() {
         return in_namespace("a_vm_on_a_host_only_network_gets_an_address_on_the_bridge");
     }
     let dir = TempDir::new().unwrap();
+    vm_on_bridge(&dir, Mode::HostOnly, 43);
+}
 
+#[test]
+#[ignore = "needs QEMU, iPXE, unshare, ip and nft; works in its own namespace"]
+fn a_vm_on_a_nat_network_gets_an_address_and_the_subnet_is_masqueraded() {
+    if std::env::var_os(IN_NAMESPACE).is_none() {
+        return in_namespace("a_vm_on_a_nat_network_gets_an_address_and_the_subnet_is_masqueraded");
+    }
+    let dir = TempDir::new().unwrap();
+    let engine = vm_on_bridge(&dir, Mode::Nat, 44);
+    let table = SystemRunner
+        .run(
+            Program::Nft,
+            &[
+                "list".into(),
+                "table".into(),
+                "inet".into(),
+                "vmcraft".into(),
+            ],
+        )
+        .unwrap();
+    let bridge = interfaces::bridge("lab");
+    assert!(
+        table.contains(&format!(
+            "ip saddr 10.44.0.0/24 oifname != \"{bridge}\" masquerade"
+        )),
+        "{table}"
+    );
+    assert_eq!(
+        std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
+            .unwrap()
+            .trim(),
+        "1"
+    );
+    // Deleting the network takes its bridge and its NAT away.
+    drop(engine);
+    let mut engine = Engine::new(host_in(&dir));
+    let deleted = engine::commands::Registry::default()
+        .run(
+            &mut engine,
+            "network.delete",
+            json!({"name": "lab"}).as_object().unwrap(),
+        )
+        .unwrap();
+    assert!(deleted.get("warning").is_none(), "{deleted}");
+    let tables = SystemRunner
+        .run(Program::Nft, &["list".into(), "tables".into()])
+        .unwrap();
+    assert!(!tables.contains("vmcraft"), "{tables}");
+}
+
+fn host_in(dir: &TempDir) -> Host {
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    host.netd_socket = dir.path().join("netd.sock");
+    host
+}
+
+/// Starts a VM on a new network "lab" of `mode`, on 10.`octet`.0.0/24, and waits for
+/// its boot ROM's address. Returns the engine, still serving DHCP.
+fn vm_on_bridge(dir: &TempDir, mode: Mode, octet: u8) -> Engine {
     // The network helper, as its service would run it, minus polkit.
     let socket = dir.path().join("netd.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -82,16 +146,13 @@ fn a_vm_on_a_host_only_network_gets_an_address_on_the_bridge() {
     let flag = Arc::clone(&stop);
     std::thread::spawn(move || netd::server::serve(&listener, &service, Path::new("/proc"), &flag));
 
-    let mut host = Host::detect();
-    host.runtime_root = dir.path().join("run");
-    host.library = dir.path().join("library.json");
-    host.networks = dir.path().join("networks.json");
-    host.netd_socket = socket;
+    let host = host_in(dir);
+    assert_eq!(host.netd_socket, socket);
     Networks::update(&host.networks, |networks| {
         networks.add(Network {
             name: "lab".into(),
-            mode: Mode::HostOnly,
-            subnet: Some(Subnet::new(Ipv4Addr::new(10, 43, 0, 0), 24)?),
+            mode,
+            subnet: Some(Subnet::new(Ipv4Addr::new(10, octet, 0, 0), 24)?),
             dhcp: true,
             host_adapter: None,
         })
@@ -107,7 +168,12 @@ fn a_vm_on_a_host_only_network_gets_an_address_on_the_bridge() {
     value["tpm"] = json!(false);
     value["guest"] = json!({"family": "linux"});
     value["nics"][0]["model"] = json!("virtio-net");
-    value["nics"][0]["network"] = json!({"mode": "host-only", "network": "lab"});
+    let attachment = if mode == Mode::Nat {
+        "nat-network"
+    } else {
+        "host-only"
+    };
+    value["nics"][0]["network"] = json!({"mode": attachment, "network": "lab"});
     let spec = VmSpec::from_json(&value.to_string()).unwrap();
     let bundle = Bundle::create(&dir.path().join("Node.vmcraft"), spec).unwrap();
     let disk = bundle.path_of(&bundle.spec().disks[0].file);
@@ -130,7 +196,8 @@ fn a_vm_on_a_host_only_network_gets_an_address_on_the_bridge() {
         .unwrap();
     let addresses: Value = serde_json::from_str(&addresses).unwrap();
     assert_eq!(
-        addresses[0]["addr_info"][0]["local"], "10.43.0.1",
+        addresses[0]["addr_info"][0]["local"],
+        format!("10.{octet}.0.1"),
         "the host's address"
     );
     assert_eq!(engine.bridges().serving(), ["lab"]);
@@ -151,7 +218,7 @@ fn a_vm_on_a_host_only_network_gets_an_address_on_the_bridge() {
     };
     assert_eq!(
         lease.ip,
-        Ipv4Addr::new(10, 43, 0, 2),
+        Ipv4Addr::new(10, octet, 0, 2),
         "the host's .1 is never given"
     );
     vm.power_off().unwrap();
@@ -160,7 +227,9 @@ fn a_vm_on_a_host_only_network_gets_an_address_on_the_bridge() {
     engine.prepare_networks(bundle.spec()).unwrap();
     let vm = launcher::start(&bundle, &engine.host).unwrap();
     vm.power_off().unwrap();
-    stop.store(true, Ordering::SeqCst);
+    // The helper keeps serving: the namespace goes when the test ends.
+    drop(stop);
+    engine
 }
 
 #[test]

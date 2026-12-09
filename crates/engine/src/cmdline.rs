@@ -470,13 +470,10 @@ fn network(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
                     object.insert("netdev".into(), json!(id));
                 }
             }
-            NetworkAttachment::NatNetwork { .. } => {
-                return Err(CmdlineError::NotYet("Shared NAT networking"));
-            }
             NetworkAttachment::Bridged { .. } => {
                 return Err(CmdlineError::NotYet("Bridged networking"));
             }
-            NetworkAttachment::HostOnly { .. } => {
+            NetworkAttachment::HostOnly { .. } | NetworkAttachment::NatNetwork { .. } => {
                 // The adapter's own tap, made by the network helper on the network's
                 // bridge before QEMU starts (`crate::bridges`).
                 args.push("-netdev");
@@ -662,15 +659,17 @@ mod tests {
     }
 
     #[test]
-    fn host_only_adapters_open_their_own_tap() {
-        let spec =
-            spec_with(|v| v["nics"][0]["network"] = json!({"mode": "host-only", "network": "lab"}));
-        let args = args_for(&spec, &firmware(false), Accel::Kvm).unwrap();
-        let tap = net::interfaces::adapter_tap(&spec.id, "net0");
-        assert_eq!(
-            values(&args, "-netdev"),
-            [format!("tap,id=net0,ifname={tap},script=no,downscript=no")]
-        );
+    fn host_only_and_nat_network_adapters_open_their_own_tap() {
+        for mode in ["host-only", "nat-network"] {
+            let spec =
+                spec_with(|v| v["nics"][0]["network"] = json!({"mode": mode, "network": "lab"}));
+            let args = args_for(&spec, &firmware(false), Accel::Kvm).unwrap();
+            let tap = net::interfaces::adapter_tap(&spec.id, "net0");
+            assert_eq!(
+                values(&args, "-netdev"),
+                [format!("tap,id=net0,ifname={tap},script=no,downscript=no")]
+            );
+        }
     }
 
     #[test]
@@ -923,22 +922,13 @@ mod tests {
 
     #[test]
     fn networks_still_to_come_are_refused_clearly() {
-        for (network, what) in [
-            (
-                json!({"mode": "bridged", "network": "office"}),
-                "Bridged networking",
-            ),
-            (
-                json!({"mode": "nat-network", "network": "lab"}),
-                "Shared NAT networking",
-            ),
-        ] {
-            let spec = spec_with(|v| v["nics"][0]["network"] = network);
-            assert_eq!(
-                args_for(&spec, &firmware(false), Accel::Kvm),
-                Err(CmdlineError::NotYet(what))
-            );
-        }
+        let spec = spec_with(|v| {
+            v["nics"][0]["network"] = json!({"mode": "bridged", "network": "office"});
+        });
+        assert_eq!(
+            args_for(&spec, &firmware(false), Accel::Kvm),
+            Err(CmdlineError::NotYet("Bridged networking"))
+        );
     }
 
     #[test]

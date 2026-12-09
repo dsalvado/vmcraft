@@ -104,7 +104,7 @@ pub fn unit_file() -> String {
     let program = program.display();
     format!(
         "[Unit]\n\
-         Description={DISPLAY_NAME} network helper (bridges, taps and its firewall table)\n\
+         Description={DISPLAY_NAME} network helper (bridges, taps and shared NAT)\n\
          Documentation={REPOSITORY}\n\
          \n\
          [Service]\n\
@@ -120,6 +120,8 @@ pub fn unit_file() -> String {
          PrivateTmp=yes\n\
          ProtectControlGroups=yes\n\
          ProtectKernelTunables=yes\n\
+         # Shared NAT turns IP forwarding on; every other kernel setting stays read-only.\n\
+         ReadWritePaths=/proc/sys/net/ipv4/ip_forward\n\
          ProtectClock=yes\n\
          ProtectHostname=yes\n\
          RestrictAddressFamilies=AF_UNIX AF_NETLINK\n\

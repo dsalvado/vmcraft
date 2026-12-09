@@ -5,15 +5,17 @@
 //! - makes and removes bridges named with vmcraft's prefix, with a host address;
 //! - makes persistent taps owned by the user who asks, on such a bridge, and removes
 //!   that user's own taps;
-//! - makes and removes vmcraft's own nftables table (`inet vmcraft`).
+//! - shares the host's connection with such a bridge (NAT) through vmcraft's own
+//!   nftables table (`inet vmcraft`, [`firewall`]), turning IP forwarding on.
 //!
 //! Every request is checked first ([`service`]): interface names must carry vmcraft's
 //! prefix and be of the expected kind, addresses must be private. Then polkit decides
 //! (an [`service::Authority`]), for the process the kernel says is on the other end of
 //! the socket ([`server::peer_of`]); nothing in a request says who is asking. Then `ip`
-//! or `nft` run with fixed arguments, without a shell ([`system`]).
+//! , `nft` or `sysctl` run with fixed arguments, without a shell ([`system`]).
 
 pub mod client;
+pub mod firewall;
 pub mod install;
 pub mod names;
 pub mod proto;

@@ -356,11 +356,11 @@ fn edit(engine: &mut Engine, params: &Params) -> Output {
 }
 
 /// What a changed or deleted network leaves on the host: its DHCP server stops (unless
-/// a running VM uses it; the change then applies once they stop), and a host-only
-/// network's kept bridge goes when the subnet changes or the network is deleted.
+/// a running VM uses it; the change then applies once they stop), and a host-only or
+/// NAT network's kept bridge (with its NAT) goes when the subnet changes or the network is deleted.
 /// Returns a warning when the bridge couldn't be removed.
 fn apply_change(engine: &mut Engine, before: &Network, after: Option<&Network>) -> Option<String> {
-    if before.mode != Mode::HostOnly || engine.network_in_use(&before.name) {
+    if !matches!(before.mode, Mode::HostOnly | Mode::Nat) || engine.network_in_use(&before.name) {
         return None;
     }
     let settings_changed =

@@ -34,6 +34,10 @@ impl Runner for Nothing {
     fn run(&self, _: Program, _: &[String]) -> Result<String, String> {
         Ok(String::new())
     }
+
+    fn run_input(&self, _: Program, _: &[String], _: &str) -> Result<String, String> {
+        Ok(String::new())
+    }
 }
 
 /// Serves `service` on a socket in `dir` until the returned flag is set.
@@ -60,7 +64,7 @@ fn requests_and_refusals_travel_over_the_socket() {
 
     let hello = client.call(&Request::Hello).unwrap();
     assert_eq!(hello["helper"], "vmcraft-netd");
-    assert_eq!(hello["protocol"], 1);
+    assert_eq!(hello["protocol"], 2);
     let made = client
         .call(&Request::TapCreate {
             name: "vmct-x".into(),
@@ -70,7 +74,9 @@ fn requests_and_refusals_travel_over_the_socket() {
     // The owner is whoever is on the other end of the socket: this test.
     assert_eq!(made["owner"], json!(nix::unistd::getuid().as_raw()));
     assert!(matches!(
-        client.call(&Request::FirewallCreate),
+        client.call(&Request::NatEnable {
+            name: "vmcb-x".into()
+        }),
         Err(ClientError::Denied(_))
     ));
     assert!(matches!(
@@ -167,7 +173,7 @@ fn real_bridges_taps_and_tables_in_a_namespace() {
     assert_eq!(
         listed["interfaces"],
         json!([
-            {"name": "vmcbr-t", "kind": "bridge"},
+            {"name": "vmcbr-t", "kind": "bridge", "nat": false},
             {"name": "vmct-t", "kind": "tap", "owner": 0}
         ])
     );
@@ -185,13 +191,73 @@ fn real_bridges_taps_and_tables_in_a_namespace() {
         Err(ClientError::Failed(_))
     ));
 
-    client.call(&Request::FirewallCreate).unwrap();
-    let tables = SystemRunner
-        .run(Program::Nft, &["list".into(), "tables".into()])
+    // Shared NAT: the table the real nft loaded, and forwarding on (in this
+    // namespace only).
+    let shared = client
+        .call(&Request::NatEnable {
+            name: "vmcbr-t".into(),
+        })
         .unwrap();
-    assert!(tables.contains("table inet vmcraft"), "{tables}");
-    client.call(&Request::FirewallDelete).unwrap();
-    client.call(&Request::FirewallDelete).unwrap();
+    assert_eq!(shared["blocked_by"], json!([]));
+    let table = SystemRunner
+        .run(
+            Program::Nft,
+            &[
+                "list".into(),
+                "table".into(),
+                "inet".into(),
+                "vmcraft".into(),
+            ],
+        )
+        .unwrap();
+    assert!(
+        table.contains("ip saddr 10.77.0.0/24 oifname != \"vmcbr-t\" masquerade"),
+        "{table}"
+    );
+    assert_eq!(
+        std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
+            .unwrap()
+            .trim(),
+        "1"
+    );
+    assert_eq!(
+        client.call(&Request::List).unwrap()["interfaces"][0]["nat"],
+        true
+    );
+    // Loading it again replaces it rather than adding to it.
+    client
+        .call(&Request::NatEnable {
+            name: "vmcbr-t".into(),
+        })
+        .unwrap();
+    let again = SystemRunner
+        .run(
+            Program::Nft,
+            &[
+                "list".into(),
+                "table".into(),
+                "inet".into(),
+                "vmcraft".into(),
+            ],
+        )
+        .unwrap();
+    assert_eq!(again, table);
+    // Another firewall dropping forwarded traffic is reported.
+    let other = "table ip filter {\n chain FORWARD {\n type filter hook forward priority 0; policy drop;\n }\n}\n";
+    SystemRunner
+        .run_input(Program::Nft, &["-f".into(), "-".into()], other)
+        .unwrap();
+    let shared = client
+        .call(&Request::NatEnable {
+            name: "vmcbr-t".into(),
+        })
+        .unwrap();
+    assert_eq!(shared["blocked_by"], json!(["ip filter FORWARD"]));
+    client
+        .call(&Request::NatDisable {
+            name: "vmcbr-t".into(),
+        })
+        .unwrap();
     let tables = SystemRunner
         .run(Program::Nft, &["list".into(), "tables".into()])
         .unwrap();

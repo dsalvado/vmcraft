@@ -72,7 +72,7 @@ pub const SETUP_ITEMS: &[(&str, &str, &str)] = &[
     (
         "network-helper",
         "Network helper",
-        "A small program, copied to /opt/vmcraft/bin. It is the only part of vmcraft that runs as root, and it can do only three things: make and remove vmcraft's own network bridges, make network connections (taps) for your VMs, and keep vmcraft's own firewall table.",
+        "A small program, copied to /opt/vmcraft/bin. It is the only part of vmcraft that runs as root, and it can do only three things: make and remove vmcraft's own network bridges, make network connections (taps) for your VMs, and share this computer's connection with vmcraft's NAT networks, through vmcraft's own firewall table.",
     ),
     (
         "service",
