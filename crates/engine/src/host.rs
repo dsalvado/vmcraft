@@ -82,6 +82,25 @@ impl Host {
         }
     }
 
+    /// The folder of private networks' switch sockets ([`crate::switches`]).
+    pub fn switch_dir(&self) -> PathBuf {
+        self.runtime_root.join("networks")
+    }
+
+    /// The socket of private network `network`'s switch. Network names are checked
+    /// ([`spec::is_network_name`]), so this stays inside [`Self::switch_dir`].
+    pub fn switch_socket(&self, network: &str) -> PathBuf {
+        self.switch_dir().join(format!("{network}.sock"))
+    }
+
+    /// Where network `network`'s DHCP leases are kept: in a `leases` folder beside the
+    /// network registry, so addresses last across restarts of the host.
+    pub fn leases_path(&self, network: &str) -> PathBuf {
+        self.networks
+            .with_file_name("leases")
+            .join(format!("{network}.json"))
+    }
+
     /// KVM runs guests of the host's own architecture only.
     pub fn accel_for(&self, arch: Arch) -> Accel {
         let native = match arch {

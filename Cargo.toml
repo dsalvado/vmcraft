@@ -19,6 +19,7 @@ bundle = { path = "crates/bundle" }
 qmp = { path = "crates/qmp" }
 net = { path = "crates/net" }
 dhcp = { path = "crates/dhcp" }
+switch = { path = "crates/switch" }
 engine = { path = "crates/engine" }
 agent = { path = "crates/agent" }
 ui-egui = { path = "crates/ui-egui" }

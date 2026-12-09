@@ -618,6 +618,9 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
     if engine.is_running(&id) {
         return Err(CommandError::Disabled("The VM is already running.".into()));
     }
+    engine
+        .prepare_networks(bundle.spec())
+        .map_err(CommandError::failed)?;
     if bundle.suspended().map_err(CommandError::failed)?.is_some() {
         let mut vm = launcher::resume(&bundle, &engine.host).map_err(CommandError::failed)?;
         // The saved state goes before the guest runs, so it is never loaded twice: once

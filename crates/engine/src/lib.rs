@@ -7,6 +7,7 @@
 //! - [`launcher`]: starting and stopping a VM.
 //! - [`disk`]: creating disk images.
 //! - [`library`]: the VMs the user has opened or made.
+//! - [`switches`]: the switches of private networks.
 
 pub mod clone;
 pub mod cmdline;
@@ -21,6 +22,8 @@ pub mod launcher;
 pub mod library;
 pub mod linked;
 pub mod snapshot;
+#[cfg(unix)]
+pub mod switches;
 pub mod template;
 
 #[cfg(unix)]
@@ -28,18 +31,21 @@ pub use engine_state::Engine;
 
 #[cfg(unix)]
 mod engine_state {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
+    use spec::VmSpec;
     use uuid::Uuid;
 
     use crate::host::Host;
-    use crate::launcher::RunningVm;
+    use crate::launcher::{LaunchError, RunningVm};
+    use crate::switches::Switches;
 
     /// The state commands run against: this host, and the VMs it is running.
     #[derive(Debug)]
     pub struct Engine {
         pub host: Host,
         running: HashMap<Uuid, RunningVm>,
+        switches: Switches,
     }
 
     impl Engine {
@@ -47,6 +53,7 @@ mod engine_state {
             Self {
                 host,
                 running: HashMap::new(),
+                switches: Switches::default(),
             }
         }
 
@@ -70,6 +77,17 @@ mod engine_state {
         /// How many VMs this engine is running.
         pub fn running_count(&self) -> usize {
             self.running.len()
+        }
+
+        /// Starts the switches of the private networks `spec` uses, if not running.
+        /// Call before starting the VM.
+        pub fn prepare_networks(&mut self, spec: &VmSpec) -> Result<(), LaunchError> {
+            self.switches.ensure(&self.host, spec)
+        }
+
+        /// The private networks' switches this engine runs.
+        pub fn switches(&self) -> &Switches {
+            &self.switches
         }
 
         pub(crate) fn running_mut(&mut self, id: &Uuid) -> Option<&mut RunningVm> {
@@ -98,9 +116,11 @@ mod engine_state {
             for (_, vm) in self.running.drain() {
                 let _ = vm.power_off();
             }
+            self.switches.stop_all();
         }
 
-        /// Forgets VMs whose QEMU has exited (the guest shut down), returning their ids.
+        /// Forgets VMs whose QEMU has exited (the guest shut down), returning their ids,
+        /// and stops switches nothing uses any more.
         pub fn reap_exited(&mut self) -> Vec<Uuid> {
             let exited: Vec<Uuid> = self
                 .running
@@ -110,6 +130,12 @@ mod engine_state {
             for id in &exited {
                 self.running.remove(id);
             }
+            let in_use: HashSet<String> = self
+                .running
+                .values()
+                .flat_map(|vm| vm.private_networks().iter().cloned())
+                .collect();
+            self.switches.stop_idle(&in_use);
             exited
         }
     }

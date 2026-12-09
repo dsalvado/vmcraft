@@ -52,6 +52,10 @@ pub struct Launch<'a> {
     pub qmp_socket: PathBuf,
     /// The guest agent's socket: the host end of its virtio-serial port.
     pub agent_socket: PathBuf,
+    /// The folder of private networks' switch sockets ([`crate::host::Host::switch_dir`]).
+    pub switch_dir: PathBuf,
+    /// The installed QEMU's version, for options that were renamed.
+    pub qemu_version: Option<(u32, u32)>,
     pub accel: Accel,
     /// Run QEMU under its seccomp sandbox.
     pub sandbox: bool,
@@ -143,7 +147,7 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     args.push("chardev=qmp,mode=control");
 
     storage(&mut args, launch)?;
-    network(&mut args, spec)?;
+    network(&mut args, launch)?;
     guest_agent(&mut args, launch)?;
     tpm(&mut args, launch)?;
     Ok(args.0)
@@ -425,7 +429,23 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
     Ok(())
 }
 
-fn network(args: &mut Args, spec: &VmSpec) -> Result<(), CmdlineError> {
+/// A private network's adapter: a client of the network's switch, reconnecting every
+/// second if the switch restarts.
+fn stream(id: &str, launch: &Launch<'_>, network: &str) -> Result<String, CmdlineError> {
+    let socket = launch.switch_dir.join(format!("{network}.sock"));
+    // QEMU 9.2 renamed `reconnect` (seconds) to `reconnect-ms`.
+    let reconnect = match launch.qemu_version {
+        Some(version) if version >= (9, 2) => "reconnect-ms=1000",
+        _ => "reconnect=1",
+    };
+    Ok(format!(
+        "stream,id={id},server=off,addr.type=unix,addr.path={},{reconnect}",
+        escape(utf8(&socket)?)
+    ))
+}
+
+fn network(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
+    let spec = launch.spec;
     for (index, nic) in spec.nics.iter().enumerate() {
         let id = nic.id.as_str();
         let driver = match nic.model {
@@ -459,8 +479,12 @@ fn network(args: &mut Args, spec: &VmSpec) -> Result<(), CmdlineError> {
             NetworkAttachment::HostOnly { .. } => {
                 return Err(CmdlineError::NotYet("Host-only networking"));
             }
-            NetworkAttachment::Private { .. } => {
-                return Err(CmdlineError::NotYet("Private networking"));
+            NetworkAttachment::Private { network } => {
+                args.push("-netdev");
+                args.push(stream(id, launch, network)?);
+                if let Some(object) = device.as_object_mut() {
+                    object.insert("netdev".into(), json!(id));
+                }
             }
         }
         args.json("-device", &device);
@@ -541,6 +565,8 @@ mod tests {
             tpm_socket: Some("/run/vm,1/swtpm.sock".into()),
             qmp_socket: "/run/vm,1/qmp.sock".into(),
             agent_socket: "/run/vm,1/agent.sock".into(),
+            switch_dir: "/run/vm,1/networks".into(),
+            qemu_version: Some((8, 2)),
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -624,6 +650,34 @@ mod tests {
             values(&args, "-netdev"),
             ["user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=udp:0.0.0.0:5353-:53"]
         );
+    }
+
+    #[test]
+    fn private_adapters_join_their_networks_switch() {
+        let spec =
+            spec_with(|v| v["nics"][0]["network"] = json!({"mode": "private", "network": "lab"}));
+        let uefi = firmware(false);
+        let mut launch = launch_for(&spec, &uefi);
+        let netdevs = |launch: &Launch<'_>| -> Vec<String> {
+            let args: Vec<String> = qemu_args(launch)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect();
+            values(&args, "-netdev")
+                .into_iter()
+                .map(String::from)
+                .collect()
+        };
+        // The comma in the runtime path is doubled, so it can't start a new option.
+        assert_eq!(
+            netdevs(&launch),
+            [
+                "stream,id=net0,server=off,addr.type=unix,addr.path=/run/vm,,1/networks/lab.sock,reconnect=1"
+            ]
+        );
+        launch.qemu_version = Some((9, 2));
+        assert!(netdevs(&launch)[0].ends_with(",reconnect-ms=1000"));
     }
 
     #[test]
@@ -724,6 +778,8 @@ mod tests {
             tpm_socket: Some("/run/swtpm.sock".into()),
             qmp_socket: "/run/qmp.sock".into(),
             agent_socket: "/run/agent.sock".into(),
+            switch_dir: "/run/vm,1/networks".into(),
+            qemu_version: Some((8, 2)),
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -805,6 +861,8 @@ mod tests {
             tpm_socket: Some("/run/swtpm.sock".into()),
             qmp_socket: "/run/qmp.sock".into(),
             agent_socket: "/run/agent.sock".into(),
+            switch_dir: "/run/vm,1/networks".into(),
+            qemu_version: Some((8, 2)),
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -843,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn networks_from_m2_are_refused_clearly() {
+    fn networks_still_to_come_are_refused_clearly() {
         for (network, what) in [
             (
                 json!({"mode": "bridged", "network": "office"}),
@@ -856,10 +914,6 @@ mod tests {
             (
                 json!({"mode": "host-only", "network": "lab"}),
                 "Host-only networking",
-            ),
-            (
-                json!({"mode": "private", "network": "lab"}),
-                "Private networking",
             ),
         ] {
             let spec = spec_with(|v| v["nics"][0]["network"] = network);

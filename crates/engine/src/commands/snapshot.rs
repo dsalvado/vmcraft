@@ -185,8 +185,10 @@ fn revert_to(engine: &mut Engine, params: &Params) -> Output {
         );
     }
     if let Some(memory) = reverted.memory {
-        let started =
-            launcher::start_from_state(&bundle, &engine.host, &memory).and_then(|mut vm| {
+        let started = engine
+            .prepare_networks(bundle.spec())
+            .and_then(|()| launcher::start_from_state(&bundle, &engine.host, &memory))
+            .and_then(|mut vm| {
                 vm.cont()?;
                 Ok(vm)
             });

@@ -2374,12 +2374,14 @@ name = "engine"
 version = "0.1.0"
 dependencies = [
  "bundle",
+ "dhcp",
  "net",
  "qmp",
  "release-verify",
  "serde",
  "serde_json",
  "spec",
+ "switch",
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
@@ -5953,6 +5955,15 @@ checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
 dependencies = [
  "kurbo",
  "siphasher",
+]
+
+[[package]]
+name = "switch"
+version = "0.1.0"
+dependencies = [
+ "dhcp",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

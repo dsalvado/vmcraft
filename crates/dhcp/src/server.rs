@@ -29,6 +29,20 @@ pub enum ConfigError {
     ZeroLease,
 }
 
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Prefix => "the subnet must be between /16 and /30",
+            Self::NotANetworkAddress => "the subnet's address has host bits set",
+            Self::ServerOutside => "the server's address is not a host address in the subnet",
+            Self::RouterOutside => "the router's address is not a host address in the subnet",
+            Self::ZeroLease => "leases can't last zero seconds",
+        })
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
 /// What the server hands out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {

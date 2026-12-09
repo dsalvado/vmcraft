@@ -574,3 +574,63 @@ fn a_busy_forwarded_port_is_reported_and_nothing_is_left_running() {
     let vm = launcher::start(&bundle, &host).unwrap();
     vm.power_off().unwrap();
 }
+
+#[test]
+#[ignore = "needs QEMU and its iPXE boot ROMs; run with --ignored"]
+fn a_vm_on_a_private_network_gets_an_address_from_the_switch() {
+    use engine::switches::Switches;
+    use net::{Mode, Network, Networks, Subnet};
+
+    let dir = TempDir::new().unwrap();
+    // A BIOS VM with an empty disk: the firmware finds nothing to boot and tries the
+    // network, so the adapter's iPXE ROM asks for an address, as a guest would.
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+            v["nics"][0]["network"] = json!({"mode": "private", "network": "lab"});
+        }),
+    );
+    Networks::update(&host.networks, |networks| {
+        networks.add(Network {
+            name: "lab".into(),
+            mode: Mode::Private,
+            subnet: Some(Subnet::new(std::net::Ipv4Addr::new(10, 42, 0, 0), 24)?),
+            dhcp: true,
+            host_adapter: None,
+        })
+    })
+    .unwrap();
+    let mut switches = Switches::default();
+    switches.ensure(&host, bundle.spec()).unwrap();
+    let vm = launcher::start(&bundle, &host).unwrap();
+
+    let switch = switches.get("lab").unwrap();
+    let mac = bundle.spec().nics[0].mac.to_string();
+    let start = std::time::Instant::now();
+    let lease = loop {
+        if let Some(lease) = switch
+            .leases()
+            .into_iter()
+            .find(|l| l.mac == mac && l.bound)
+        {
+            break lease;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "no address acknowledged; leases: {:?}",
+            switch.leases()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(lease.ip, std::net::Ipv4Addr::new(10, 42, 0, 2));
+    assert_eq!(switch.ports(), 1, "QEMU is connected");
+    vm.power_off().unwrap();
+    assert_eq!(
+        switch::load_leases(&host.leases_path("lab")),
+        switch.leases(),
+        "the lease is saved"
+    );
+}

@@ -70,6 +70,8 @@ pub enum LaunchError {
     OtherDevices,
     #[error(transparent)]
     Agent(#[from] GaError),
+    #[error("{0}")]
+    Network(String),
     #[error("{TEMPLATE}")]
     Template,
     #[error(transparent)]
@@ -100,6 +102,8 @@ pub struct RunningVm {
     /// Each disk's id and the QEMU node at the top of its chain: the image the VM writes
     /// to. A snapshot of the running VM puts a new node on top.
     disk_nodes: Vec<(String, String)>,
+    /// The private networks the VM's adapters are on.
+    private_networks: Vec<String>,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
@@ -214,6 +218,8 @@ fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, Lau
         tpm_socket: spec.tpm.then(|| tpm_socket.clone()),
         qmp_socket: qmp_socket.clone(),
         agent_socket,
+        switch_dir: host.switch_dir(),
+        qemu_version: host.qemu_version,
         accel: host.accel_for(spec.arch),
         sandbox: host.sandbox,
         incoming,
@@ -255,6 +261,9 @@ fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, Lau
         qmp,
         runtime_dir,
         disk_nodes,
+        private_networks: crate::switches::private_networks(spec)
+            .into_iter()
+            .collect(),
         _lock: lock,
     })
 }
@@ -281,6 +290,11 @@ impl RunningVm {
     }
 
     /// QEMU's process id.
+    /// The private networks the VM's adapters are on.
+    pub fn private_networks(&self) -> &[String] {
+        &self.private_networks
+    }
+
     pub fn pid(&self) -> u32 {
         self.qemu.id()
     }

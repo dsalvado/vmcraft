@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), planned `apps/web` | everything above |
@@ -140,8 +140,39 @@ only. `vm.forward-add` also refuses host ports below
 second forward on the same protocol, address and port. `vm.forward-remove` asks for
 the address when two forwards share a port. Only the
 library's current specs count as users: a snapshot whose spec names a deleted network
-fails clearly when reverted and started. Launching an adapter on a named network is
-still refused as coming later (M2.5 to M2.8).
+fails clearly when reverted and started. Launching an adapter on a shared NAT,
+host-only or bridged network is still refused as coming later (M2.6 to M2.8).
+
+### Private networks
+
+A private network needs no root: it is an Ethernet switch inside the vmcraft process
+that starts the VM (the host agent, normally), from the `switch` crate (low layer). It
+listens on `<runtime folder>/networks/<name>.sock` (mode 0600), and each adapter joins
+with `-netdev stream,server=off,addr.type=unix,...,reconnect=1` (`reconnect-ms=1000` on
+QEMU 9.2 and later), whose framing is a 4-byte big-endian length and the frame. The
+switch learns source addresses (4096 at most, forgotten after 5 minutes unseen), sends
+frames for a known address to its port and floods the rest, and never sends a frame
+back to its sender. Every guest is hostile: frames are 14 bytes to 64 KiB (a bad length
+disconnects that port only), 256 ports at most, each port has a queue of 512 frames
+and drops what doesn't fit, and frames from group addresses or claiming the DHCP
+server's MAC are dropped.
+
+When the network has a subnet and DHCP on, the DHCP server (above) is one more host on
+the switch, at the subnet's first address with the locally administered MAC
+`02:76:6d:63:00:01`; it also answers ARP for its address so renewals reach it. Replies
+go to the asking port only. Leases are saved on every change to
+`leases/<name>.json` beside the network registry (mode 0600, written in one step, read
+back with a 1 MiB cap), so a VM keeps its address across restarts. Private networks
+have no router and no DNS.
+
+`engine::switches` runs them: `Engine::prepare_networks` (called by `vm.power-on` and
+by reverting to a snapshot with memory) checks each private network the VM uses
+against the registry (it must exist and be private) and starts its switch if none
+runs. `<name>.lock` beside the socket is held while a process runs the switch, so a
+second vmcraft process uses the running one. Reaping stops a switch once no adapter is
+connected and no VM of this process uses it; stopping the agent stops them all. A
+network's settings are read when its switch starts, so an edit applies once its VMs
+have all stopped.
 
 ### DHCP
 

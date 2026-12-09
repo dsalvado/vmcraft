@@ -1,0 +1,22 @@
+[package]
+name = "switch"
+description = "A user-space Ethernet switch for private networks, joined by QEMU over a Unix socket, with vmcraft's DHCP server on it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+layer = "low"
+
+[dependencies]
+dhcp.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
