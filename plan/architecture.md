@@ -10,10 +10,10 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
-| app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), planned `apps/web` | everything above |
+| app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
 | tool | `xtask` | anything; nothing depends on it |
 
 Crates marked `wasm = true` in `[package.metadata]` are built for
@@ -193,6 +193,45 @@ and reload the lease table (bad records skipped), which address display (M2.9) r
 no fragments, IPv4 and UDP checksums checked) and builds reply frames; `answer_frame`
 also drops a frame whose sender isn't the MAC named inside. Random-input tests run
 20,000 damaged messages and frames through the parsers.
+
+### Network helper
+
+Bridges, taps and firewall rules need root, so they are made by `vmcraft-netd`
+(`apps/netd`, over the `netd` crate), the one part of vmcraft that runs as root. The
+host agent stays unprivileged and asks it. It listens on `/run/vmcraft-netd/netd.sock`
+(mode 0666: anyone may ask, polkit decides), one JSON object a line each way:
+`hello` and `list` need no permission; `tap.create` and `tap.delete` need the polkit
+action `<app id>.network.attach` (allowed for the person at the computer);
+`bridge.create`, `bridge.delete`, `firewall.create` and `firewall.delete` need
+`<app id>.network.configure` (an administrator's password, kept for a few minutes).
+
+Who asks comes from the socket, never the request: the kernel's peer credentials
+(`SO_PEERCRED`, via `nix`) and the process's start time from `/proc`, read when the
+connection opens and given to polkit's `CheckAuthorization` as a `unix-process`
+subject (over the system bus with `zbus`). Every request is checked before polkit is
+asked, so a malformed one never prompts: interface names must have vmcraft's prefix
+(`branding::INTERFACE_PREFIX`, `vmc`; at most 15 characters of `a-z0-9-`), and must be
+of the expected kind in sysfs (a bridge, or a tap); bridge addresses must be private
+IPv4 host addresses (/16 to /30). Taps are owned by the caller's uid, and only their
+owner (or root) may delete them. At most 64 bridges and 256 taps a user. Then `ip` or
+`nft` (found in the system folders, never through `PATH`) run with fixed arguments,
+no shell and an empty environment, one change at a time; when a later step fails, the
+interface just made is removed. The firewall table is `inet vmcraft` only.
+
+`vmcraft-netd install` copies the program to `/opt/vmcraft/bin`, writes
+`vmcraft-netd.service` (only `CAP_NET_ADMIN`, `ProtectSystem=strict`, netlink and Unix
+sockets only, and more) and the polkit policy, then enables and restarts the service;
+`--root DIR` writes under a test folder instead. `uninstall` reverses it. The engine's
+`host.setup-status` lists what the setup installs with an explanation of each, and
+whether the helper answers; `host.setup` copies the helper into the private runtime
+folder (root can't read inside an AppImage's mount) and runs `pkexec <copy> install`,
+reporting a refused password plainly. The first-run screen that shows these is part of
+M2.11.
+
+Tests use a fake polkit and a fake `ip`/`nft` against a sysfs-like folder; one ignored
+test re-runs itself inside new user, mount and network namespaces (`unshare -rnm`,
+with a fresh sysfs) and drives the real `ip` and `nft` there, never on the host's own
+network; another asks the real polkit about the test process.
 
 ## VM bundles
 

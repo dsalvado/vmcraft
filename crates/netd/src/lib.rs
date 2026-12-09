@@ -1,0 +1,26 @@
+//! vmcraft's privileged network helper, minus its program: the protocol, the checks,
+//! and the fixed steps it runs.
+//!
+//! The helper is the one part of vmcraft that runs as root. It does only this:
+//! - makes and removes bridges named with vmcraft's prefix, with a host address;
+//! - makes persistent taps owned by the user who asks, on such a bridge, and removes
+//!   that user's own taps;
+//! - makes and removes vmcraft's own nftables table (`inet vmcraft`).
+//!
+//! Every request is checked first ([`service`]): interface names must carry vmcraft's
+//! prefix and be of the expected kind, addresses must be private. Then polkit decides
+//! (an [`service::Authority`]), for the process the kernel says is on the other end of
+//! the socket ([`server::peer_of`]); nothing in a request says who is asking. Then `ip`
+//! or `nft` run with fixed arguments, without a shell ([`system`]).
+
+pub mod client;
+pub mod install;
+pub mod names;
+pub mod proto;
+pub mod server;
+pub mod service;
+pub mod system;
+
+pub use client::{Client, ClientError};
+pub use proto::{Reply, Request};
+pub use service::{Action, Authority, Peer, Service};

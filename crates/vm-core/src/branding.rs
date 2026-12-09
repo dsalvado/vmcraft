@@ -22,6 +22,17 @@ pub const URL_SCHEME: &str = "vmcraft";
 /// Extension of a VM bundle folder (for example `Windows 11.vmcraft`).
 pub const BUNDLE_EXTENSION: &str = "vmcraft";
 
+/// Prefix of the host network interfaces vmcraft makes (bridges and taps). The network
+/// helper touches no other interface. Kept short: Linux allows 15 characters a name.
+pub const INTERFACE_PREFIX: &str = "vmc";
+
+/// Name of the privileged network helper: its program (`vmcraft-netd`) and systemd
+/// service.
+pub const NETWORK_HELPER: &str = "vmcraft-netd";
+
+/// Where the network helper is installed (`/opt/vmcraft`).
+pub const INSTALL_DIR: &str = "/opt/vmcraft";
+
 /// Where the source code and releases live.
 pub const REPOSITORY: &str = "https://github.com/dsalvado/vmcraft";
 

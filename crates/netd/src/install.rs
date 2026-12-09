@@ -1,0 +1,214 @@
+//! Installing the helper: its program, a systemd service and a polkit policy.
+//!
+//! The files go under a root folder (`/` for real; tests use a temp folder). The
+//! service gets only `CAP_NET_ADMIN` and a read-only view of the system.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use vm_core::branding::{APP_ID, DISPLAY_NAME, INSTALL_DIR, NETWORK_HELPER, REPOSITORY};
+
+use crate::service::Action;
+
+/// The helper's socket while its service runs.
+pub fn socket_path() -> PathBuf {
+    PathBuf::from(format!("/run/{NETWORK_HELPER}/netd.sock"))
+}
+
+/// Where each installed file goes, under `root`.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    root: PathBuf,
+}
+
+impl Layout {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    fn under(&self, path: &str) -> PathBuf {
+        self.root.join(path.trim_start_matches('/'))
+    }
+
+    /// The program's path once installed, outside any test root.
+    pub fn program_target() -> PathBuf {
+        Path::new(INSTALL_DIR).join("bin").join(NETWORK_HELPER)
+    }
+
+    pub fn program(&self) -> PathBuf {
+        self.under(&Self::program_target().to_string_lossy())
+    }
+
+    pub fn unit(&self) -> PathBuf {
+        self.under(&format!("/etc/systemd/system/{NETWORK_HELPER}.service"))
+    }
+
+    pub fn policy(&self) -> PathBuf {
+        self.under(&format!(
+            "/usr/share/polkit-1/actions/{APP_ID}.network.policy"
+        ))
+    }
+
+    /// Copies `program` and writes the service and policy files.
+    pub fn install(&self, program: &Path) -> io::Result<Vec<PathBuf>> {
+        let bytes = fs::read(program)?;
+        write_file(&self.program(), &bytes, 0o755)?;
+        write_file(&self.unit(), unit_file().as_bytes(), 0o644)?;
+        write_file(&self.policy(), policy_file().as_bytes(), 0o644)?;
+        Ok(vec![self.program(), self.unit(), self.policy()])
+    }
+
+    /// Removes the files [`Self::install`] wrote, returning those that were there.
+    pub fn uninstall(&self) -> io::Result<Vec<PathBuf>> {
+        let mut removed = Vec::new();
+        for path in [self.unit(), self.policy(), self.program()] {
+            match fs::remove_file(&path) {
+                Ok(()) => removed.push(path),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(removed)
+    }
+}
+
+/// Writes `bytes` to `path` in one step (a new file renamed over it), with `mode`.
+fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("new");
+    let _ = fs::remove_file(&temporary);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    // The umask may have taken bits away.
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
+    fs::rename(&temporary, path)
+}
+
+/// The systemd service.
+pub fn unit_file() -> String {
+    let program = Layout::program_target();
+    let program = program.display();
+    format!(
+        "[Unit]\n\
+         Description={DISPLAY_NAME} network helper (bridges, taps and its firewall table)\n\
+         Documentation={REPOSITORY}\n\
+         \n\
+         [Service]\n\
+         ExecStart={program} serve\n\
+         RuntimeDirectory={NETWORK_HELPER}\n\
+         RuntimeDirectoryMode=0755\n\
+         CapabilityBoundingSet=CAP_NET_ADMIN\n\
+         NoNewPrivileges=yes\n\
+         ProtectSystem=strict\n\
+         ProtectHome=yes\n\
+         PrivateTmp=yes\n\
+         ProtectControlGroups=yes\n\
+         ProtectKernelTunables=yes\n\
+         ProtectClock=yes\n\
+         ProtectHostname=yes\n\
+         RestrictAddressFamilies=AF_UNIX AF_NETLINK\n\
+         RestrictNamespaces=yes\n\
+         RestrictRealtime=yes\n\
+         RestrictSUIDSGID=yes\n\
+         LockPersonality=yes\n\
+         MemoryDenyWriteExecute=yes\n\
+         SystemCallArchitectures=native\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n"
+    )
+}
+
+/// The polkit actions: attaching VMs needs no password for the person at the
+/// computer; changing the host's networks asks for an administrator once in a while.
+pub fn policy_file() -> String {
+    let mut actions = String::new();
+    for action in Action::ALL {
+        let (description, message, active) = match action {
+            Action::Attach => (
+                "Connect virtual machines to virtual networks",
+                "Authentication is required to connect a virtual machine to a network",
+                "yes",
+            ),
+            Action::Configure => (
+                "Change virtual networks",
+                "Authentication is required to change this computer's virtual networks",
+                "auth_admin_keep",
+            ),
+        };
+        actions.push_str(&format!(
+            "  <action id=\"{id}\">\n    <description>{description}</description>\n    <message>{message}</message>\n    <defaults>\n      <allow_any>auth_admin</allow_any>\n      <allow_inactive>auth_admin</allow_inactive>\n      <allow_active>{active}</allow_active>\n    </defaults>\n  </action>\n",
+            id = action.id()
+        ));
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE policyconfig PUBLIC \"-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN\"\n \
+         \"http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd\">\n\
+         <policyconfig>\n  <vendor>{DISPLAY_NAME}</vendor>\n  <vendor_url>{REPOSITORY}</vendor_url>\n{actions}</policyconfig>\n"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn files_go_under_the_root_and_come_out_again() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let program = dir.path().join("netd-build");
+        fs::write(&program, b"#!fake").unwrap();
+        let layout = Layout::new(dir.path().join("root"));
+        let written = layout.install(&program).unwrap();
+        assert_eq!(written.len(), 3);
+        assert!(
+            written
+                .iter()
+                .all(|p| p.starts_with(dir.path().join("root")))
+        );
+        assert_eq!(fs::read(layout.program()).unwrap(), b"#!fake");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&layout.program()), 0o755);
+        assert_eq!(mode(&layout.unit()), 0o644);
+        assert!(
+            layout
+                .unit()
+                .ends_with("etc/systemd/system/vmcraft-netd.service")
+        );
+        // Installing again replaces the files.
+        layout.install(&program).unwrap();
+        assert_eq!(layout.uninstall().unwrap().len(), 3);
+        assert!(layout.uninstall().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_service_is_confined() {
+        let unit = unit_file();
+        assert!(unit.contains("ExecStart=/opt/vmcraft/bin/vmcraft-netd serve\n"));
+        assert!(unit.contains("CapabilityBoundingSet=CAP_NET_ADMIN\n"));
+        assert!(unit.contains("ProtectSystem=strict\n"));
+        assert!(unit.contains("RuntimeDirectory=vmcraft-netd\n"));
+    }
+
+    #[test]
+    fn the_policy_names_both_actions() {
+        let policy = policy_file();
+        for action in Action::ALL {
+            assert!(policy.contains(&format!("<action id=\"{}\">", action.id())));
+        }
+        assert!(policy.contains("<allow_active>yes</allow_active>"));
+        assert!(policy.contains("<allow_active>auth_admin_keep</allow_active>"));
+        assert_eq!(policy.matches("<action ").count(), 2);
+    }
+}

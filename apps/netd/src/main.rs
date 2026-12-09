@@ -1,0 +1,277 @@
+//! vmcraft's network helper, `vmcraft-netd`: the one part of vmcraft that runs as root.
+//!
+//! - `serve`: what its systemd service runs. Listens on `/run/vmcraft-netd/netd.sock`
+//!   for anyone, and asks polkit about every change, for the process on the other end.
+//! - `install`: copies itself to `/opt/vmcraft/bin` and writes its service and polkit
+//!   policy, then starts the service. The setup runs it through `pkexec`.
+//! - `uninstall`: stops the service and removes those files.
+
+use std::process::ExitCode;
+
+#[cfg(target_os = "linux")]
+fn main() -> ExitCode {
+    app::main()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> ExitCode {
+    eprintln!("The network helper runs on Linux only.");
+    ExitCode::FAILURE
+}
+
+#[cfg(target_os = "linux")]
+mod app {
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, ExitCode};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use netd::install::{Layout, socket_path};
+    use netd::system::SystemRunner;
+    use netd::{Action, Authority, Peer, Service};
+    use vm_core::branding::NETWORK_HELPER;
+    use zbus::zvariant::Value;
+
+    const PROGRAM: &str = env!("CARGO_BIN_NAME");
+
+    pub fn main() -> ExitCode {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let result = match args.as_slice() {
+            ["-V" | "--version"] => {
+                println!("{PROGRAM} {}", env!("CARGO_PKG_VERSION"));
+                Ok(())
+            }
+            [] | ["-h" | "--help"] => {
+                println!(
+                    "{PROGRAM}: vmcraft's network helper, the one part of vmcraft that runs as root.\n\n\
+                     Usage:\n  \
+                     {PROGRAM} serve                       (run by its systemd service)\n  \
+                     {PROGRAM} install [--root DIR] [--no-start]\n  \
+                     {PROGRAM} uninstall [--root DIR] [--no-stop]\n\n\
+                     It makes and removes only vmcraft's own bridges, taps and nftables table,\n\
+                     and asks polkit about every change."
+                );
+                Ok(())
+            }
+            ["serve"] => serve(),
+            ["install", rest @ ..] => {
+                options(rest, "--no-start").and_then(|(root, skip)| install(&root, skip))
+            }
+            ["uninstall", rest @ ..] => {
+                options(rest, "--no-stop").and_then(|(root, skip)| uninstall(&root, skip))
+            }
+            _ => Err(format!("unexpected arguments; see {PROGRAM} --help")),
+        };
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("{PROGRAM}: {problem}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    /// `--root DIR` and a skip flag, in any order.
+    fn options(args: &[&str], skip_flag: &str) -> Result<(PathBuf, bool), String> {
+        let mut root = PathBuf::from("/");
+        let mut skip = false;
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            match *arg {
+                "--root" => {
+                    root = PathBuf::from(args.next().ok_or("--root needs a folder")?);
+                    if !root.is_absolute() {
+                        return Err("--root needs an absolute path".into());
+                    }
+                }
+                flag if flag == skip_flag => skip = true,
+                other => return Err(format!("unexpected argument {other:?}")),
+            }
+        }
+        Ok((root, skip))
+    }
+
+    fn is_root() -> bool {
+        nix::unistd::geteuid().is_root()
+    }
+
+    fn serve() -> Result<(), String> {
+        if !is_root() {
+            return Err("serve runs as root, from its systemd service".into());
+        }
+        let socket = socket_path();
+        if let Some(parent) = socket.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        match std::fs::remove_file(&socket) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", socket.display())),
+        }
+        let listener =
+            UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+        // Anyone may ask; polkit decides who is allowed.
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666))
+            .map_err(|e| format!("{}: {e}", socket.display()))?;
+        let polkit = Polkit::connect()?;
+        let service = Arc::new(Service::new(
+            Box::new(SystemRunner),
+            Box::new(polkit),
+            "/sys",
+        ));
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
+            .map_err(|e| format!("can't watch for SIGTERM: {e}"))?;
+        eprintln!("{PROGRAM}: listening on {}", socket.display());
+        netd::server::serve(&listener, &service, Path::new("/proc"), &stop);
+        let _ = std::fs::remove_file(&socket);
+        Ok(())
+    }
+
+    fn systemctl(args: &[&str]) -> Result<(), String> {
+        let program = ["/usr/bin/systemctl", "/bin/systemctl"]
+            .into_iter()
+            .map(Path::new)
+            .find(|p| p.is_file())
+            .ok_or("systemd's systemctl was not found")?;
+        let output = Command::new(program)
+            .args(args)
+            .output()
+            .map_err(|e| format!("can't run systemctl: {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "systemctl {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
+        }
+    }
+
+    fn install(root: &Path, no_start: bool) -> Result<(), String> {
+        let real = root == Path::new("/");
+        if real && !is_root() {
+            return Err("install needs root; the setup runs it through pkexec".into());
+        }
+        let program = std::env::current_exe().map_err(|e| format!("can't find myself: {e}"))?;
+        let written = Layout::new(root)
+            .install(&program)
+            .map_err(|e| format!("can't install: {e}"))?;
+        for path in &written {
+            println!("installed {}", path.display());
+        }
+        if real && !no_start {
+            let unit = format!("{NETWORK_HELPER}.service");
+            systemctl(&["daemon-reload"])?;
+            systemctl(&["enable", &unit])?;
+            // Restart, so a reinstall runs the new program.
+            systemctl(&["restart", &unit])?;
+            println!("started {unit}");
+        }
+        Ok(())
+    }
+
+    fn uninstall(root: &Path, no_stop: bool) -> Result<(), String> {
+        let real = root == Path::new("/");
+        if real && !is_root() {
+            return Err("uninstall needs root".into());
+        }
+        let unit = format!("{NETWORK_HELPER}.service");
+        if real && !no_stop {
+            // It may not be installed at all; removing the files still goes ahead.
+            let _ = systemctl(&["disable", "--now", &unit]);
+        }
+        let removed = Layout::new(root)
+            .uninstall()
+            .map_err(|e| format!("can't uninstall: {e}"))?;
+        for path in &removed {
+            println!("removed {}", path.display());
+        }
+        if real && !no_stop {
+            let _ = systemctl(&["daemon-reload"]);
+        }
+        Ok(())
+    }
+
+    /// polkit, over the system bus.
+    pub(crate) struct Polkit {
+        bus: zbus::blocking::Connection,
+    }
+
+    impl Polkit {
+        pub(crate) fn connect() -> Result<Self, String> {
+            let bus = zbus::blocking::Connection::system()
+                .map_err(|e| format!("can't reach the system bus for polkit: {e}"))?;
+            Ok(Self { bus })
+        }
+    }
+
+    /// polkit may ask the user for a password.
+    const ALLOW_USER_INTERACTION: u32 = 1;
+
+    impl Authority for Polkit {
+        fn allows(&self, peer: &Peer, action: Action) -> Result<bool, String> {
+            let uid = i32::try_from(peer.uid).map_err(|_| "uid out of range".to_owned())?;
+            let subject: HashMap<&str, Value<'_>> = HashMap::from([
+                ("pid", Value::U32(peer.pid)),
+                ("start-time", Value::U64(peer.start_time)),
+                ("uid", Value::I32(uid)),
+            ]);
+            let details: HashMap<&str, &str> = HashMap::new();
+            let reply = self
+                .bus
+                .call_method(
+                    Some("org.freedesktop.PolicyKit1"),
+                    "/org/freedesktop/PolicyKit1/Authority",
+                    Some("org.freedesktop.PolicyKit1.Authority"),
+                    "CheckAuthorization",
+                    &(
+                        ("unix-process", subject),
+                        action.id(),
+                        details,
+                        ALLOW_USER_INTERACTION,
+                        "",
+                    ),
+                )
+                .map_err(|e| e.to_string())?;
+            let (authorized, _challenge, _details): (bool, bool, HashMap<String, String>) =
+                reply.body().deserialize().map_err(|e| e.to_string())?;
+            Ok(authorized)
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use netd::{Action, Authority, Peer};
+
+    /// polkit is asked about this test process. The actions aren't installed on a
+    /// development machine, so polkit answers that it doesn't know them: proof that it
+    /// read the request, subject included, rather than rejecting its shape.
+    #[test]
+    #[ignore = "needs the system bus and polkit"]
+    fn polkit_reads_our_question() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let peer: Peer = netd::server::peer_of(&a, std::path::Path::new("/proc")).unwrap();
+        let polkit = super::app::Polkit::connect().unwrap();
+        match polkit.allows(&peer, Action::Attach) {
+            Err(e) => {
+                eprintln!("polkit: {e}");
+                assert!(e.contains("not registered"), "{e}");
+            }
+            Ok(answer) => {
+                // On a machine with the policy installed, polkit answers yes or no.
+                let _ = answer;
+            }
+        }
+    }
+}

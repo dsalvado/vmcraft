@@ -20,6 +20,7 @@ qmp = { path = "crates/qmp" }
 net = { path = "crates/net" }
 dhcp = { path = "crates/dhcp" }
 switch = { path = "crates/switch" }
+netd = { path = "crates/netd" }
 engine = { path = "crates/engine" }
 agent = { path = "crates/agent" }
 ui-egui = { path = "crates/ui-egui" }
@@ -38,6 +39,10 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 httparse = "1"
+# SO_PEERCRED for the network helper (std has it unstable only).
+nix = { version = "0.32", default-features = false, features = ["socket", "user"] }
+# polkit, from the network helper.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 egui = "0.37"
 libc = "0.2"
 tempfile = "3"

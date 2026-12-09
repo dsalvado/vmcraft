@@ -37,6 +37,10 @@ you unless you prefer otherwise.
 
 Of particular interest:
 
+- **The network helper** (`vmcraft-netd`, the one part that runs as root): anything
+  that lets a user or a VM make it touch an interface, firewall table or file that
+  isn't vmcraft's, act for another user, or act without the polkit permission the
+  request needs.
 - **The host agent**: anything that lets a user, a VM or a remote client make it do
   privileged work without the polkit permission that work requires.
 - **Remote access**: bypassing login or roles in the web build, session or API token

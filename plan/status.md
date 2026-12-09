@@ -3,7 +3,7 @@
 **8 Dec 2026: step 0 and M0 done (M0.1 to M0.11). M1 (disks) is under way, broken into
 M1.1 to M1.9 in execution-plan.md; all nine are done except status-bar job progress, deferred
 (see M1.9 below). M2 (networking phase 1) is under way, broken into M2.1 to M2.11 in
-execution-plan.md; M2.1 to M2.5 are done, M2.6 (privileged network helper) is next.**
+execution-plan.md; M2.1 to M2.6 are done, M2.7 (host-only and shared NAT networks) is next.**
 
 | Task | State |
 | --- | --- |
@@ -17,7 +17,7 @@ execution-plan.md; M2.1 to M2.5 are done, M2.6 (privileged network helper) is ne
 | M0.2 VM bundle format (`bundle` crate) | Done |
 | M0.3 QMP client (`qmp` crate) | Done |
 | M0.4 QEMU launcher (`engine` crate) | Done |
-| M0.5 Command registry (`engine::commands`) | Done (39 engine commands since M2.3: 30 ready, 9 planned; the interface adds its own, `vm.resume` and the Snapshot Manager among them) |
+| M0.5 Command registry (`engine::commands`) | Done (41 engine commands since M2.6: 32 ready, 9 planned; the interface adds its own, `vm.resume` and the Snapshot Manager among them) |
 | M0.6 CLI (`apps/cli`, binary `vmcraft-cli` since M0.8) | Done; VMs run in the foreground until M0.7 |
 | M0.7 Host agent (`agent` crate, `vmcraft-agent` binary) | Done; polkit checks moved to M2 (see architecture.md) |
 | M0.8 UI shell (`ui-egui`, `apps/desktop`, binary `vmcraft`) on craft-ui | Done: menus, toolbar, library, Home and VM tabs, summary page, status bar; every control bound to a command id (checked by `ui-egui/tests/bindings.rs`). Build info moved to M0.9 |
@@ -38,5 +38,6 @@ execution-plan.md; M2.1 to M2.5 are done, M2.6 (privileged network helper) is ne
 | M2.3 Per-VM NAT and port forwards (`vm.forward-add`, `vm.forward-remove`) | Done: a VM's own NAT is QEMU's user networking with its port forwards as `hostfwd` rules (TCP/UDP, IPv4, 127.0.0.1 unless chosen otherwise); a taken port stops the start with QEMU's message naming it; ports below the unprivileged limit and IPv6 host addresses are refused when added. passt was built and dropped (AppArmor blocks signals to it; the Ubuntu 24.04 build never served its socket); see the decisions in execution-plan.md |
 | M2.4 DHCP server (`dhcp`) | Done: DHCPv4 written from RFC 2131 and 2132, without I/O: messages and Ethernet frames parsed as hostile (random-input tests), every message type answered, a fixed address per MAC kept across release and expiry, a lease table saved and restored for address display. Run against a real client in M2.5 (a VM's iPXE ROM) |
 | M2.5 Private networks (`switch`, `engine::switches`) | Done: a user-space Ethernet switch per private network in the process that starts the VM, joined by QEMU with `-netdev stream` on a socket in the runtime folder; MAC learning with capped tables, ports and queues; the DHCP server and an ARP answer on the switch when the network has DHCP, its leases saved beside the network registry. Started on power-on, shared with other vmcraft processes through a lock file, stopped when nothing is connected. Tested with socket clients, and with a real VM whose iPXE ROM gets its address through the switch. Two guests talking to each other waits for a guest image (M2.9) |
+| M2.6 Network helper and setup (`netd`, `apps/netd`, `host.setup-status`, `host.setup`) | Done: `vmcraft-netd`, the one root service, makes and removes only vmcraft-prefixed bridges and taps (owned by the caller from `SO_PEERCRED`) and the `inet vmcraft` nftables table, with fixed `ip`/`nft` steps and no shell; each request is checked, then polkit decides (`network.attach` for the person at the computer, `network.configure` with an administrator's password). It installs itself (program, confined systemd service, polkit policy); the engine's setup runs it through `pkexec` from a private copy. Tested with fakes, in user and network namespaces with the real `ip` and `nft`, and against the real polkit; never installed on a real host here. The first-run screen comes with the interface (M2.11) |
 
 Waiting on: the ArtCraft maintainers' reply (asked 8 Dec 2026).

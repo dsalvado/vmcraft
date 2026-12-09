@@ -2376,6 +2376,7 @@ dependencies = [
  "bundle",
  "dhcp",
  "net",
+ "netd",
  "qmp",
  "release-verify",
  "serde",
@@ -4033,6 +4034,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "netd"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "vm-core",
+]
+
+[[package]]
+name = "netd-app"
+version = "0.1.0"
+dependencies = [
+ "ctrlc",
+ "netd",
+ "nix",
+ "vm-core",
+ "zbus",
+]
+
+[[package]]
 name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4042,6 +4066,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

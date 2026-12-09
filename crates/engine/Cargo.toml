@@ -29,3 +29,7 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The network helper's client, for the setup's status.
+netd.workspace = true

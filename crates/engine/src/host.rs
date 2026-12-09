@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use spec::Arch;
-use vm_core::branding::DIR_NAME;
+use vm_core::branding::{DIR_NAME, NETWORK_HELPER};
 
 use crate::cmdline::Accel;
 use crate::firmware::{self, Firmware};
@@ -29,6 +29,13 @@ pub struct Host {
     pub library: PathBuf,
     /// The host's network registry ([`net::Networks`]).
     pub networks: PathBuf,
+    /// The network helper's socket, while its service runs.
+    pub netd_socket: PathBuf,
+    /// The network helper's program, for the setup to install: beside this program,
+    /// else on `PATH`.
+    pub netd_program: Option<PathBuf>,
+    /// polkit's `pkexec`, which the setup runs the installer with.
+    pub pkexec: Option<PathBuf>,
 }
 
 impl Host {
@@ -54,6 +61,9 @@ impl Host {
                 .unwrap_or_else(|| default_runtime_root().join("library.json")),
             networks: net::default_path(vm_core::branding::DIR_NAME)
                 .unwrap_or_else(|| default_runtime_root().join(net::NETWORKS_FILE)),
+            netd_socket: default_netd_socket(),
+            netd_program: find_beside_me(NETWORK_HELPER).or_else(|| find_program(NETWORK_HELPER)),
+            pkexec: find_program("pkexec"),
         }
     }
 
@@ -71,6 +81,9 @@ impl Host {
             sandbox: true,
             library: runtime_root.join("library.json"),
             networks: runtime_root.join(net::NETWORKS_FILE),
+            netd_socket: runtime_root.join("no-netd.sock"),
+            netd_program: None,
+            pkexec: None,
             runtime_root,
         }
     }
@@ -166,6 +179,17 @@ pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
 }
 
 /// The first executable called `name` on the `PATH`.
+/// The network helper's socket while its service runs (`/run/vmcraft-netd/netd.sock`).
+pub fn default_netd_socket() -> PathBuf {
+    PathBuf::from(format!("/run/{NETWORK_HELPER}/netd.sock"))
+}
+
+/// Program `name` in the folder of the running program (an AppImage's `usr/bin`).
+pub fn find_beside_me(name: &str) -> Option<PathBuf> {
+    let me = std::env::current_exe().ok()?;
+    Some(me.parent()?.join(name)).filter(|path| is_executable(path))
+}
+
 pub fn find_program(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)

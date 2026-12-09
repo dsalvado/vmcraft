@@ -1,0 +1,26 @@
+[package]
+name = "netd"
+description = "The privileged network helper's protocol, checks and steps: vmcraft's bridges, user-owned taps and nftables table, nothing else."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+layer = "low"
+
+[dependencies]
+vm-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The connecting process's pid and uid (SO_PEERCRED), which std doesn't offer yet.
+nix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

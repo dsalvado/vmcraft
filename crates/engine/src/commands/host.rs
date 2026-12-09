@@ -1,8 +1,9 @@
 //! Commands about this host.
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
+use vm_core::branding::NETWORK_HELPER;
 
-use super::{Command, Implementation, Output, Params, always};
+use super::{Command, CommandError, Implementation, Output, Params, always};
 use crate::Engine;
 
 pub fn commands() -> Vec<Command> {
@@ -15,6 +16,24 @@ pub fn commands() -> Vec<Command> {
             params: &[],
             enabled: always,
             implementation: Implementation::Ready(info),
+        },
+        Command {
+            id: "host.setup-status",
+            label: "System Components",
+            description: "Says whether the system components (the network helper, its service and its permissions) are installed, and explains each one.",
+            shortcut: None,
+            params: &[],
+            enabled: always,
+            implementation: Implementation::Ready(setup_status),
+        },
+        Command {
+            id: "host.setup",
+            label: "Install System Components",
+            description: "Installs the system components that need root once: the network helper, its service and its permissions. Asks for an administrator's password.",
+            shortcut: None,
+            params: &[],
+            enabled: when_setup_possible,
+            implementation: Implementation::Ready(setup),
         },
         Command {
             id: "host.add",
@@ -45,4 +64,123 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         })).collect::<Vec<_>>(),
         "running_vms": engine.running_count(),
     }))
+}
+
+/// What the setup installs, each with what it is for: shown before the password is
+/// asked for.
+pub const SETUP_ITEMS: &[(&str, &str, &str)] = &[
+    (
+        "network-helper",
+        "Network helper",
+        "A small program, copied to /opt/vmcraft/bin. It is the only part of vmcraft that runs as root, and it can do only three things: make and remove vmcraft's own network bridges, make network connections (taps) for your VMs, and keep vmcraft's own firewall table.",
+    ),
+    (
+        "service",
+        "System service",
+        "Starts the network helper with the computer (vmcraft-netd.service), with only the network administration privilege and a read-only view of the rest of the system.",
+    ),
+    (
+        "permissions",
+        "Permissions",
+        "A polkit policy: connecting your VMs to networks needs no password, while changing this computer's virtual networks asks for an administrator's password, remembered for a few minutes.",
+    ),
+];
+
+fn when_setup_possible(engine: &Engine, _: &Map<String, Value>) -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return Err("The system components are for Linux hosts.".into());
+    }
+    if engine.host.netd_program.is_none() {
+        return Err(format!(
+            "The network helper ({NETWORK_HELPER}) wasn't found beside vmcraft; reinstall vmcraft."
+        ));
+    }
+    if engine.host.pkexec.is_none() {
+        return Err("polkit's pkexec isn't installed, so the setup can't ask for an administrator's password.".into());
+    }
+    Ok(())
+}
+
+fn setup_status(engine: &mut Engine, _params: &Params) -> Output {
+    let items: Vec<Value> = SETUP_ITEMS
+        .iter()
+        .map(|(id, title, explanation)| json!({"id": id, "title": title, "explanation": explanation}))
+        .collect();
+    let possible = when_setup_possible(engine, &Map::new());
+    Ok(json!({
+        "network_helper": helper_status(&engine.host.netd_socket),
+        "can_set_up": possible.is_ok(),
+        "why_not": possible.err(),
+        "items": items,
+    }))
+}
+
+#[cfg(target_os = "linux")]
+fn helper_status(socket: &std::path::Path) -> Value {
+    let answer =
+        netd::Client::connect(socket).and_then(|mut client| client.call(&netd::Request::Hello));
+    match answer {
+        Ok(hello) => json!({"running": true, "version": hello.get("version")}),
+        Err(problem) => json!({"running": false, "problem": problem.to_string()}),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn helper_status(_socket: &std::path::Path) -> Value {
+    json!({"running": false, "problem": "the network helper is for Linux hosts"})
+}
+
+/// pkexec's exit status when the password wasn't given or the user isn't allowed.
+const PKEXEC_REFUSED: i32 = 126;
+
+#[cfg(unix)]
+fn setup(engine: &mut Engine, _params: &Params) -> Output {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command as Process, Stdio};
+
+    let host = &engine.host;
+    when_setup_possible(engine, &Map::new()).map_err(CommandError::Disabled)?;
+    let (Some(program), Some(pkexec)) = (&host.netd_program, &host.pkexec) else {
+        return Err(CommandError::Disabled("Setup isn't possible here.".into()));
+    };
+    // Root can't read inside an AppImage's mount, so the installer runs from a copy in
+    // this user's private runtime folder.
+    let folder = host.runtime_root.join("setup");
+    for dir in [&host.runtime_root, &folder] {
+        crate::host::ensure_private_dir(dir)
+            .map_err(|e| CommandError::failed(format!("{}: {e}", dir.display())))?;
+    }
+    let copy = folder.join(NETWORK_HELPER);
+    std::fs::copy(program, &copy)
+        .and_then(|_| std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|e| CommandError::failed(format!("{}: {e}", copy.display())))?;
+    let output = Process::new(pkexec)
+        .arg(&copy)
+        .arg("install")
+        .stdin(Stdio::null())
+        .output();
+    let _ = std::fs::remove_file(&copy);
+    let output = output.map_err(|e| CommandError::failed(format!("can't run pkexec: {e}")))?;
+    if output.status.success() {
+        let installed: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        return Ok(json!({"installed": true, "steps": installed}));
+    }
+    if output.status.code() == Some(PKEXEC_REFUSED) {
+        return Err(CommandError::Failed(
+            "The administrator's password wasn't given, so nothing was installed.".into(),
+        ));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let why: String = stderr.trim().chars().take(2000).collect();
+    Err(CommandError::Failed(format!("The setup failed: {why}")))
+}
+
+#[cfg(not(unix))]
+fn setup(_engine: &mut Engine, _params: &Params) -> Output {
+    Err(CommandError::Disabled(
+        "The system components are for Linux hosts.".into(),
+    ))
 }
