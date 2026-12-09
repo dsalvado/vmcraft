@@ -6,6 +6,7 @@ pub mod backend;
 pub mod commands;
 pub mod dialogs;
 pub mod menus;
+pub mod network;
 
 pub use about::BuildInfo;
 pub use app::Vmcraft;

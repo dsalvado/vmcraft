@@ -77,9 +77,9 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     (
         "edit.copy-ip",
         "Copy IP Address",
-        "Copies the VM's main IP address.",
+        "Copies the VM's main IP address: one this computer reaches when it has one.",
         None,
-        Some("M2"),
+        None,
     ),
     (
         "edit.network-editor",
@@ -310,6 +310,13 @@ impl Commands {
                     Err("This is the preview's sample VM, not a real one.".into())
                 }
                 "vm.resume" if !context.suspended => Err("The VM is not suspended.".into()),
+                "edit.copy-ip" if context.bundle.is_none() => Err("Select a VM first.".into()),
+                "edit.copy-ip" if context.sample => {
+                    Err("This is the preview's sample VM, not a real one.".into())
+                }
+                "edit.copy-ip" if context.running != Some(true) => {
+                    Err("The VM is not running, so it has no address.".into())
+                }
                 _ => Ok(()),
             };
         }
@@ -329,7 +336,7 @@ impl Commands {
             let running = context.running == Some(true);
             let why = match id {
                 "vm.power-on" if running => Some("The VM is already running."),
-                "vm.shut-down" | "vm.power-off" | "vm.suspend"
+                "vm.shut-down" | "vm.power-off" | "vm.suspend" | "vm.connect"
                     if context.running == Some(false) =>
                 {
                     Some("The VM is not running.")

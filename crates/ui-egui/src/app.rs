@@ -10,11 +10,12 @@ use craft::menu::{ItemState, LayoutOptions, MenuBar, MenuBarUi, Target, apply_st
 use craft::ui::bars::{BarItem, BarItems, ItemDisplay};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
-    BodyCx, Gap, Pad, Revision, Show as _, ShowCollection as _, ShowContainer as _, Tracked,
+    BodyCx, Gap, Pad, Props as _, Revision, Show as _, ShowCollection as _, ShowContainer as _,
+    Tracked,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::runtime::commands::{CommandInput, CommandStates};
+use craft::ui::runtime::commands::{ClipItem, ClipboardHandle, CommandInput, CommandStates};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::toast::{self, Toast};
@@ -31,6 +32,21 @@ use crate::dialogs::{
     CloneForm, Confirm, MakeTemplate, Manager, Outcome, TakeSnapshot, Target as DialogTarget,
 };
 use crate::menus;
+use crate::network;
+
+/// How often the Network panel looks again while an adapter waits for an address, in
+/// seconds.
+const NETWORK_REFRESH: f64 = 5.0;
+
+/// The Network panel of the VM in front.
+#[derive(Debug, Clone)]
+struct NetworkPanel {
+    bundle: String,
+    /// What `vm.addresses` said, or why it couldn't be asked.
+    report: Result<network::Report, String>,
+    /// When it was read, on egui's clock; set on the first pass that shows it.
+    read_at: Option<f64>,
+}
 
 /// The library's least width, in points.
 const LIBRARY_WIDTH: f32 = 220.0;
@@ -126,6 +142,12 @@ pub struct Vmcraft {
     dialog: Option<Open>,
     /// The Snapshot Manager comes back when the dialog opened from it finishes.
     back_to_manager: bool,
+    /// The Network panel's report for the VM in front.
+    network: Option<NetworkPanel>,
+    /// Text to put on the clipboard on the next pass.
+    to_copy: Vec<String>,
+    /// What was last put on the clipboard.
+    last_copied: Option<String>,
 }
 
 /// A dialog open over the window ([`crate::dialogs`]).
@@ -169,6 +191,9 @@ impl Vmcraft {
             about_open: false,
             dialog: None,
             back_to_manager: false,
+            network: None,
+            to_copy: Vec::new(),
+            last_copied: None,
         };
         app.refresh_library();
         app
@@ -246,6 +271,56 @@ impl Vmcraft {
     /// What the window has told the user, oldest first.
     pub fn notes(&self) -> &[String] {
         &self.notes
+    }
+
+    /// What was last put on the clipboard (Copy IP Address, the Network panel's Copy).
+    pub fn last_copied(&self) -> Option<&str> {
+        self.last_copied.as_deref()
+    }
+
+    /// The Network panel's report for the VM in front, if it could be read.
+    pub fn network_report(&self) -> Option<&network::Report> {
+        self.network
+            .as_ref()
+            .and_then(|panel| panel.report.as_ref().ok())
+    }
+
+    /// Reads the Network panel's report for the VM in front again.
+    fn refresh_network(&mut self) {
+        let Some(tab) = self.current().filter(|tab| !tab.sample && !tab.template) else {
+            self.network = None;
+            return;
+        };
+        if self.commands.get("vm.addresses").is_none() {
+            self.network = None;
+            return;
+        }
+        let bundle = tab.bundle.clone();
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle.clone()));
+        let report = self
+            .backend
+            .run("vm.addresses", &arguments)
+            .map(|value| network::read(&value));
+        self.network = Some(NetworkPanel {
+            bundle,
+            report,
+            read_at: None,
+        });
+    }
+
+    /// Copy IP Address: the VM's main address goes on the clipboard, or the user is told
+    /// why there is none.
+    fn copy_ip(&mut self) {
+        self.refresh_network();
+        match self.network.as_ref().map(|panel| &panel.report) {
+            Some(Ok(report)) => match network::main_address(report) {
+                Some(address) => self.to_copy.push(address),
+                None => self.notes.push(network::no_address(report)),
+            },
+            Some(Err(error)) => self.notes.push(error.clone()),
+            None => self.notes.push("Select a VM first.".into()),
+        }
     }
 
     /// The dialog open over the window, for a script or a test to fill in.
@@ -377,6 +452,13 @@ impl Vmcraft {
 
     /// What the runtime reads before each pass: the commands, and their state now.
     pub fn frame_input(&mut self) -> FrameInput {
+        let input = self.command_input();
+        FrameInput::new(self.env.clone()).commands(input)
+    }
+
+    /// The commands' catalog (labels, icons, shortcuts) and their state now, as the
+    /// driver hands them to the runtime each pass; tests give it to their fixture.
+    pub fn command_input(&mut self) -> CommandInput {
         let context = self.context();
         if self.states_for.as_ref() != Some(&context) {
             self.states = Tracked::new(self.commands.states(&context));
@@ -392,7 +474,7 @@ impl Vmcraft {
         if let Some(catalog) = self.commands.catalog() {
             input = input.catalog(catalog);
         }
-        FrameInput::new(self.env.clone()).commands(input)
+        input
     }
 
     /// Runs the commands the user chose this frame.
@@ -435,6 +517,8 @@ impl Vmcraft {
             }
             "vm.resume" => self.run_backend("vm.power-on", &context),
             "vm.connect" => self.connect(&context),
+            "vm.addresses" => self.refresh_network(),
+            "edit.copy-ip" => self.copy_ip(),
             _ if self.commands.get(id).is_some_and(|info| !info.local) => {
                 self.run_backend(id, &context)
             }
@@ -563,6 +647,7 @@ impl Vmcraft {
             tab.running = running;
             tab.suspended = suspended;
         }
+        self.refresh_network();
         self.states_for = None;
     }
 
@@ -605,6 +690,16 @@ impl Vmcraft {
     /// Shows the window.
     pub fn ui(&mut self, ui: &mut Ui) {
         self.poll_picker();
+        for text in std::mem::take(&mut self.to_copy) {
+            let clipboard = ClipboardHandle::of(ui.ctx());
+            match clipboard.offer(&[ClipItem::Text(text.as_str().into())]) {
+                Ok(_) => {
+                    self.notes.push(format!("Copied {text}"));
+                    self.last_copied = Some(text);
+                }
+                Err(error) => self.notes.push(format!("Couldn't copy: {error}")),
+            }
+        }
         for note in std::mem::take(&mut self.notes) {
             toast::post(ui.ctx(), &WindowKey::main(), Toast::new(note));
         }
@@ -783,6 +878,9 @@ impl Vmcraft {
                         Button::command(*id).show(ui);
                     }
                 });
+                if let Some(copy) = self.network_panel(ui) {
+                    self.to_copy.push(copy);
+                }
                 Text::new("Devices").role(TypeRole::Title).show(ui);
                 Text::new("The device list comes with VM settings (M1).")
                     .shade(Shade::Faint)
@@ -790,6 +888,89 @@ impl Vmcraft {
                 Text::new("Details").role(TypeRole::Title).show(ui);
                 Text::new(format!("Bundle: {}", tab.bundle)).show(ui);
             });
+    }
+}
+
+impl Vmcraft {
+    /// The Network panel: each adapter's network, state, addresses and forwards, with
+    /// Copy buttons, Connect Now and Refresh. Returns text a Copy button asked for.
+    /// While an adapter of the running VM waits for an address, it looks again every
+    /// few seconds.
+    fn network_panel(&mut self, ui: &mut Ui) -> Option<String> {
+        let now = ui.input(|input| input.time);
+        let bundle = self.current().map(|tab| tab.bundle.clone());
+        if self.network.as_ref().map(|panel| &panel.bundle) != bundle.as_ref() {
+            self.refresh_network();
+        }
+        let panel = self.network.as_mut()?;
+        let read_at = *panel.read_at.get_or_insert(now);
+        let waiting = panel.report.as_ref().is_ok_and(network::Report::waiting);
+        if waiting {
+            if now - read_at >= NETWORK_REFRESH {
+                self.refresh_network();
+                if let Some(panel) = &mut self.network {
+                    panel.read_at = Some(now);
+                }
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(NETWORK_REFRESH));
+        }
+        let panel = self.network.as_ref()?;
+        let mut copy = None;
+        Text::new("Network").role(TypeRole::Title).show(ui);
+        match &panel.report {
+            Err(error) => {
+                Text::new(error.clone()).shade(Shade::Muted).show(ui);
+            }
+            Ok(report) => {
+                if report.adapters.is_empty() {
+                    Text::new("No network adapters.")
+                        .shade(Shade::Muted)
+                        .show(ui);
+                }
+                for adapter in &report.adapters {
+                    Text::new(format!("{}: {}", adapter.id, adapter.title))
+                        .role(TypeRole::Label)
+                        .show(ui);
+                    if adapter.state == "stopped" {
+                        Text::new("Addresses show while the VM runs.")
+                            .shade(Shade::Faint)
+                            .show(ui);
+                    }
+                    for found in &adapter.addresses {
+                        Row::new().show(ui, |ui, _| {
+                            Text::new(format!("{} (from {})", found.address, found.source))
+                                .show(ui);
+                            if Button::new("Copy").show(ui).clicked() {
+                                copy = Some(found.address.clone());
+                            }
+                        });
+                    }
+                    for forward in &adapter.forwards {
+                        Row::new().show(ui, |ui, _| {
+                            Text::new(forward.text.clone()).show(ui);
+                            if let Some(ssh) = &forward.ssh
+                                && Button::new("Copy ssh command").show(ui).clicked()
+                            {
+                                copy = Some(ssh.clone());
+                            }
+                        });
+                    }
+                    if let Some(hint) = &adapter.hint {
+                        Text::new(hint.clone()).shade(Shade::Muted).show(ui);
+                    }
+                }
+            }
+        }
+        Row::new().wrap(true).show(ui, |ui, _| {
+            for id in ["vm.connect", "edit.copy-ip"] {
+                if menus::shown(&self.commands, id, self.preview) {
+                    Button::command(id).show(ui);
+                }
+            }
+            Button::new("Refresh").command("vm.addresses").show(ui);
+        });
+        copy
     }
 }
 

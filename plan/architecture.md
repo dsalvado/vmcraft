@@ -45,6 +45,18 @@ it over the REST API later.
 - The summary page's buttons follow the VM's state: power controls and snapshots for a VM
   that is running or off; Resume and Discard Saved State when suspended; Clone and
   Convert to VM for a template. Resume runs `vm.power-on`, which restores the saved state.
+- The summary page's Network panel (`ui-egui::network`, M2.11a) reads `vm.addresses` when
+  the VM's tab comes to the front, after each command, on Refresh (bound to
+  `vm.addresses`), and every 5 seconds (egui's clock, so the web build works) while an
+  adapter of the running VM waits for an address. It shows each adapter's network, its
+  addresses with their source and a Copy button, its NAT port forwards with the `ssh`
+  command to copy, and the hint for one still waiting; every string from the report is
+  cut to a fixed length. Connect Now sends `vm.connect` with `terminal: true` and toasts
+  the command or what it waits for. Copy IP Address (`edit.copy-ip`, an interface
+  command) copies the address Connect now would prefer: host-only and NAT networks
+  first, IPv4 first. Copies go through craft's clipboard handle, never egui's
+  `copy_text`. `Vmcraft::command_input` gives tests the catalog the driver hands the
+  runtime, so command buttons have their labels in a fixture (`ui-egui/tests/network.rs`).
 
 ## Library
 
