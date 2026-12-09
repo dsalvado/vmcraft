@@ -204,9 +204,10 @@ host agent stays unprivileged and asks it. It listens on `/run/vmcraft-netd/netd
 action `<app id>.network.attach` (allowed for any local user without a password: the
 host agent runs as a user service outside a login session, and a tap only joins one of
 vmcraft's bridges);
-`bridge.create`, `bridge.delete`, `nat.enable` and `nat.disable` need
-`<app id>.network.configure` (an administrator's password, kept for a few minutes).
-`hello` reports protocol 2 (1 had `firewall.create`/`firewall.delete` instead of NAT).
+`macvtap.create` and `macvtap.delete` need `network.attach` too;
+`bridge.create`, `bridge.delete`, `nat.enable`, `nat.disable`, `uplink.allow` and
+`uplink.forget` need `<app id>.network.configure` (an administrator's password, kept
+for a few minutes). `hello` reports protocol 3 (2 added NAT, 3 macvtaps and uplinks).
 
 Who asks comes from the socket, never the request: the kernel's peer credentials
 (`SO_PEERCRED`, via `nix`) and the process's start time from `/proc`, read when the
@@ -285,6 +286,33 @@ and a new subnet or a deletion removes its kept bridge through the helper (askin
 an administrator's password; a refusal becomes a warning in the result). One ignored
 test does it all inside a user and network namespace: the helper in-process with the
 real `ip`, the bridge, the taps, and a diskless VM whose iPXE ROM gets 10.43.0.2.
+
+### Bridged networks
+
+A bridged network names a host adapter (or none: the adapter with the IPv4 default
+route, from `/proc/net/route`, at each start). vmcraft makes no bridge for it: each VM
+adapter gets a macvtap in bridge mode on the host adapter (`vmcv-` and a hash of the VM
+and adapter ids) with the adapter's MAC address, so the VM appears on the network next
+to the host without the host's own connection changing. `engine::bridges::attach_bridged`
+checks every bridged network first (it exists, is bridged, its adapter is Ethernet and
+not Wi-Fi: Wi-Fi only carries frames for the adapter's own address), then asks the
+helper to allow the host adapter once (`uplink.allow`, kept in `uplinks.json` beside
+`bridges.json`, at most 16) and for a macvtap per adapter (`macvtap.create`).
+
+A macvtap's device, `/dev/tapN`, belongs to root, and macvtaps have no owner, so the
+helper writes the owner into the interface's alias (`vmcraft uid=N`, which only
+`CAP_NET_ADMIN` can change), opens the device after checking with `fstat` that it is
+the character device sysfs lists for the macvtap, and sends the open device with its
+JSON reply (`SCM_RIGHTS`). The client reads every reply with `recvmsg`, so a device is
+never dropped by a plain read. The engine hands the devices to `launcher::start_with`
+(and `resume_with`, `start_from_state_with`): their close-on-exec flag is cleared just
+before QEMU is spawned, QEMU gets `-netdev tap,id=…,fd=N`, and this process closes its
+copies right after. A macvtap left from the last start is replaced; one of another user
+is never touched. With macvtap the host and its VMs can't reach each other (the kernel
+doesn't pass traffic between a macvtap and its own lower adapter), which bridged
+networks say in `network.list` (`host_reaches_vms: false` and a note); a Linux bridge
+with the physical adapter is the opt-in M2.8b. The end-to-end test needs the real
+root, so CI runs it with `sudo`; it makes its own network namespace with a veth pair.
 
 ### Shared NAT networks
 

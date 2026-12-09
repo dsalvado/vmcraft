@@ -52,6 +52,9 @@ pub struct Launch<'a> {
     pub qmp_socket: PathBuf,
     /// The guest agent's socket: the host end of its virtio-serial port.
     pub agent_socket: PathBuf,
+    /// The open macvtap device of each adapter on a bridged network, by adapter id, as
+    /// QEMU inherits it (`crate::launcher::AdapterDevices`).
+    pub adapter_fds: std::collections::BTreeMap<String, i32>,
     /// The folder of private networks' switch sockets ([`crate::host::Host::switch_dir`]).
     pub switch_dir: PathBuf,
     /// The installed QEMU's version, for options that were renamed.
@@ -471,7 +474,14 @@ fn network(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
                 }
             }
             NetworkAttachment::Bridged { .. } => {
-                return Err(CmdlineError::NotYet("Bridged networking"));
+                // The adapter's macvtap, opened by the network helper and inherited.
+                let fd = launch.adapter_fds.get(id).ok_or_else(|| {
+                    CmdlineError::Unsupported(format!(
+                        "the bridged adapter {id} has no connection to the host's network"
+                    ))
+                })?;
+                args.push("-netdev");
+                args.push(format!("tap,id={id},fd={fd}"));
             }
             NetworkAttachment::HostOnly { .. } | NetworkAttachment::NatNetwork { .. } => {
                 // The adapter's own tap, made by the network helper on the network's
@@ -571,6 +581,7 @@ mod tests {
             tpm_socket: Some("/run/vm,1/swtpm.sock".into()),
             qmp_socket: "/run/vm,1/qmp.sock".into(),
             agent_socket: "/run/vm,1/agent.sock".into(),
+            adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             accel: Accel::Kvm,
@@ -798,6 +809,7 @@ mod tests {
             tpm_socket: Some("/run/swtpm.sock".into()),
             qmp_socket: "/run/qmp.sock".into(),
             agent_socket: "/run/agent.sock".into(),
+            adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             accel: Accel::Kvm,
@@ -881,6 +893,7 @@ mod tests {
             tpm_socket: Some("/run/swtpm.sock".into()),
             qmp_socket: "/run/qmp.sock".into(),
             agent_socket: "/run/agent.sock".into(),
+            adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             accel: Accel::Kvm,
@@ -921,14 +934,23 @@ mod tests {
     }
 
     #[test]
-    fn networks_still_to_come_are_refused_clearly() {
+    fn bridged_adapters_use_the_inherited_macvtap() {
         let spec = spec_with(|v| {
             v["nics"][0]["network"] = json!({"mode": "bridged", "network": "office"});
         });
-        assert_eq!(
-            args_for(&spec, &firmware(false), Accel::Kvm),
-            Err(CmdlineError::NotYet("Bridged networking"))
-        );
+        let uefi = firmware(false);
+        let mut launch = launch_for(&spec, &uefi);
+        assert!(matches!(
+            qemu_args(&launch),
+            Err(CmdlineError::Unsupported(_))
+        ));
+        launch.adapter_fds.insert("net0".into(), 7);
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        assert!(args.contains(&"tap,id=net0,fd=7".to_owned()), "{args:?}");
     }
 
     #[test]

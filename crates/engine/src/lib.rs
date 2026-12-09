@@ -88,14 +88,21 @@ mod engine_state {
 
         /// Starts the switches of the private networks `spec` uses, if not running.
         /// Call before starting the VM.
-        /// Returns warnings that don't stop the VM, such as a firewall that may block a
-        /// NAT network.
-        pub fn prepare_networks(&mut self, spec: &VmSpec) -> Result<Vec<String>, LaunchError> {
+        /// Returns warnings that don't stop the VM (such as a firewall that may block
+        /// a NAT network) and the open devices of its bridged adapters, which QEMU must
+        /// be given ([`crate::launcher::start_with`]).
+        pub fn prepare_networks(
+            &mut self,
+            spec: &VmSpec,
+        ) -> Result<crate::launcher::Prepared, LaunchError> {
             self.switches.ensure(&self.host, spec)?;
             #[cfg(target_os = "linux")]
-            return self.bridges.ensure(&self.host, spec);
+            return Ok(crate::launcher::Prepared {
+                warnings: self.bridges.ensure(&self.host, spec)?,
+                devices: crate::bridges::attach_bridged(&self.host, spec)?,
+            });
             #[cfg(not(target_os = "linux"))]
-            Ok(Vec::new())
+            Ok(crate::launcher::Prepared::default())
         }
 
         /// Whether a VM this engine runs has an adapter on network `name`.

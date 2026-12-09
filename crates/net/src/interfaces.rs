@@ -8,6 +8,7 @@
 //! - `vmcb-<hash of network>`: a network's bridge.
 //! - `vmcd-<hash of network>`: the tap the host agent's DHCP server uses on that bridge.
 //! - `vmct-<hash of VM id and adapter id>`: a VM adapter's tap.
+//! - `vmcv-<hash of VM id and adapter id>`: a VM adapter's macvtap (bridged networks).
 
 use vm_core::branding::INTERFACE_PREFIX;
 
@@ -45,6 +46,11 @@ pub fn adapter_tap(vm: &uuid::Uuid, adapter: &str) -> String {
     name('t', fnv1a(&[vm.as_bytes(), adapter.as_bytes()]))
 }
 
+/// The macvtap for adapter `adapter` of the VM with id `vm`, on a bridged network.
+pub fn adapter_macvtap(vm: &uuid::Uuid, adapter: &str) -> String {
+    name('v', fnv1a(&[vm.as_bytes(), adapter.as_bytes()]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,7 +58,12 @@ mod tests {
     #[test]
     fn names_are_stable_short_and_ours() {
         let vm = uuid::Uuid::from_u128(0x1234);
-        let names = [bridge("lab"), dhcp_tap("lab"), adapter_tap(&vm, "net0")];
+        let names = [
+            bridge("lab"),
+            dhcp_tap("lab"),
+            adapter_tap(&vm, "net0"),
+            adapter_macvtap(&vm, "net0"),
+        ];
         for name in &names {
             assert_eq!(name.len(), 13, "{name}");
             assert!(name.starts_with(INTERFACE_PREFIX));

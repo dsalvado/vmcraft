@@ -10,6 +10,12 @@
 //!   (`net::interfaces::dhcp_tap`), answering as the subnet's last host address. A
 //!   lock file stops a second vmcraft process serving the same network; the server
 //!   runs until this process ends.
+//! - A bridged network has no bridge of vmcraft's: each adapter gets a macvtap on the
+//!   host adapter the network names (or the one with the default route), which the
+//!   helper makes with the adapter's MAC address and opens, handing the open device to
+//!   this process for QEMU. The host adapter must be allowed once (an administrator's
+//!   password); Wi-Fi adapters are refused. A macvtap's VM can't talk to this computer
+//!   through it, only to the rest of the network.
 //! - A shared NAT network's bridge also shares the host's connection: the helper
 //!   masquerades its subnet (asked once; it keeps that across reboots too), and DHCP
 //!   names the host as router and the host's own upstream DNS servers.
@@ -29,7 +35,7 @@ use switch::Dhcp;
 use switch::tap::TapDhcp;
 
 use crate::host::{self, Host};
-use crate::launcher::LaunchError;
+use crate::launcher::{AdapterDevices, LaunchError};
 use crate::switches::LEASE_SECONDS;
 
 #[derive(Debug, Default)]
@@ -58,6 +64,135 @@ fn helper_problem(error: &ClientError) -> LaunchError {
 
 /// The first helper protocol that shares the host's connection (`nat.enable`).
 const NAT_PROTOCOL: u64 = 2;
+/// The first helper protocol with macvtaps (`macvtap.create`, `uplink.allow`).
+const MACVTAP_PROTOCOL: u64 = 3;
+
+/// Fails unless the helper speaks `protocol` or later.
+fn require_protocol(client: &mut Client, protocol: u64, what: &str) -> Result<(), LaunchError> {
+    let hello = client
+        .call(&Request::Hello)
+        .map_err(|e| helper_problem(&e))?;
+    if hello.get("protocol").and_then(Value::as_u64).unwrap_or(0) < protocol {
+        return Err(problem(format!(
+            "the installed network helper is older than this vmcraft and can't {what}; install the system components again (host.setup)"
+        )));
+    }
+    Ok(())
+}
+
+/// The adapter of the IPv4 default route with the lowest metric, from
+/// `/proc/net/route`.
+pub fn default_route_adapter(routes: &str) -> Option<String> {
+    const UP_GATEWAY: u32 = 0x1 | 0x2;
+    routes
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let adapter = *fields.first()?;
+            let destination = *fields.get(1)?;
+            let flags = u32::from_str_radix(fields.get(3)?, 16).ok()?;
+            let metric = fields.get(6)?.parse::<u32>().ok()?;
+            let mask = *fields.get(7)?;
+            (destination == "00000000" && mask == "00000000" && flags & UP_GATEWAY == UP_GATEWAY)
+                .then(|| (metric, adapter.to_owned()))
+        })
+        .min()
+        .map(|(_, adapter)| adapter)
+}
+
+/// The host adapter bridged network `network` uses: its own, or the default route's.
+pub fn uplink_of(network: &Network) -> Result<String, LaunchError> {
+    if let Some(adapter) = &network.host_adapter {
+        return Ok(adapter.clone());
+    }
+    let mut routes = String::new();
+    let _ = File::open("/proc/net/route")
+        .and_then(|file| file.take(256 * 1024).read_to_string(&mut routes));
+    default_route_adapter(&routes).ok_or_else(|| {
+        problem(format!(
+            "the bridged network \"{}\" uses the adapter with the default route, and this computer has none; choose an adapter for it",
+            network.name
+        ))
+    })
+}
+
+/// Makes a macvtap for each of `spec`'s adapters on a bridged network and returns
+/// their open devices, for QEMU.
+pub fn attach_bridged(host: &Host, spec: &VmSpec) -> Result<AdapterDevices, LaunchError> {
+    let wanted: Vec<(&str, &spec::Nic)> = spec
+        .nics
+        .iter()
+        .filter_map(|nic| match &nic.network {
+            NetworkAttachment::Bridged { network } => Some((network.as_str(), nic)),
+            _ => None,
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Ok(AdapterDevices::default());
+    }
+    let registry = Networks::load(&host.networks).map_err(|e| problem(e.to_string()))?;
+    let sysfs = netd::system::Interfaces::new("/sys");
+    // Every network is checked before the helper is asked for anything.
+    let mut checked = Vec::new();
+    for (name, nic) in wanted {
+        let network = registry.get(name).ok_or_else(|| {
+            problem(format!(
+                "the network \"{name}\" doesn't exist on this host; create it, or connect the adapter to another network"
+            ))
+        })?;
+        if network.mode != Mode::Bridged {
+            return Err(problem(format!(
+                "\"{name}\" is a {} network, but the adapter is set to bridged; connect the adapter again to pick up its mode",
+                network.mode.as_str()
+            )));
+        }
+        let uplink = uplink_of(network)?;
+        if let Some(why) = sysfs.uplink_problem(&uplink) {
+            return Err(problem(format!(
+                "the bridged network \"{name}\" can't be used: {why}"
+            )));
+        }
+        checked.push((uplink, nic));
+    }
+    let mut client = Client::connect(&host.netd_socket).map_err(|e| helper_problem(&e))?;
+    require_protocol(&mut client, MACVTAP_PROTOCOL, "bridge VMs")?;
+    let mut allowed: Vec<String> = client
+        .call(&Request::List)
+        .map_err(|e| helper_problem(&e))?
+        .get("uplinks")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut devices = AdapterDevices::default();
+    for (uplink, nic) in checked {
+        // Allowing an adapter asks for an administrator's password, once.
+        if !allowed.contains(&uplink) {
+            client
+                .call(&Request::UplinkAllow {
+                    adapter: uplink.clone(),
+                })
+                .map_err(|e| helper_problem(&e))?;
+            allowed.push(uplink.clone());
+        }
+        let (_, device) = client
+            .call_with_device(&Request::MacvtapCreate {
+                name: interfaces::adapter_macvtap(&spec.id, &nic.id),
+                adapter: uplink,
+                mac: nic.mac.to_string(),
+            })
+            .map_err(|e| helper_problem(&e))?;
+        let device = device
+            .ok_or_else(|| problem(format!("the network helper sent no device for {}", nic.id)))?;
+        devices.0.push((nic.id.clone(), device));
+    }
+    Ok(devices)
+}
 
 /// The bridged networks (host-only and shared NAT) `spec`'s adapters are on, each with
 /// the mode the adapters expect and their ids.
@@ -185,14 +320,7 @@ impl Bridges {
             .iter()
             .any(|(_, _, network, _)| network.mode == Mode::Nat)
         {
-            let hello = client
-                .call(&Request::Hello)
-                .map_err(|e| helper_problem(&e))?;
-            if hello.get("protocol").and_then(Value::as_u64).unwrap_or(0) < NAT_PROTOCOL {
-                return Err(problem(
-                    "the installed network helper is older than this vmcraft and can't share the host's connection; install the system components again (host.setup)",
-                ));
-            }
+            require_protocol(&mut client, NAT_PROTOCOL, "share the host's connection")?;
         }
         let uid = u64::from(nix::unistd::getuid().as_raw());
         let mut warnings = Vec::new();
@@ -433,6 +561,18 @@ mod tests {
             ]
         );
         assert!(upstream_dns("nameserver 127.0.0.53\n").is_empty());
+    }
+
+    #[test]
+    fn the_default_route_with_the_lowest_metric_is_found() {
+        let routes = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+            wlp2s0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+            enp3s0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n\
+            enp3s0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n\
+            tun0\t00000000\t00000000\t0001\t0\t0\t50\t00000000\t0\t0\t0\n";
+        assert_eq!(default_route_adapter(routes).as_deref(), Some("enp3s0"));
+        assert_eq!(default_route_adapter("Iface\n"), None);
+        assert_eq!(default_route_adapter(""), None);
     }
 
     #[test]

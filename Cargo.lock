@@ -2400,6 +2400,7 @@ dependencies = [
  "nix",
  "qmp",
  "release-verify",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "spec",
@@ -4109,6 +4110,7 @@ name = "netd"
 version = "0.1.0"
 dependencies = [
  "nix",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",

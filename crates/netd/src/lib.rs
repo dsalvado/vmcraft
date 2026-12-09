@@ -5,6 +5,8 @@
 //! - makes and removes bridges named with vmcraft's prefix, with a host address;
 //! - makes persistent taps owned by the user who asks, on such a bridge, and removes
 //!   that user's own taps;
+//! - makes macvtaps for the user who asks on host adapters an administrator allowed
+//!   (bridged networks), handing back the open device, and removes the user's own;
 //! - shares the host's connection with such a bridge (NAT) through vmcraft's own
 //!   nftables table (`inet vmcraft`, [`firewall`]), turning IP forwarding on.
 //!

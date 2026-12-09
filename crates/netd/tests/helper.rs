@@ -8,13 +8,15 @@
     clippy::indexing_slicing
 )]
 
+use std::io::Read;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use netd::system::{Program, Runner, SystemRunner};
+use netd::system::{Devices, Program, Runner, SystemRunner, TapDevice};
 use netd::{Action, Authority, Client, ClientError, Peer, Request, Service};
 use serde_json::json;
 use tempfile::TempDir;
@@ -64,7 +66,7 @@ fn requests_and_refusals_travel_over_the_socket() {
 
     let hello = client.call(&Request::Hello).unwrap();
     assert_eq!(hello["helper"], "vmcraft-netd");
-    assert_eq!(hello["protocol"], 2);
+    assert_eq!(hello["protocol"], 3);
     let made = client
         .call(&Request::TapCreate {
             name: "vmct-x".into(),
@@ -110,6 +112,67 @@ fn garbage_and_long_lines_get_answers_not_crashes() {
     let mut reply = String::new();
     reader.read_line(&mut reply).unwrap();
     assert!(reply.contains("too long"), "{reply}");
+    stop.store(true, Ordering::SeqCst);
+}
+
+/// Hands out a file for any device.
+struct FileDevices(std::path::PathBuf);
+
+impl Devices for FileDevices {
+    fn open(&self, _: &TapDevice) -> std::io::Result<OwnedFd> {
+        std::fs::File::open(&self.0).map(OwnedFd::from)
+    }
+}
+
+#[test]
+fn a_macvtaps_device_reaches_the_caller_with_the_reply() {
+    let dir = TempDir::new().unwrap();
+    let net = dir.path().join("class").join("net");
+    std::fs::create_dir_all(net.join("eth0")).unwrap();
+    std::fs::write(net.join("eth0").join("type"), "1\n").unwrap();
+    // The macvtap as sysfs shows it once made (the runner makes nothing).
+    let macvtap = net.join("vmcv-x");
+    std::fs::create_dir_all(macvtap.join("macvtap")).unwrap();
+    std::fs::create_dir_all(macvtap.join("tap5")).unwrap();
+    std::fs::write(macvtap.join("tap5").join("dev"), "508:5\n").unwrap();
+    let uid = nix::unistd::getuid().as_raw();
+    std::fs::write(macvtap.join("ifalias"), format!("vmcraft uid={uid}\n")).unwrap();
+    let device = dir.path().join("device");
+    std::fs::write(&device, "frames").unwrap();
+
+    let service = Service::new(
+        Box::new(Nothing),
+        Box::new(Allow(Action::ALL.to_vec())),
+        dir.path(),
+    )
+    .with_devices(Box::new(FileDevices(device)));
+    let (socket, stop) = serve(dir.path(), service);
+    let mut client = Client::connect(&socket).unwrap();
+    client
+        .call(&Request::UplinkAllow {
+            adapter: "eth0".into(),
+        })
+        .unwrap();
+    let (result, fd) = client
+        .call_with_device(&Request::MacvtapCreate {
+            name: "vmcv-x".into(),
+            adapter: "eth0".into(),
+            mac: "52:54:00:12:34:56".into(),
+        })
+        .unwrap();
+    assert_eq!(result["owner"], json!(uid));
+    let mut text = String::new();
+    std::fs::File::from(fd.expect("a device"))
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "frames");
+    // The next reply on the same connection carries nothing.
+    let (_, fd) = client.call_with_device(&Request::Hello).unwrap();
+    assert!(fd.is_none());
+    assert_eq!(
+        client.call(&Request::List).unwrap()["uplinks"],
+        json!(["eth0"])
+    );
     stop.store(true, Ordering::SeqCst);
 }
 
@@ -262,6 +325,34 @@ fn real_bridges_taps_and_tables_in_a_namespace() {
         .run(Program::Nft, &["list".into(), "tables".into()])
         .unwrap();
     assert!(!tables.contains("vmcraft"), "{tables}");
+
+    // A macvtap on an allowed adapter: made, but its device belongs to the real root
+    // (outside this namespace), so it can't be opened here and is removed again.
+    SystemRunner
+        .run(
+            Program::Ip,
+            &["link", "add", "up0", "type", "dummy"].map(String::from),
+        )
+        .unwrap();
+    client
+        .call(&Request::UplinkAllow {
+            adapter: "up0".into(),
+        })
+        .unwrap();
+    match client.call_with_device(&Request::MacvtapCreate {
+        name: "vmcv-t".into(),
+        adapter: "up0".into(),
+        mac: "52:54:00:12:34:56".into(),
+    }) {
+        Err(ClientError::Failed(message)) => assert!(message.contains("device"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        ip_json(&["link", "show", "type", "macvtap"])
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     client
         .call(&Request::TapDelete {

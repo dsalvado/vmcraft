@@ -8,6 +8,7 @@
 //! ([`crate::firewall`]) whenever it changes, so the table always matches the bridges.
 
 use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -19,14 +20,16 @@ use vm_core::branding::{APP_ID, NETWORK_HELPER};
 
 use crate::firewall;
 
-use crate::names::{HostAddress, is_ours};
+use crate::names::{HostAddress, is_adapter_name, is_ours, parse_mac};
 use crate::proto::{PROTOCOL, Reply, Request};
-use crate::system::{Interfaces, Kind, Program, Runner};
+use crate::system::{DevDevices, Devices, Interfaces, Kind, Program, Runner, owner_alias};
 
 /// Bridges vmcraft keeps at once.
 pub const MAX_BRIDGES: usize = 64;
-/// Taps one user keeps at once.
+/// Taps and macvtaps one user keeps at once.
 pub const MAX_TAPS_PER_USER: usize = 256;
+/// Host adapters VMs may be bridged onto.
+pub const MAX_UPLINKS: usize = 16;
 
 /// The process asking, as the kernel reports it on the socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,9 +44,10 @@ pub struct Peer {
 /// The polkit actions the helper checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// Making and removing one's own taps: what starting a VM needs.
+    /// Making and removing one's own taps and macvtaps: what starting a VM needs.
     Attach,
-    /// Bridges and NAT: changing the host's networks.
+    /// Bridges, NAT and which adapters may be bridged onto: changing the host's
+    /// networks.
     Configure,
 }
 
@@ -77,6 +81,9 @@ pub struct Service {
     /// Whether vmcraft's firewall table may exist, so a host without NAT networks
     /// never needs nft.
     firewall_on: AtomicBool,
+    /// The host adapters VMs may be bridged onto; taken after `bridges`.
+    uplinks: Mutex<Vec<String>>,
+    devices: Box<dyn Devices>,
 }
 
 /// The longest bridge list read back.
@@ -132,12 +139,37 @@ fn load_bridges(path: &Path) -> Vec<SavedBridge> {
         .collect()
 }
 
+/// Where the allowed adapters are kept: beside the bridges.
+fn uplinks_path(bridges: &Path) -> PathBuf {
+    bridges.with_file_name("uplinks.json")
+}
+
+fn load_uplinks(path: &Path) -> Vec<String> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut text = Vec::new();
+    if file.take(MAX_STATE + 1).read_to_end(&mut text).is_err() || text.len() as u64 > MAX_STATE {
+        return Vec::new();
+    }
+    let saved: Vec<String> = serde_json::from_slice(&text).unwrap_or_default();
+    saved
+        .into_iter()
+        .filter(|name| is_adapter_name(name))
+        .take(MAX_UPLINKS)
+        .collect()
+}
+
 fn save_bridges(path: &Path, bridges: &[SavedBridge]) -> std::io::Result<()> {
+    save_json(path, bridges)
+}
+
+fn save_json(path: &Path, value: &(impl Serialize + ?Sized)) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let text = serde_json::to_vec_pretty(bridges).map_err(std::io::Error::other)?;
+    let text = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     let temporary = path.with_extension("json.new");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -161,11 +193,16 @@ impl std::fmt::Debug for Service {
 fn action_of(request: &Request) -> Option<Action> {
     match request {
         Request::Hello | Request::List => None,
-        Request::TapCreate { .. } | Request::TapDelete { .. } => Some(Action::Attach),
+        Request::TapCreate { .. }
+        | Request::TapDelete { .. }
+        | Request::MacvtapCreate { .. }
+        | Request::MacvtapDelete { .. } => Some(Action::Attach),
         Request::BridgeCreate { .. }
         | Request::BridgeDelete { .. }
         | Request::NatEnable { .. }
-        | Request::NatDisable { .. } => Some(Action::Configure),
+        | Request::NatDisable { .. }
+        | Request::UplinkAllow { .. }
+        | Request::UplinkForget { .. } => Some(Action::Configure),
     }
 }
 
@@ -175,6 +212,17 @@ fn check_name(name: &str) -> Result<(), Reply> {
     } else {
         Err(Reply::invalid(format!(
             "{:?} is not a vmcraft interface name",
+            name.chars().take(32).collect::<String>()
+        )))
+    }
+}
+
+fn check_adapter(name: &str) -> Result<(), Reply> {
+    if is_adapter_name(name) {
+        Ok(())
+    } else {
+        Err(Reply::invalid(format!(
+            "{:?} is not a host adapter name",
             name.chars().take(32).collect::<String>()
         )))
     }
@@ -196,7 +244,18 @@ fn check(request: &Request) -> Result<(), Reply> {
         Request::BridgeDelete { name }
         | Request::TapDelete { name }
         | Request::NatEnable { name }
-        | Request::NatDisable { name } => check_name(name),
+        | Request::NatDisable { name }
+        | Request::MacvtapDelete { name } => check_name(name),
+        Request::UplinkAllow { adapter } | Request::UplinkForget { adapter } => {
+            check_adapter(adapter)
+        }
+        Request::MacvtapCreate { name, adapter, mac } => {
+            check_name(name)?;
+            check_adapter(adapter)?;
+            parse_mac(mac)
+                .map(|_| ())
+                .ok_or_else(|| Reply::invalid("the MAC address must be a unicast address"))
+        }
         Request::TapCreate { name, bridge } => {
             check_name(name)?;
             bridge.as_deref().map_or(Ok(()), check_name)
@@ -221,6 +280,8 @@ impl Service {
             state: None,
             bridges: Mutex::new(Vec::new()),
             firewall_on: AtomicBool::new(false),
+            uplinks: Mutex::new(Vec::new()),
+            devices: Box::new(DevDevices::default()),
         }
     }
 
@@ -228,8 +289,19 @@ impl Service {
     pub fn with_state(mut self, path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         self.bridges = Mutex::new(load_bridges(&path));
+        self.uplinks = Mutex::new(load_uplinks(&uplinks_path(&path)));
         self.state = Some(path);
         self
+    }
+
+    /// Opens macvtaps' devices with `devices` instead of from `/dev`.
+    pub fn with_devices(mut self, devices: Box<dyn Devices>) -> Self {
+        self.devices = devices;
+        self
+    }
+
+    fn uplinks(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.uplinks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<SavedBridge>> {
@@ -315,6 +387,22 @@ impl Service {
 
     /// The answer to `request` from `peer`.
     pub fn handle(&self, peer: &Peer, request: &Request) -> Reply {
+        self.handle_with_device(peer, request).0
+    }
+
+    /// The answer to `request` from `peer`, with the open device that goes with it
+    /// (a new macvtap's).
+    pub fn handle_with_device(&self, peer: &Peer, request: &Request) -> (Reply, Option<OwnedFd>) {
+        let mut device = None;
+        let reply = self.answer(peer, request, &mut device);
+        // A device goes only with a success.
+        let device = matches!(reply, Reply::Ok { .. })
+            .then_some(device)
+            .flatten();
+        (reply, device)
+    }
+
+    fn answer(&self, peer: &Peer, request: &Request, device: &mut Option<OwnedFd>) -> Reply {
         if let Err(reply) = check(request) {
             return reply;
         }
@@ -351,6 +439,15 @@ impl Service {
             Request::TapDelete { name } => self.tap_delete(peer, name),
             Request::NatEnable { name } => self.set_nat(&mut bridges, name, true),
             Request::NatDisable { name } => self.set_nat(&mut bridges, name, false),
+            Request::UplinkAllow { adapter } => self.uplink_allow(adapter),
+            Request::UplinkForget { adapter } => self.uplink_forget(adapter),
+            Request::MacvtapCreate { name, adapter, mac } => self
+                .macvtap_create(peer, name, adapter, mac)
+                .map(|(result, fd)| {
+                    *device = Some(fd);
+                    result
+                }),
+            Request::MacvtapDelete { name } => self.macvtap_delete(peer, name),
         };
         outcome.map_or_else(|reply| reply, |result| Reply::Ok { result })
     }
@@ -382,10 +479,13 @@ impl Service {
                     json!({"name": name, "kind": "bridge", "nat": nat})
                 }
                 Some(Kind::Tap { owner }) => json!({"name": name, "kind": "tap", "owner": owner}),
+                Some(Kind::Macvtap { owner }) => {
+                    json!({"name": name, "kind": "macvtap", "owner": owner})
+                }
                 _ => json!({"name": name, "kind": "other"}),
             })
             .collect();
-        json!({ "interfaces": interfaces })
+        json!({ "interfaces": interfaces, "uplinks": *self.uplinks() })
     }
 
     fn count(&self, matches: impl Fn(&Kind) -> bool) -> usize {
@@ -493,13 +593,7 @@ impl Service {
         {
             return Err(Reply::invalid(format!("{bridge} is not a vmcraft bridge")));
         }
-        let owned = |kind: &Kind| {
-            *kind
-                == Kind::Tap {
-                    owner: Some(peer.uid),
-                }
-        };
-        if self.count(owned) >= MAX_TAPS_PER_USER {
+        if self.owned_by(peer) >= MAX_TAPS_PER_USER {
             return Err(Reply::failed(format!(
                 "you have {MAX_TAPS_PER_USER} vmcraft taps already"
             )));
@@ -516,6 +610,120 @@ impl Service {
         steps.push(vec!["link", "set", "dev", name, "up"]);
         self.finish(name, &steps)?;
         Ok(json!({"name": name, "owner": peer.uid, "bridge": bridge}))
+    }
+
+    /// The taps and macvtaps `peer` owns.
+    fn owned_by(&self, peer: &Peer) -> usize {
+        self.count(|kind| match kind {
+            Kind::Tap { owner } | Kind::Macvtap { owner } => *owner == Some(peer.uid),
+            _ => false,
+        })
+    }
+
+    fn uplink_allow(&self, adapter: &str) -> Outcome {
+        if let Some(problem) = self.interfaces.uplink_problem(adapter) {
+            return Err(Reply::invalid(problem));
+        }
+        let mut uplinks = self.uplinks();
+        if !uplinks.iter().any(|a| a == adapter) {
+            if uplinks.len() >= MAX_UPLINKS {
+                return Err(Reply::failed(format!(
+                    "VMs may be bridged onto {MAX_UPLINKS} adapters at most"
+                )));
+            }
+            uplinks.push(adapter.to_owned());
+        }
+        let kept = self.save_uplinks(&uplinks);
+        Ok(json!({"adapter": adapter, "kept": kept}))
+    }
+
+    /// Macvtaps already on the adapter stay until their VMs stop using them.
+    fn uplink_forget(&self, adapter: &str) -> Outcome {
+        let mut uplinks = self.uplinks();
+        uplinks.retain(|a| a != adapter);
+        let kept = self.save_uplinks(&uplinks);
+        Ok(json!({"adapter": adapter, "kept": kept}))
+    }
+
+    fn save_uplinks(&self, uplinks: &[String]) -> bool {
+        self.state
+            .as_deref()
+            .is_none_or(|path| save_json(&uplinks_path(path), &uplinks).is_ok())
+    }
+
+    fn macvtap_create(
+        &self,
+        peer: &Peer,
+        name: &str,
+        adapter: &str,
+        mac: &str,
+    ) -> Result<(Value, OwnedFd), Reply> {
+        if !self.uplinks().iter().any(|a| a == adapter) {
+            return Err(Reply::invalid(format!(
+                "VMs may not be bridged onto {adapter} yet; an administrator allows it once (uplink.allow)"
+            )));
+        }
+        if let Some(problem) = self.interfaces.uplink_problem(adapter) {
+            return Err(Reply::invalid(problem));
+        }
+        // One left from the VM's last start is made afresh.
+        match self.interfaces.kind(name) {
+            None => {}
+            Some(Kind::Macvtap { owner }) if owner == Some(peer.uid) || peer.uid == 0 => {
+                self.run(Program::Ip, &["link", "del", "dev", name])?;
+            }
+            Some(_) => return Err(Reply::failed(format!("{name} already exists"))),
+        }
+        if self.owned_by(peer) >= MAX_TAPS_PER_USER {
+            return Err(Reply::failed(format!(
+                "you have {MAX_TAPS_PER_USER} vmcraft taps already"
+            )));
+        }
+        self.run(
+            Program::Ip,
+            &[
+                "link", "add", "link", adapter, "name", name, "address", mac, "type", "macvtap",
+                "mode", "bridge",
+            ],
+        )?;
+        let alias = owner_alias(peer.uid);
+        self.finish(
+            name,
+            &[
+                vec!["link", "set", "dev", name, "alias", alias.as_str()],
+                vec!["link", "set", "dev", name, "up"],
+            ],
+        )?;
+        let opened = self
+            .interfaces
+            .tap_device(name)
+            .ok_or_else(|| "sysfs lists no device for it".to_owned())
+            .and_then(|device| self.devices.open(&device).map_err(|e| e.to_string()));
+        match opened {
+            Ok(fd) => Ok((
+                json!({"name": name, "owner": peer.uid, "adapter": adapter}),
+                fd,
+            )),
+            Err(e) => {
+                let _ = self.run(Program::Ip, &["link", "del", "dev", name]);
+                Err(Reply::failed(format!("can't open {name}'s device: {e}")))
+            }
+        }
+    }
+
+    fn macvtap_delete(&self, peer: &Peer, name: &str) -> Outcome {
+        match self.interfaces.kind(name) {
+            Some(Kind::Macvtap { owner }) if owner == Some(peer.uid) || peer.uid == 0 => {}
+            Some(Kind::Macvtap { .. }) => {
+                return Err(Reply::Denied {
+                    message: format!("{name} belongs to another user"),
+                });
+            }
+            Some(_) => return Err(Reply::invalid(format!("{name} is not a macvtap"))),
+            None => return Err(Reply::invalid(format!("{name} doesn't exist"))),
+        }
+        self.run(Program::Ip, &["link", "del", "dev", name])?;
+        Ok(json!({"name": name}))
     }
 
     fn tap_delete(&self, peer: &Peer, name: &str) -> Outcome {
@@ -978,7 +1186,12 @@ pub(crate) mod tests {
             result["interfaces"][1],
             json!({"name": "vmct-a", "kind": "tap", "owner": 1000})
         );
-        assert_eq!(result["interfaces"].as_array().unwrap().len(), 5);
+        assert_eq!(result["interfaces"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            result["interfaces"][5],
+            json!({"name": "vmcv-m", "kind": "macvtap", "owner": 1000})
+        );
+        assert_eq!(result["uplinks"], json!([]));
     }
 
     #[test]
@@ -1049,6 +1262,148 @@ pub(crate) mod tests {
             assert!(service.restore().is_empty());
         }
         assert!(ran(&recorder).is_empty());
+    }
+
+    #[test]
+    fn macvtaps_need_an_allowed_adapter_and_come_with_their_device() {
+        let recorder = Recorder::default();
+        let (dir, service) = service(&recorder, Action::ALL.to_vec());
+        let device = dir.path().join("device");
+        std::fs::write(&device, "").unwrap();
+        let state = dir.path().join("state").join("bridges.json");
+        let service = service
+            .with_state(&state)
+            .with_devices(Box::new(crate::system::tests::FileDevices(device)));
+        let create = |peer: &Peer, adapter: &str| {
+            service.handle_with_device(
+                peer,
+                &Request::MacvtapCreate {
+                    name: "vmcv-m".into(),
+                    adapter: adapter.into(),
+                    mac: "52:54:00:12:34:56".into(),
+                },
+            )
+        };
+        let (reply, device) = create(&USER, "eth0");
+        assert!(
+            matches!(reply, Reply::Invalid { .. }),
+            "not allowed yet: {reply:?}"
+        );
+        assert!(device.is_none());
+
+        let allow = |adapter: &str| {
+            service.handle(
+                &USER,
+                &Request::UplinkAllow {
+                    adapter: adapter.into(),
+                },
+            )
+        };
+        assert!(matches!(allow("eth0"), Reply::Ok { .. }));
+        assert!(matches!(allow("eth9"), Reply::Invalid { .. }), "missing");
+        assert!(matches!(allow("vmcv-m"), Reply::Invalid { .. }), "ours");
+        assert_eq!(
+            std::fs::read_to_string(state.with_file_name("uplinks.json")).unwrap(),
+            "[\n  \"eth0\"\n]"
+        );
+
+        let (reply, device) = create(&USER, "eth0");
+        assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
+        assert!(device.is_some());
+        assert_eq!(
+            ran(&recorder),
+            [
+                "ip link del dev vmcv-m",
+                "ip link add link eth0 name vmcv-m address 52:54:00:12:34:56 type macvtap mode bridge",
+                "ip link set dev vmcv-m alias vmcraft uid=1000",
+                "ip link set dev vmcv-m up",
+            ]
+        );
+
+        // Another user's macvtap is neither replaced nor deleted.
+        recorder.ran.lock().unwrap().clear();
+        let other = Peer { uid: 1001, ..USER };
+        let (reply, device) = create(&other, "eth0");
+        assert!(matches!(reply, Reply::Failed { .. }), "{reply:?}");
+        assert!(device.is_none());
+        assert!(matches!(
+            service.handle(
+                &other,
+                &Request::MacvtapDelete {
+                    name: "vmcv-m".into()
+                }
+            ),
+            Reply::Denied { .. }
+        ));
+        assert!(ran(&recorder).is_empty());
+
+        // Forgetting the adapter stops new macvtaps on it; it is kept across restarts.
+        assert!(matches!(
+            service.handle(
+                &USER,
+                &Request::UplinkForget {
+                    adapter: "eth0".into()
+                }
+            ),
+            Reply::Ok { .. }
+        ));
+        assert!(matches!(create(&USER, "eth0").0, Reply::Invalid { .. }));
+    }
+
+    #[test]
+    fn a_device_that_cant_be_opened_removes_the_macvtap() {
+        let recorder = Recorder::default();
+        let (dir, service) = service(&recorder, Action::ALL.to_vec());
+        let service = service.with_devices(Box::new(crate::system::tests::FileDevices(
+            dir.path().join("missing"),
+        )));
+        service.handle(
+            &USER,
+            &Request::UplinkAllow {
+                adapter: "eth0".into(),
+            },
+        );
+        let (reply, device) = service.handle_with_device(
+            &USER,
+            &Request::MacvtapCreate {
+                name: "vmcv-m".into(),
+                adapter: "eth0".into(),
+                mac: "52:54:00:12:34:56".into(),
+            },
+        );
+        assert!(matches!(reply, Reply::Failed { .. }), "{reply:?}");
+        assert!(device.is_none());
+        assert_eq!(ran(&recorder).last().unwrap(), "ip link del dev vmcv-m");
+    }
+
+    #[test]
+    fn bad_macvtap_requests_are_refused_before_polkit() {
+        let (_dir, service) = service(&Recorder::default(), vec![]);
+        for request in [
+            Request::MacvtapCreate {
+                name: "eth0".into(),
+                adapter: "eth0".into(),
+                mac: "52:54:00:12:34:56".into(),
+            },
+            Request::MacvtapCreate {
+                name: "vmcv-x".into(),
+                adapter: "vmcb-x".into(),
+                mac: "52:54:00:12:34:56".into(),
+            },
+            Request::MacvtapCreate {
+                name: "vmcv-x".into(),
+                adapter: "eth0".into(),
+                mac: "ff:ff:ff:ff:ff:ff".into(),
+            },
+            Request::UplinkAllow {
+                adapter: "../x".into(),
+            },
+        ] {
+            assert!(
+                matches!(service.handle(&USER, &request), Reply::Invalid { .. }),
+                "{request:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,11 +1,15 @@
 //! What the helper reads and runs on the host: `ip`, `nft` and `sysctl`, and the network
 //! interfaces in sysfs.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-use crate::names::is_ours;
+use std::process::{Command, Stdio};
+use vm_core::branding::DIR_NAME;
+
+use crate::names::{is_adapter_name, is_ours};
 
 /// The programs the helper runs, and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,8 +119,37 @@ pub struct Interfaces {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Bridge,
-    Tap { owner: Option<u32> },
+    Tap {
+        owner: Option<u32>,
+    },
+    /// A macvtap on one of the host's adapters; its owner is kept in its alias, as
+    /// macvtaps have none of their own.
+    Macvtap {
+        owner: Option<u32>,
+    },
     Other,
+}
+
+/// A macvtap's alias, naming the user it was made for.
+pub fn owner_alias(uid: u32) -> String {
+    format!("{DIR_NAME} uid={uid}")
+}
+
+/// The user an alias from [`owner_alias`] names.
+fn alias_owner(alias: &str) -> Option<u32> {
+    let uid = alias.trim().strip_prefix(DIR_NAME)?.strip_prefix(" uid=")?;
+    uid.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| uid.parse().ok())
+        .flatten()
+}
+
+/// A macvtap's character device: its name in `/dev` (`tap7`) and its numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TapDevice {
+    pub name: String,
+    pub major: u32,
+    pub minor: u32,
 }
 
 impl Interfaces {
@@ -141,6 +174,10 @@ impl Interfaces {
         if dir.join("bridge").is_dir() {
             return Some(Kind::Bridge);
         }
+        if dir.join("macvtap").is_dir() {
+            let owner = read_small(&dir.join("ifalias")).and_then(|alias| alias_owner(&alias));
+            return Some(Kind::Macvtap { owner });
+        }
         let flags = read_small(&dir.join("tun_flags"))
             .and_then(|text| u32::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok());
         match flags {
@@ -154,6 +191,50 @@ impl Interfaces {
         }
     }
 
+    /// Why host adapter `name` can't carry bridged VMs, if it can't.
+    pub fn uplink_problem(&self, name: &str) -> Option<String> {
+        if !is_adapter_name(name) {
+            return Some(format!(
+                "{:?} isn't a host adapter name",
+                name.chars().take(32).collect::<String>()
+            ));
+        }
+        let dir = self.dir(name);
+        if !dir.exists() {
+            return Some(format!("this computer has no adapter {name}"));
+        }
+        if dir.join("wireless").exists() || dir.join("phy80211").exists() {
+            return Some(format!(
+                "{name} is a Wi-Fi adapter. Wi-Fi only carries frames for the adapter's own address, so VMs can't appear on the network through it; use a NAT network, or a wired adapter"
+            ));
+        }
+        // ARPHRD_ETHER: not loopback, a tunnel or a point-to-point link.
+        if read_small(&dir.join("type")).as_deref().map(str::trim) != Some("1") {
+            return Some(format!("{name} isn't an Ethernet adapter"));
+        }
+        None
+    }
+
+    /// Macvtap `name`'s character device, as sysfs lists it.
+    pub fn tap_device(&self, name: &str) -> Option<TapDevice> {
+        let entries = std::fs::read_dir(self.dir(name)).ok()?;
+        entries.filter_map(Result::ok).find_map(|entry| {
+            let file = entry.file_name().into_string().ok()?;
+            let digits = file.strip_prefix("tap")?;
+            if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let numbers = read_small(&entry.path().join("dev"))?;
+            let (major, minor) = numbers.trim().split_once(':')?;
+            Some(TapDevice {
+                name: file.clone(),
+                major: major.parse().ok()?,
+                minor: minor.parse().ok()?,
+            })
+        })
+    }
+
     /// vmcraft's interfaces (by name prefix), sorted.
     pub fn ours(&self) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(self.root.join("class").join("net")) else {
@@ -165,6 +246,66 @@ impl Interfaces {
             .collect();
         names.sort();
         names
+    }
+}
+
+/// Opens macvtaps' character devices.
+pub trait Devices: Send + Sync {
+    fn open(&self, device: &TapDevice) -> io::Result<OwnedFd>;
+}
+
+/// How long a new macvtap's device may take to appear in `/dev`.
+const DEVICE_WAIT: Duration = Duration::from_secs(2);
+
+/// The devices in `/dev` (or another folder, for tests), checked to be the character
+/// device sysfs names before they are handed out.
+#[derive(Debug, Clone)]
+pub struct DevDevices {
+    root: PathBuf,
+}
+
+impl DevDevices {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+}
+
+impl Default for DevDevices {
+    fn default() -> Self {
+        Self::new("/dev")
+    }
+}
+
+impl Devices for DevDevices {
+    fn open(&self, device: &TapDevice) -> io::Result<OwnedFd> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let path = self.root.join(&device.name);
+        let start = Instant::now();
+        let file = loop {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+            {
+                Ok(file) => break file,
+                Err(e) if e.kind() == io::ErrorKind::NotFound && start.elapsed() < DEVICE_WAIT => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        let metadata = file.metadata()?;
+        let rdev = metadata.rdev();
+        if !metadata.file_type().is_char_device()
+            || rustix::fs::major(rdev) != device.major
+            || rustix::fs::minor(rdev) != device.minor
+        {
+            return Err(io::Error::other(format!(
+                "{} isn't the macvtap's device",
+                path.display()
+            )));
+        }
+        Ok(OwnedFd::from(file))
     }
 }
 
@@ -193,6 +334,21 @@ pub(crate) mod tests {
         std::fs::create_dir_all(net.join("vmctun")).unwrap();
         std::fs::write(net.join("vmctun").join("tun_flags"), "0x1001\n").unwrap();
         std::fs::create_dir_all(net.join("eth0")).unwrap();
+        std::fs::write(net.join("eth0").join("type"), "1\n").unwrap();
+        // A macvtap of user 1000's, left from an earlier start.
+        std::fs::create_dir_all(net.join("vmcv-m").join("macvtap")).unwrap();
+        std::fs::write(net.join("vmcv-m").join("ifalias"), "vmcraft uid=1000\n").unwrap();
+        std::fs::create_dir_all(net.join("vmcv-m").join("tap9")).unwrap();
+        std::fs::write(net.join("vmcv-m").join("tap9").join("dev"), "508:9\n").unwrap();
+    }
+
+    /// Opens a plain file for any device, as tests can't open real ones.
+    pub(crate) struct FileDevices(pub(crate) PathBuf);
+
+    impl Devices for FileDevices {
+        fn open(&self, _: &TapDevice) -> io::Result<OwnedFd> {
+            std::fs::File::open(&self.0).map(OwnedFd::from)
+        }
     }
 
     #[test]
@@ -215,8 +371,92 @@ pub(crate) mod tests {
         assert_eq!(interfaces.kind("vmct-z"), None);
         assert_eq!(
             interfaces.ours(),
-            ["vmcbr-lab", "vmct-a", "vmct-b", "vmct-c", "vmctun"]
+            [
+                "vmcbr-lab",
+                "vmct-a",
+                "vmct-b",
+                "vmct-c",
+                "vmctun",
+                "vmcv-m"
+            ]
         );
+    }
+
+    #[test]
+    fn macvtaps_uplinks_and_devices_are_read() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let net = dir.path().join("class").join("net");
+        for (name, alias) in [
+            ("vmcv-a", "vmcraft uid=1000\n"),
+            ("vmcv-b", "uid=1000"),
+            ("vmcv-c", "vmcraft uid=-1"),
+        ] {
+            std::fs::create_dir_all(net.join(name).join("macvtap")).unwrap();
+            std::fs::write(net.join(name).join("ifalias"), alias).unwrap();
+        }
+        std::fs::create_dir_all(net.join("vmcv-a").join("tap12")).unwrap();
+        std::fs::write(net.join("vmcv-a").join("tap12").join("dev"), "508:3\n").unwrap();
+        let interfaces = Interfaces::new(dir.path());
+        assert_eq!(
+            interfaces.kind("vmcv-a"),
+            Some(Kind::Macvtap { owner: Some(1000) })
+        );
+        assert_eq!(
+            interfaces.kind("vmcv-b"),
+            Some(Kind::Macvtap { owner: None })
+        );
+        assert_eq!(
+            interfaces.kind("vmcv-c"),
+            Some(Kind::Macvtap { owner: None })
+        );
+        assert_eq!(
+            interfaces.tap_device("vmcv-a"),
+            Some(TapDevice {
+                name: "tap12".into(),
+                major: 508,
+                minor: 3
+            })
+        );
+        assert_eq!(interfaces.tap_device("vmcv-b"), None);
+
+        for (name, kind, wireless) in [
+            ("eth0", "1", false),
+            ("wlan0", "1", true),
+            ("lo", "772", false),
+        ] {
+            std::fs::create_dir_all(net.join(name)).unwrap();
+            std::fs::write(net.join(name).join("type"), format!("{kind}\n")).unwrap();
+            if wireless {
+                std::fs::create_dir_all(net.join(name).join("wireless")).unwrap();
+            }
+        }
+        assert_eq!(interfaces.uplink_problem("eth0"), None);
+        assert!(
+            interfaces
+                .uplink_problem("wlan0")
+                .unwrap()
+                .contains("Wi-Fi")
+        );
+        assert!(
+            interfaces
+                .uplink_problem("lo")
+                .unwrap()
+                .contains("Ethernet")
+        );
+        assert!(
+            interfaces
+                .uplink_problem("eth9")
+                .unwrap()
+                .contains("no adapter")
+        );
+        assert!(interfaces.uplink_problem("vmcv-a").is_some());
+
+        // A regular file where the device should be is refused.
+        let dev = dir.path().join("dev");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(dev.join("tap12"), "").unwrap();
+        let device = interfaces.tap_device("vmcv-a").unwrap();
+        assert!(DevDevices::new(&dev).open(&device).is_err());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -121,18 +122,49 @@ fn named_networks(spec: &VmSpec) -> Vec<String> {
     names
 }
 
+/// Open devices QEMU inherits, by adapter id: the macvtaps of adapters on bridged
+/// networks, which the network helper opened ([`crate::Engine::prepare_networks`]).
+#[derive(Debug, Default)]
+pub struct AdapterDevices(pub Vec<(String, OwnedFd)>);
+
+/// What preparing a VM's networks gave ([`crate::Engine::prepare_networks`]): warnings
+/// that don't stop it, and the open devices of its bridged adapters.
+#[derive(Debug, Default)]
+pub struct Prepared {
+    pub warnings: Vec<String>,
+    pub devices: AdapterDevices,
+}
+
 /// Starts the VM in `bundle`. A suspended VM is started with [`resume`] instead.
 pub fn start(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
+    start_with(bundle, host, AdapterDevices::default())
+}
+
+/// [`start`], with the open devices of the VM's bridged adapters.
+pub fn start_with(
+    bundle: &Bundle,
+    host: &Host,
+    devices: AdapterDevices,
+) -> Result<RunningVm, LaunchError> {
     if bundle.suspended()?.is_some() {
         return Err(LaunchError::Suspended);
     }
-    launch(bundle, host, false)
+    launch(bundle, host, false, devices)
 }
 
 /// Starts the suspended VM in `bundle` from its saved state, and leaves it paused: the
 /// caller discards the saved state (so it can never be loaded twice) and then calls
 /// [`RunningVm::cont`].
 pub fn resume(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
+    resume_with(bundle, host, AdapterDevices::default())
+}
+
+/// [`resume`], with the open devices of the VM's bridged adapters.
+pub fn resume_with(
+    bundle: &Bundle,
+    host: &Host,
+    devices: AdapterDevices,
+) -> Result<RunningVm, LaunchError> {
     let info = bundle.suspended()?.ok_or(LaunchError::NotSuspended)?;
     if info.devices != cmdline::DEVICE_LAYOUT {
         return Err(LaunchError::OtherDevices);
@@ -148,7 +180,7 @@ pub fn resume(bundle: &Bundle, host: &Host) -> Result<RunningVm, LaunchError> {
     let memory = bundle
         .suspend_memory_path()
         .ok_or(LaunchError::NotSuspended)?;
-    start_from_state(bundle, host, &memory)
+    start_from_state_with(bundle, host, &memory, devices)
 }
 
 /// Starts the VM in `bundle` from the saved state in `file` (a suspend's, or a
@@ -159,12 +191,27 @@ pub fn start_from_state(
     host: &Host,
     file: &Path,
 ) -> Result<RunningVm, LaunchError> {
-    let mut vm = launch(bundle, host, true)?;
+    start_from_state_with(bundle, host, file, AdapterDevices::default())
+}
+
+/// [`start_from_state`], with the open devices of the VM's bridged adapters.
+pub fn start_from_state_with(
+    bundle: &Bundle,
+    host: &Host,
+    file: &Path,
+    devices: AdapterDevices,
+) -> Result<RunningVm, LaunchError> {
+    let mut vm = launch(bundle, host, true, devices)?;
     vm.load_state(file, bundle.spec().memory_mib)?;
     Ok(vm)
 }
 
-fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, LaunchError> {
+fn launch(
+    bundle: &Bundle,
+    host: &Host,
+    incoming: bool,
+    devices: AdapterDevices,
+) -> Result<RunningVm, LaunchError> {
     let spec = bundle.spec();
     if spec.template {
         return Err(LaunchError::Template);
@@ -230,6 +277,11 @@ fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, Lau
         tpm_socket: spec.tpm.then(|| tpm_socket.clone()),
         qmp_socket: qmp_socket.clone(),
         agent_socket,
+        adapter_fds: devices
+            .0
+            .iter()
+            .map(|(adapter, fd)| (adapter.clone(), fd.as_raw_fd()))
+            .collect(),
         switch_dir: host.switch_dir(),
         qemu_version: host.qemu_version,
         accel: host.accel_for(spec.arch),
@@ -239,7 +291,16 @@ fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, Lau
 
     let qemu_log = runtime_dir.join("qemu.log");
     let log = File::create(&qemu_log).map_err(|e| io(&qemu_log, &e))?;
-    let mut qemu = Command::new(qemu_program)
+    // QEMU inherits the devices under the numbers on its command line: they stay open
+    // across exec only without close-on-exec. Ours close once QEMU has started. A
+    // process another thread starts in that moment inherits them too, keeping the
+    // macvtap open until it exits: only vmcraft's own tools (qemu-img, swtpm, ssh).
+    for (adapter, fd) in &devices.0 {
+        rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty()).map_err(|e| {
+            LaunchError::Network(format!("can't hand {adapter}'s device to QEMU: {e}"))
+        })?;
+    }
+    let qemu = Command::new(qemu_program)
         .args(&args)
         // Own process group: Ctrl+C in a terminal must reach vmcraft, which shuts the
         // guest down, not kill QEMU outright. Dropping the RunningVm still kills it.
@@ -251,7 +312,9 @@ fn launch(bundle: &Bundle, host: &Host, incoming: bool) -> Result<RunningVm, Lau
         .map_err(|e| LaunchError::Start {
             program: "QEMU",
             message: e.to_string(),
-        })?;
+        });
+    drop(devices);
+    let mut qemu = qemu?;
 
     let qmp = match connect_qmp(&mut qemu, &qmp_socket, &qemu_log) {
         Ok(qmp) => qmp,

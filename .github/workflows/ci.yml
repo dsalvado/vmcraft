@@ -48,6 +48,13 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked -- --ignored
+      # The bridged-network test needs the real root: a macvtap's device belongs to it.
+      # It makes its own network namespace and a veth pair, never touching the runner's
+      # network.
+      - run: |
+          bin=$(cargo test -p engine --test bridged --locked --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "bridged") | .executable')
+          sudo "$bin" --exact a_bridged_vm_reaches_the_network_through_its_macvtap --ignored --nocapture
 
   secrets:
     runs-on: ubuntu-24.04

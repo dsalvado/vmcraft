@@ -216,7 +216,32 @@ fn refusal(error: NetworkError) -> CommandError {
     }
 }
 
+/// Why `adapter` can't carry bridged VMs, when it is on this computer now (a missing
+/// one may be plugged in later, so it is checked again at start).
+fn adapter_problem(adapter: &str) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let sysfs = netd::system::Interfaces::new("/sys");
+        if sysfs.exists(adapter) {
+            return sysfs.uplink_problem(adapter);
+        }
+    }
+    let _ = adapter;
+    None
+}
+
+fn check_adapter(adapter: Option<&String>) -> Result<(), CommandError> {
+    match adapter.and_then(|adapter| adapter_problem(adapter)) {
+        Some(problem) => Err(CommandError::Disabled(format!("{problem}."))),
+        None => Ok(()),
+    }
+}
+
+/// What a bridged network's VMs can't do, shown with it.
+const BRIDGED_NOTE: &str = "VMs on a bridged network reach the rest of the network, but not this computer: their connection (macvtap) doesn't pass traffic between a VM and its own host. Add a host-only adapter to reach them from here.";
+
 fn describe(network: &Network, users: &[User]) -> Value {
+    let bridged = network.mode == Mode::Bridged;
     json!({
         "name": network.name,
         "mode": network.mode.as_str(),
@@ -224,6 +249,8 @@ fn describe(network: &Network, users: &[User]) -> Value {
         "host_address": network.subnet.map(|s| s.host().to_string()),
         "dhcp": network.dhcp,
         "host_adapter": network.host_adapter,
+        "host_reaches_vms": !bridged,
+        "note": bridged.then_some(BRIDGED_NOTE),
         "used_by": users
             .iter()
             .filter(|u| u.network == network.name)
@@ -298,6 +325,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         .ok_or_else(|| CommandError::Failed("mode is required".into()))?;
     let subnet = subnet_argument(params)?.flatten();
     let host_adapter = adapter_argument(params).flatten();
+    check_adapter(host_adapter.as_ref())?;
     let created = Networks::update(&engine.host.networks, |networks| {
         let subnet = match (subnet, mode) {
             (Some(subnet), _) => Some(subnet),
@@ -322,6 +350,7 @@ fn edit(engine: &mut Engine, params: &Params) -> Output {
     let name = params.text("name").unwrap_or_default().to_owned();
     let subnet = subnet_argument(params)?;
     let adapter = adapter_argument(params);
+    check_adapter(adapter.as_ref().and_then(Option::as_ref))?;
     let dhcp = params.flag("dhcp");
     let mut before = None;
     let changed = Networks::update(&engine.host.networks, |networks| {

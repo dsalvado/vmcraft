@@ -1,5 +1,5 @@
-//! What the helper accepts: interface names with vmcraft's prefix, private IPv4
-//! addresses.
+//! What the helper accepts: interface names with vmcraft's prefix, host adapter names,
+//! private IPv4 addresses and unicast MAC addresses.
 
 use std::net::Ipv4Addr;
 
@@ -17,6 +17,35 @@ pub fn is_ours(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `name` could be one of the host's own adapters: 1 to 15 letters, digits,
+/// `-`, `_` and `.` (not starting with `.`), and not one of vmcraft's.
+pub fn is_adapter_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME
+        && !name.starts_with('.')
+        && !is_ours(name)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// A unicast MAC address, `52:54:00:12:34:56`, not all zeros.
+pub fn parse_mac(text: &str) -> Option<[u8; 6]> {
+    let mut mac = [0_u8; 6];
+    let mut parts = text.split(':');
+    for byte in &mut mac {
+        let part = parts.next()?;
+        if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        *byte = u8::from_str_radix(part, 16).ok()?;
+    }
+    if parts.next().is_some() || mac == [0; 6] || mac.first().is_some_and(|b| b & 1 == 1) {
+        return None;
+    }
+    Some(mac)
 }
 
 /// A host address on a bridge, `10.1.0.1/24`: a private IPv4 address that is neither
@@ -73,6 +102,39 @@ mod tests {
             "vmcé",
         ] {
             assert!(!is_ours(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn adapter_names_and_macs_are_checked() {
+        for good in ["eth0", "enp3s0", "wlp2s0", "bond0.100", "en_x"] {
+            assert!(is_adapter_name(good), "{good}");
+        }
+        for bad in [
+            "",
+            ".x",
+            "vmcb-1",
+            "eth 0",
+            "eth0/..",
+            "a234567890123456",
+            "et\u{e9}",
+        ] {
+            assert!(!is_adapter_name(bad), "{bad}");
+        }
+        assert_eq!(
+            parse_mac("52:54:00:aB:34:56"),
+            Some([0x52, 0x54, 0, 0xab, 0x34, 0x56])
+        );
+        for bad in [
+            "01:00:5e:00:00:01",
+            "00:00:00:00:00:00",
+            "52:54:00:12:34",
+            "52:54:00:12:34:56:78",
+            "52-54-00-12-34-56",
+            "52:54:00:12:34:+6",
+            "",
+        ] {
+            assert_eq!(parse_mac(bad), None, "{bad}");
         }
     }
 

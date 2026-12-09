@@ -1,6 +1,6 @@
 [package]
 name = "netd"
-description = "The privileged network helper's protocol, checks and steps: vmcraft's bridges, user-owned taps and nftables table, nothing else."
+description = "The privileged network helper's protocol, checks and steps: vmcraft's bridges, user-owned taps and macvtaps, and NAT, nothing else."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 # The connecting process's pid and uid (SO_PEERCRED), which std doesn't offer yet.
 nix.workspace = true
+# Sending and receiving an open macvtap device with a reply.
+rustix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

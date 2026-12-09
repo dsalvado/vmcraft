@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version `hello` reports.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 /// The longest request line.
 pub const MAX_REQUEST: usize = 4096;
 /// The longest reply line a client reads.
@@ -50,6 +50,23 @@ pub enum Request {
     /// The bridge stops being forwarded; it stays as a host-only bridge.
     #[serde(rename = "nat.disable")]
     NatDisable { name: String },
+    /// Lets VMs be bridged onto one of the host's adapters (kept across restarts).
+    #[serde(rename = "uplink.allow")]
+    UplinkAllow { adapter: String },
+    #[serde(rename = "uplink.forget")]
+    UplinkForget { adapter: String },
+    /// A macvtap owned by the caller on an allowed adapter, with the VM adapter's MAC
+    /// address, brought up. The reply carries its open device (`SCM_RIGHTS`), which
+    /// QEMU is given: nobody else can open it.
+    #[serde(rename = "macvtap.create")]
+    MacvtapCreate {
+        name: String,
+        adapter: String,
+        mac: String,
+    },
+    /// One of the caller's own macvtaps.
+    #[serde(rename = "macvtap.delete")]
+    MacvtapDelete { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

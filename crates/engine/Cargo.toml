@@ -26,6 +26,8 @@ thiserror.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 # Atomic writes of the library file.
 tempfile.workspace = true
+# Letting QEMU inherit a bridged adapter's open macvtap (descriptor flags).
+rustix.workspace = true
 
 [lints]
 workspace = true

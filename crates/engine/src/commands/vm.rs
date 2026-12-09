@@ -618,7 +618,7 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
     if engine.is_running(&id) {
         return Err(CommandError::Disabled("The VM is already running.".into()));
     }
-    let warnings = engine
+    let launcher::Prepared { warnings, devices } = engine
         .prepare_networks(bundle.spec())
         .map_err(CommandError::failed)?;
     let with_warnings = |mut result: Value| {
@@ -628,7 +628,8 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
         result
     };
     if bundle.suspended().map_err(CommandError::failed)?.is_some() {
-        let mut vm = launcher::resume(&bundle, &engine.host).map_err(CommandError::failed)?;
+        let mut vm =
+            launcher::resume_with(&bundle, &engine.host, devices).map_err(CommandError::failed)?;
         // The saved state goes before the guest runs, so it is never loaded twice: once
         // the guest has written to its disks, that memory no longer matches them.
         if let Err(error) = bundle.discard_suspended() {
@@ -642,7 +643,7 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
             json!({"id": id, "pid": pid, "resumed": true}),
         ));
     }
-    let vm = launcher::start(&bundle, &engine.host).map_err(CommandError::failed)?;
+    let vm = launcher::start_with(&bundle, &engine.host, devices).map_err(CommandError::failed)?;
     let pid = vm.pid();
     engine.insert_running(id, vm);
     Ok(with_warnings(json!({"id": id, "pid": pid})))

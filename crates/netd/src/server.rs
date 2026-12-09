@@ -1,6 +1,8 @@
 //! The helper's socket: who is asking (from the kernel), and one request a line.
 
-use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, IoSlice, Read, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -93,8 +95,8 @@ fn connection(service: &Service, stream: UnixStream, proc_root: &Path) {
     loop {
         let reply = match read_line(&mut reader, MAX_REQUEST) {
             Ok(Some(line)) => match serde_json::from_slice::<Request>(&line) {
-                Ok(request) => service.handle(&peer, &request),
-                Err(e) => Reply::invalid(format!("not a request: {e}")),
+                Ok(request) => service.handle_with_device(&peer, &request),
+                Err(e) => (Reply::invalid(format!("not a request: {e}")), None),
             },
             Ok(None) => return,
             Err(e) if e.kind() == ErrorKind::InvalidData => {
@@ -103,7 +105,8 @@ fn connection(service: &Service, stream: UnixStream, proc_root: &Path) {
             }
             Err(_) => return,
         };
-        if send(&mut writer, &reply).is_err() {
+        let (reply, device) = reply;
+        if send_with_device(&mut writer, &reply, device.as_ref()).is_err() {
             return;
         }
     }
@@ -123,6 +126,33 @@ pub fn read_line(reader: &mut impl BufRead, limit: usize) -> io::Result<Option<V
         return Err(io::Error::new(ErrorKind::InvalidData, "line too long"));
     }
     Ok(Some(line))
+}
+
+/// Sends `reply`, with `device` attached to its first bytes (`SCM_RIGHTS`).
+fn send_with_device(
+    stream: &mut UnixStream,
+    reply: &Reply,
+    device: Option<&OwnedFd>,
+) -> io::Result<()> {
+    let Some(device) = device else {
+        return send(stream, reply);
+    };
+    let mut line = serde_json::to_vec(reply).map_err(io::Error::other)?;
+    line.push(b'\n');
+    let devices = [device.as_fd()];
+    let mut space = [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = rustix::net::SendAncillaryBuffer::new(&mut space);
+    if !control.push(rustix::net::SendAncillaryMessage::ScmRights(&devices)) {
+        return Err(io::Error::other("no room for the device"));
+    }
+    let sent = rustix::net::sendmsg(
+        &*stream,
+        &[IoSlice::new(&line)],
+        &mut control,
+        rustix::net::SendFlags::NOSIGNAL,
+    )?;
+    stream.write_all(line.get(sent..).unwrap_or_default())?;
+    stream.flush()
 }
 
 pub(crate) fn send(stream: &mut impl Write, value: &impl serde::Serialize) -> io::Result<()> {
