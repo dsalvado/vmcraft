@@ -3,8 +3,14 @@
 use serde_json::{Map, Value, json};
 use vm_core::branding::NETWORK_HELPER;
 
-use super::{Command, CommandError, Implementation, Output, Params, always};
+use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params, always};
 use crate::Engine;
+
+const VIRTIO_WIN_PARAMS: &[ParamSpec] = &[ParamSpec::optional(
+    "path",
+    ParamKind::Path,
+    "The virtio-win ISO to give Windows guests, absolute. Leave it out to go back to the one installed on this host.",
+)];
 
 pub fn commands() -> Vec<Command> {
     vec![
@@ -16,6 +22,15 @@ pub fn commands() -> Vec<Command> {
             params: &[],
             enabled: always,
             implementation: Implementation::Ready(info),
+        },
+        Command {
+            id: "host.virtio-win",
+            label: "Choose virtio-win ISO",
+            description: "Chooses the virtio-win ISO (drivers, guest agent and spice-vdagent for Windows guests) this host offers its VMs, after checking it is one; without a path, goes back to the one installed on this host. Says which is used, or why there is none.",
+            shortcut: None,
+            params: VIRTIO_WIN_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(virtio_win),
         },
         Command {
             id: "host.setup-status",
@@ -76,7 +91,41 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "running_vms": engine.running_count(),
         "vm_folder": host.vm_folder,
         "guest_user": crate::cloud_init::default_guest_user(),
+        "virtio_win": virtio_win_report(&host.virtio_win),
     }))
+}
+
+/// The virtio-win ISO found, or why there is none.
+fn virtio_win_report(found: &Result<crate::guest_tools::VirtioWin, String>) -> Value {
+    match found {
+        Ok(iso) => iso.to_json(),
+        Err(why) => json!({"missing": why}),
+    }
+}
+
+/// Chooses the virtio-win ISO, or goes back to the host's own.
+fn virtio_win(engine: &mut Engine, params: &Params) -> Output {
+    use crate::guest_tools::{HostSettings, inspect};
+    let chosen = params.path("path");
+    if let Some(path) = &chosen {
+        if !path.is_absolute() {
+            return Err(CommandError::BadArguments(vec![
+                "path must be absolute".into(),
+            ]));
+        }
+        inspect(path).map_err(|why| {
+            CommandError::Failed(format!("{} can't be used: {why}.", path.display()))
+        })?;
+    }
+    let host = &mut engine.host;
+    // A damaged settings file is replaced, rather than leaving the choice stuck.
+    let mut settings = HostSettings::load(&host.settings).unwrap_or_default();
+    settings.virtio_win = chosen;
+    settings
+        .save(&host.settings)
+        .map_err(CommandError::Failed)?;
+    host.find_virtio_win();
+    Ok(virtio_win_report(&host.virtio_win))
 }
 
 /// What the setup installs, each with what it is for: shown before the password is

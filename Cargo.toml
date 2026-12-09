@@ -22,6 +22,7 @@ bundle = { path = "crates/bundle" }
 qmp = { path = "crates/qmp" }
 net = { path = "crates/net" }
 dhcp = { path = "crates/dhcp" }
+iso = { path = "crates/iso" }
 switch = { path = "crates/switch" }
 seed = { path = "crates/seed" }
 secrets = { path = "crates/secrets" }

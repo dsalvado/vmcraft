@@ -169,7 +169,7 @@ impl Library {
 }
 
 /// Makes `folder` and its parents, the last one open to this user only.
-fn create_private_folder(folder: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_folder(folder: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -178,7 +178,7 @@ fn create_private_folder(folder: &Path) -> std::io::Result<()> {
 }
 
 /// A new file in `folder` that only this user can read (tempfile makes it mode 0600).
-fn tempfile_in(folder: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+pub(crate) fn tempfile_in(folder: &Path) -> std::io::Result<tempfile::NamedTempFile> {
     tempfile::Builder::new()
         .prefix(".library-")
         .suffix(".tmp")

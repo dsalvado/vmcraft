@@ -683,6 +683,29 @@ each, addresses and prefixes checked, MACs normalised). `vm.status` reports
 open), never by asking the guest, so it never waits; commands that need the agent
 (addresses in M2.9) open a session with a short timeout.
 
+## Guest tools
+
+Guest tools (M4) come from outside vmcraft. For Windows guests they are the virtio-win
+ISO: drivers (BSD-3-Clause), plus a guest agent and spice-vdagent (GPL). It is a
+separate package that craft-launcher installs, never bundled or changed by vmcraft,
+which only reads it and attaches it to VMs.
+
+`engine::guest_tools` finds the ISO. The user's choice (`host.virtio-win`) comes first,
+kept in the host settings file (`HostSettings`, `host.json` in vmcraft's config
+folder, 0600, read bounded and strictly, paths absolute). Otherwise it takes the newest
+`virtio-win*.iso` in the folders distributions install it to (`/usr/share/virtio-win`),
+looking at no more than 64 files in each. `Host::virtio_win` holds the result or why
+there is none, and `host.info` reports it. A file counts as virtio-win when its volume
+label is `virtio-win-X.Y.Z` (the version) and its top folder has the `vioscsi` and
+`NetKVM` driver folders; whether `virtio-win-guest-tools.exe` is there is noted, since
+ISOs before 0.1.173 lack it.
+
+The `iso` crate (low layer) reads only what that needs: the primary volume label and
+the top folder, with Joliet's names when the image has them. The image is hostile: a
+bounded number of descriptors, 2048-byte blocks, the folder within the volume and read
+to at most 256 KiB, every record within its sector and folder, names holding a
+separator or control character dropped. It never reads file contents.
+
 ## Launching a VM
 
 `engine::launcher::start` checks the bundle, the QEMU version against the spec's pinned

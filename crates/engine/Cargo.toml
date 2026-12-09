@@ -34,6 +34,8 @@ zeroize.workspace = true
 rustix.workspace = true
 # Files dropped on the console go to the guest agent base64-encoded.
 base64.workspace = true
+# The virtio-win ISO's label and top folder.
+iso.workspace = true
 
 [lints]
 workspace = true

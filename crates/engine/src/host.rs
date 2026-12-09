@@ -47,6 +47,13 @@ pub struct Host {
     pub pkexec: Option<PathBuf>,
     /// Where the user's secrets (the SSH key for Connect now) are kept.
     pub secrets: Secrets,
+    /// This host's own settings file ([`crate::guest_tools::HostSettings`]).
+    pub settings: PathBuf,
+    /// The folders searched for a virtio-win ISO when the user chose none.
+    pub virtio_win_dirs: Vec<PathBuf>,
+    /// The virtio-win ISO for Windows guests, or why there is none
+    /// ([`Host::find_virtio_win`]).
+    pub virtio_win: Result<crate::guest_tools::VirtioWin, String>,
 }
 
 /// Where a host keeps the user's secrets.
@@ -126,7 +133,29 @@ impl Host {
             netd_program: find_beside_me(NETWORK_HELPER).or_else(|| find_program(NETWORK_HELPER)),
             pkexec: find_program("pkexec"),
             secrets: Secrets::Keyring,
+            settings: crate::guest_tools::default_settings_path()
+                .unwrap_or_else(|| default_runtime_root().join(crate::guest_tools::SETTINGS_FILE)),
+            virtio_win_dirs: crate::guest_tools::SYSTEM_DIRS
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+            virtio_win: Err(String::new()),
         }
+        .with_virtio_win()
+    }
+
+    /// Looks for the virtio-win ISO again: the one chosen in the settings, else the
+    /// newest in [`Host::virtio_win_dirs`].
+    pub fn find_virtio_win(&mut self) {
+        self.virtio_win =
+            crate::guest_tools::HostSettings::load(&self.settings).and_then(|settings| {
+                crate::guest_tools::find(settings.virtio_win.as_deref(), &self.virtio_win_dirs)
+            });
+    }
+
+    fn with_virtio_win(mut self) -> Self {
+        self.find_virtio_win();
+        self
     }
 
     /// A host with nothing installed, for tests and for front ends that only list
@@ -150,6 +179,9 @@ impl Host {
             netd_program: None,
             pkexec: None,
             secrets: Secrets::Unavailable,
+            settings: runtime_root.join(crate::guest_tools::SETTINGS_FILE),
+            virtio_win_dirs: Vec::new(),
+            virtio_win: Err("No virtio-win ISO was found.".into()),
             runtime_root,
         }
     }

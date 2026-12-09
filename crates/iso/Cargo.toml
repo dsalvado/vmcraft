@@ -1,0 +1,21 @@
+[package]
+name = "iso"
+description = "Reads an ISO 9660 image's volume label and top folder, every byte read as hostile."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+layer = "low"
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+seed.workspace = true
+
+[lints]
+workspace = true

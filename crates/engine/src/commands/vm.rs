@@ -53,7 +53,7 @@ const DROP_FILE_PARAMS: &[ParamSpec] = &[
     ParamSpec::optional(
         "folder",
         ParamKind::Text { max_len: 1024 },
-        "The folder in the guest to copy it to, absolute. By default /var/tmp/vmcraft-drop (C:\\Users\\Public\\Downloads\\vmcraft-drop on Windows), made when missing.",
+        "The folder in the guest to copy it to, absolute. By default the drop folder in /var/tmp (in C:\\Users\\Public\\Downloads on Windows guests), made when missing.",
     ),
 ];
 

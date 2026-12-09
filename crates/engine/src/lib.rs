@@ -3,6 +3,7 @@
 //! - [`commands`]: every user-visible action, with its parameters and enabled check.
 //! - [`host`]: what this host offers (QEMU, swtpm, KVM, firmware, a runtime folder).
 //! - [`firmware`]: UEFI firmware chosen through QEMU's firmware descriptors.
+//! - [`guest_tools`]: the guest tools this host can offer (the virtio-win ISO).
 //! - [`cmdline`]: a VM spec turned into QEMU's command line.
 //! - [`launcher`]: starting and stopping a VM.
 //! - [`disk`]: creating disk images.
@@ -23,6 +24,7 @@ pub mod connect;
 pub mod delete;
 pub mod disk;
 pub mod firmware;
+pub mod guest_tools;
 pub mod host;
 #[cfg(unix)]
 pub mod launcher;
