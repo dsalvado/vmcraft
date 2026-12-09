@@ -146,6 +146,43 @@ Decisions (9 Dec 2026):
   beyond this computer ("keep API local for now"); M3.10's decoder is written so the web
   build can use it then.
 
+## M4: guest tools package (about 1.5 developer-months)
+
+Guest tools for every guest: the drivers, guest agent and spice-vdagent that make
+Windows guests work well (virtio-win, a separate package craft-launcher installs, never
+bundled), and the same agents for Linux and BSD guests from their own distribution. A
+"Guest tools" badge on each VM says whether they are missing, outdated or installed,
+with a button that installs or updates them. vmcraft never downloads them itself:
+craft-launcher puts newer virtio-win on the host, and the badge offers it to guests.
+
+| Id | Task | Depends on |
+| --- | --- | --- |
+| M4.1 | Tools on the host: `host::GuestTools` finds the virtio-win ISO (craft-launcher's package, the distribution's `/usr/share/virtio-win/virtio-win.iso`, or a path set in the host settings) and reads its version from the ISO's volume label with a small ISO 9660 reader written in Rust (every field hostile, reads bounded). `host.info` reports it, or why there is none. | M0 |
+| M4.2 | Tools drive: every VM gets an empty SATA CD-ROM drive for tools (device layout 7), on every bus Windows Setup can read without drivers. `vm.tools-disk` inserts or ejects media on a running VM with QMP (`blockdev-change-medium`), so no restart is needed; nothing is written into the spec. | M4.1 |
+| M4.3 | Linux and BSD tools disk: vmcraft's own small ISO built in Rust (as the cloud-init seed is), holding an `install.sh` of ours (POSIX sh, MIT OR Apache-2.0) that installs and enables qemu-guest-agent and spice-vdagent from the guest's own package manager (apt, dnf, zypper, pacman, apk; FreeBSD `pkg`) and writes a small marker with the tools version. It never fetches anything else. | M4.2 |
+| M4.4 | Tools status: `vm.tools` reports `missing`, `outdated`, `installed` or `unknown` (VM not running) with what is in place, read through the guest agent and treated as hostile: the agent's version (`guest-info`), spice-vdagent connected (QEMU's vdagent chardev), on Windows the virtio drivers and their versions (`guest-get-devices`) against the ISO's version, on Linux the marker. Read once the agent connects and kept for the run, so `vm.status` never waits on the guest. | M4.1, M2.1 |
+| M4.5 | Install and update: `vm.install-tools` puts the right tools disk in the tools drive. With the guest agent answering, it runs the installer itself (`virtio-win-guest-tools.exe /install /quiet /norestart`, or `install.sh`) through `guest-exec` and follows it to the end; without one, the disk stays in and the window says what to run in the guest. The summary page shows the badge with **Install Guest Tools** or **Update Guest Tools**, and the VM menu has the same command. | M4.3, M4.4 |
+| M4.6 | Windows VMs from the start: creating a Windows VM puts virtio-win in its tools drive, so Setup's "Load driver" finds the storage and network drivers (and M5's `autounattend.xml` can point at them). Without virtio-win on the host, the VM gets a SATA disk and an e1000e adapter instead, and the wizard says why. | M4.2 |
+| M4.7 | Better devices once the drivers are in: with the virtio drivers installed, Windows VMs are offered virtio-gpu (resizing with the window, several displays where the driver allows) and virtio-net in place of the standard VGA and e1000e. The offer is accepted by the user and applied at the next start; the spec records the choice. | M4.4 |
+| M4.8 | Time after resume: after resuming from suspend or reverting to a snapshot with memory, the engine sets the guest's clock through the guest agent (`guest-set-time` with the host's time), best effort on a thread of its own; `vm.status` says if it failed. | M2.1 |
+| M4.9 | Real tests: an ignored test boots the Debian cloud image with the Linux tools disk, runs `install.sh` (needs the internet through the VM's NAT; skipped without it), and checks the badge turns `installed`, that clipboard and drag-and-drop (the real copy M3.9 couldn't test) work through the agents, and the clock after suspend. A Windows install test waits for M5's unattended install. | M4.5, M4.8 |
+
+Order: M4.1 and M4.2 first; then M4.3, M4.4 and M4.6; M4.5, M4.7, M4.8 and M4.9 after
+them.
+
+Decisions (9 Dec 2026, proposed):
+
+- virtio-win (drivers BSD-3-Clause; its guest agent and spice-vdagent GPL) stays a
+  separate package that craft-launcher installs. vmcraft only attaches the file to a VM
+  and never copies, unpacks or changes it. The Linux tools disk holds only vmcraft's own
+  script; the agents come from the guest's distribution.
+- "Updates itself" from the design doc becomes: craft-launcher updates virtio-win on the
+  host, the badge sees the guest is older, and **Update Guest Tools** runs the newer
+  installer. vmcraft never downloads anything (no updater, as decided).
+- No vmcraft helper runs inside guests for v1.0: drag-and-drop uses the guest agent's
+  file commands (M3.9) and the clock is set from the host (M4.8), so the design doc's
+  "small helper" isn't needed yet.
+
 ## Done
 
 Step 0 (skeleton): see status.md. M0 (foundation, M0.1 to M0.11): done 8 Dec 2026, see

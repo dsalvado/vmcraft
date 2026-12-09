@@ -2,7 +2,8 @@
 
 **9 Dec 2026: step 0, M0 (M0.1 to M0.11), M1 (M1.1 to M1.9; status-bar job progress
 deferred, see M1.9 below), M2 (networking phase 1, M2.1 to M2.11d) and M3 (viewer and
-desktop integration, M3.1 to M3.11) are done. M4 (guest tools package) is next.**
+desktop integration, M3.1 to M3.11) are done. M4 (guest tools package) is broken into
+M4.1 to M4.9 in execution-plan.md; M4.1 is next.**
 
 | Task | State |
 | --- | --- |
