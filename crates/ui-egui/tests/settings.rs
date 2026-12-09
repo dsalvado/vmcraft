@@ -1,0 +1,190 @@
+//! VM Settings › Network adapters over a real engine: moving an adapter between
+//! networks and editing port forwards, each change read back from the VM's spec.
+
+#![cfg(unix)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use craft::ui::testing::Fixture;
+use egui::Vec2;
+use engine::Engine;
+use engine::commands::Registry;
+use engine::host::Host;
+use serde_json::{Map, Value, json};
+use tempfile::TempDir;
+use ui_egui::app::Open;
+use ui_egui::backend::Backend;
+use ui_egui::settings::NetworkSettings;
+use ui_egui::{BuildInfo, Vmcraft};
+
+struct Local(Engine, Registry);
+
+impl Backend for Local {
+    fn describe(&mut self) -> Result<Value, String> {
+        Ok(self.1.describe())
+    }
+    fn run(&mut self, id: &str, arguments: &Map<String, Value>) -> Result<Value, String> {
+        self.1
+            .run(&mut self.0, id, arguments)
+            .map_err(|e| e.to_string())
+    }
+    fn place(&self) -> String {
+        "this test".into()
+    }
+}
+
+fn args(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+/// A window over a diskless VM "Alpine" and a private network "quiet"; every file the
+/// engine keeps, and the helper's socket (never there), are in `dir`.
+fn window(dir: &TempDir) -> Rc<RefCell<Vmcraft>> {
+    let mut host = Host::empty(dir.path().join("run"));
+    host.qemu_version = Some((8, 2));
+    host.library = dir.path().join("library");
+    host.networks = dir.path().join("networks.json");
+    host.netd_socket = dir.path().join("netd.sock");
+    let mut local = Local(Engine::new(host), Registry::default());
+    local
+        .run(
+            "vm.create",
+            &args(json!({"folder": dir.path(), "name": "Alpine", "disk-gib": 0})),
+        )
+        .unwrap();
+    local
+        .run(
+            "network.create",
+            &args(json!({"name": "quiet", "mode": "private"})),
+        )
+        .unwrap();
+    let app = Rc::new(RefCell::new(Vmcraft::new(
+        Box::new(local),
+        BuildInfo::UNKNOWN,
+        false,
+    )));
+    app.borrow_mut().show_vm(0);
+    app
+}
+
+fn settings(app: &Rc<RefCell<Vmcraft>>) -> NetworkSettings {
+    match app.borrow_mut().dialog() {
+        Some(Open::Settings(settings)) => settings.clone(),
+        other => panic!("Settings is open, not {other:?}"),
+    }
+}
+
+/// Changes the open dialog with `change`, then answers it with what `act` makes.
+fn act(
+    app: &Rc<RefCell<Vmcraft>>,
+    change: impl FnOnce(&mut NetworkSettings),
+    act: impl FnOnce(&NetworkSettings) -> Result<ui_egui::dialogs::Outcome, String>,
+) {
+    let answer = match app.borrow_mut().dialog() {
+        Some(Open::Settings(settings)) => {
+            change(settings);
+            act(settings)
+        }
+        other => panic!("Settings is open, not {other:?}"),
+    };
+    app.borrow_mut().answer_dialog(answer);
+}
+
+#[test]
+fn an_adapter_moves_between_networks_and_gets_forwards() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    let opened = settings(&app);
+    assert_eq!(opened.chosen, "nat");
+    assert!(
+        opened.choices.iter().any(|c| c.label == "Host-only network"
+            && c.blocked
+                .as_deref()
+                .is_some_and(|b| b.contains("Virtual Network Editor"))),
+        "{:?}",
+        opened.choices
+    );
+    let fixture = {
+        let input = app.borrow_mut().command_input();
+        let shown = Rc::clone(&app);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+        fixture
+            .commands(input)
+            .room(Vec2::new(1200.0, 1000.0))
+            .idle(30);
+        fixture
+    };
+    for label in [
+        "Settings for Alpine",
+        "Private network quiet",
+        "Port forwards",
+        "Add Forward",
+    ] {
+        assert!(fixture.by_label(label).is_some(), "{label} is shown");
+    }
+    drop(fixture);
+
+    // Onto the private network; the dialog comes back, read afresh.
+    act(
+        &app,
+        |s| s.chosen = "quiet".into(),
+        NetworkSettings::connect,
+    );
+    assert_eq!(settings(&app).chosen, "quiet");
+    let spec = |app: &Rc<RefCell<Vmcraft>>| {
+        let bundle = app.borrow().context().bundle.unwrap();
+        let text = std::fs::read_to_string(std::path::Path::new(&bundle).join("vm.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    assert_eq!(
+        spec(&app)["nics"][0]["network"],
+        json!({"mode": "private", "network": "quiet"})
+    );
+
+    // Back to its own NAT, with a forward added and then removed.
+    act(&app, |s| s.chosen = "nat".into(), NetworkSettings::connect);
+    act(
+        &app,
+        |s| {
+            s.host_port = "2222".into();
+            s.guest_port = "22".into();
+        },
+        NetworkSettings::add_forward,
+    );
+    let forwards = settings(&app).current().unwrap().forwards.clone();
+    assert_eq!(
+        (
+            forwards.len(),
+            forwards[0].host_port,
+            forwards[0].guest_port
+        ),
+        (1, 2222, 22)
+    );
+    assert_eq!(
+        spec(&app)["nics"][0]["network"]["forwards"][0]["host_port"],
+        2222
+    );
+    act(&app, |_| {}, |s| s.remove_forward(&forwards[0]));
+    assert!(settings(&app).current().unwrap().forwards.is_empty());
+
+    // A bad port is refused in the dialog, which stays open.
+    act(
+        &app,
+        |s| {
+            s.host_port = "x".into();
+            s.guest_port = "22".into();
+        },
+        NetworkSettings::add_forward,
+    );
+    assert!(matches!(app.borrow_mut().dialog(), Some(Open::Settings(_))));
+    let notes = app.borrow().notes().to_vec();
+    assert!(notes.last().unwrap().contains("host port"), "{notes:?}");
+}

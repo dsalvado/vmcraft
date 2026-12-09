@@ -57,6 +57,19 @@ it over the REST API later.
   first, IPv4 first. Copies go through craft's clipboard handle, never egui's
   `copy_text`. `Vmcraft::command_input` gives tests the catalog the driver hands the
   runtime, so command buttons have their labels in a fixture (`ui-egui/tests/network.rs`).
+- VM Settings (`ui-egui::settings`, M2.11b) holds the Network adapters page for now; other
+  hardware and options come with their features. It is built from `vm.info` (adapters and
+  forwards), `network.list` and `host.setup-status`. Each adapter's choices are the VM's
+  own NAT, each of this host's networks with its kind in words, a one-line description
+  and its subnet, a line for each kind with no network yet (pointing to the Virtual
+  Network Editor), and Not connected. Host-only, NAT and bridged networks are greyed
+  with the reason while the network helper isn't running, and Install System Components
+  (`host.setup`) is offered when the setup can run. Connect, Add Forward and Remove each
+  answer with one command (`vm.network`, `vm.forward-add`, `vm.forward-remove`); the
+  window runs it and opens the dialog again, read afresh, on the same adapter, while an
+  answer the dialog refuses (a bad port) stays in it as a message. A running, suspended
+  or template VM shows its settings without letting them change. Tests answer it through
+  `Vmcraft::answer_dialog` (`ui-egui/tests/settings.rs`).
 
 ## Library
 

@@ -33,6 +33,7 @@ use crate::dialogs::{
 };
 use crate::menus;
 use crate::network;
+use crate::settings::NetworkSettings;
 
 /// How often the Network panel looks again while an adapter waits for an address, in
 /// seconds.
@@ -158,6 +159,7 @@ pub enum Open {
     Clone(CloneForm),
     Template(MakeTemplate),
     Confirm(Confirm),
+    Settings(NetworkSettings),
 }
 
 impl Vmcraft {
@@ -335,9 +337,36 @@ impl Vmcraft {
             Some(Open::Clone(form)) => form.accept(),
             Some(Open::Template(form)) => Ok(form.accept()),
             Some(Open::Confirm(confirm)) => Ok(confirm.outcome.clone()),
-            Some(Open::Manager(_)) | None => return,
+            Some(Open::Manager(_) | Open::Settings(_)) | None => return,
         };
         self.finish(outcome);
+    }
+
+    /// Answers the open dialog as one of its buttons would, for dialogs whose buttons
+    /// each run a command (Settings).
+    pub fn answer_dialog(&mut self, outcome: Result<Outcome, String>) {
+        if self.dialog.is_some() {
+            self.finish(outcome);
+        }
+    }
+
+    /// Opens VM Settings over the VM in front, read afresh, showing adapter `adapter`.
+    fn open_settings(&mut self, adapter: Option<String>) {
+        let Some(target) = self.target() else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(target.bundle.clone()));
+        let info = self.backend.run("vm.info", &arguments);
+        let networks = self.backend.run("network.list", &Map::new());
+        let setup = self.backend.run("host.setup-status", &Map::new());
+        self.dialog = Some(Open::Settings(NetworkSettings::new(
+            target,
+            info,
+            networks,
+            setup,
+            adapter.as_deref(),
+        )));
     }
 
     /// Answers the Snapshot Manager as its buttons would.
@@ -371,13 +400,20 @@ impl Vmcraft {
                 return;
             }
         };
+        // Settings comes back after each of its commands, on the same adapter.
+        let back_to_settings = match &self.dialog {
+            Some(Open::Settings(settings)) => Some(settings.current().map(|a| a.id.clone())),
+            _ => None,
+        };
         self.dialog = None;
         let from_manager = std::mem::take(&mut self.back_to_manager);
         let target = self.target();
         match (outcome, target) {
             (Outcome::Run { id, arguments }, _) => {
                 let made = self.run_with(&id, &arguments);
-                if from_manager {
+                if let Some(adapter) = back_to_settings {
+                    self.open_settings(adapter);
+                } else if from_manager {
                     self.open_manager();
                 } else if id == "vm.clone"
                     && let Some(bundle) = made
@@ -444,6 +480,7 @@ impl Vmcraft {
             Some(Open::Clone(dialog)) => dialog.show(ui),
             Some(Open::Template(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
+            Some(Open::Settings(dialog)) => dialog.show(ui),
         };
         if let Some(answer) = answer {
             self.finish(answer);
@@ -516,6 +553,7 @@ impl Vmcraft {
                 }
             }
             "vm.resume" => self.run_backend("vm.power-on", &context),
+            "vm.settings" => self.open_settings(None),
             "vm.connect" => self.connect(&context),
             "vm.addresses" => self.refresh_network(),
             "edit.copy-ip" => self.copy_ip(),

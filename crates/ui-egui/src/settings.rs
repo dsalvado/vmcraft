@@ -1,0 +1,684 @@
+//! VM Settings › Network adapters: which network each adapter is on, and the port
+//! forwards of the VM's own NAT.
+//!
+//! The dialog is built from three backend answers ([`NetworkSettings::new`]): `vm.info`
+//! (the adapters and their forwards), `network.list` (this host's networks) and
+//! `host.setup-status` (whether the network helper, which host-only, NAT and bridged
+//! networks need, is there). Each action answers with one [`Outcome::Run`]; the window
+//! runs it and opens the dialog again, read afresh, on the same adapter. Other hardware
+//! and options come with their own features.
+
+use craft::ui::buttons::Button;
+use craft::ui::choice::{Radio, RadioGroup};
+use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
+use egui::Ui;
+use serde_json::{Map, Value, json};
+
+use crate::dialogs::{Outcome, Target};
+
+/// The longest text kept from a backend answer.
+const MAX_TEXT: usize = 300;
+
+/// One port forward of the VM's own NAT.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForwardRow {
+    pub protocol: String,
+    pub host_address: String,
+    pub host_port: u16,
+    pub guest_port: u16,
+}
+
+/// One of the VM's network adapters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterRow {
+    pub id: String,
+    /// What it is attached to, as `vm.network` takes it: `nat`, `disconnected` or a
+    /// network's name.
+    pub attached: String,
+    pub forwards: Vec<ForwardRow>,
+}
+
+/// One choice for an adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// What `vm.network` is given; empty for a line that can't be chosen.
+    pub value: String,
+    pub label: String,
+    pub detail: String,
+    /// Why it can't be chosen now, if it can't.
+    pub blocked: Option<String>,
+}
+
+/// What the dialog asks the window, besides running a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkSettings {
+    pub target: Target,
+    pub adapters: Vec<AdapterRow>,
+    /// The adapter shown, by index.
+    pub adapter: usize,
+    pub choices: Vec<Choice>,
+    /// The choice picked for the adapter shown, by its value.
+    pub chosen: String,
+    /// Why nothing can be changed now (running, suspended, template), if so.
+    pub locked: Option<String>,
+    /// The helper is missing and the setup can run: offer it.
+    pub offer_setup: bool,
+    /// Why the setup can't run, when the helper is missing.
+    pub setup_blocked: Option<String>,
+    /// A backend answer that couldn't be read.
+    pub error: Option<String>,
+    /// The new forward's fields.
+    pub host_port: String,
+    pub guest_port: String,
+    pub udp: bool,
+    open: bool,
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .chars()
+        .take(MAX_TEXT)
+        .collect()
+}
+
+fn port(value: &Value, key: &str) -> u16 {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(0)
+}
+
+/// Each mode in words, with what it does in one line.
+fn mode_words(mode: &str) -> (&'static str, &'static str) {
+    match mode {
+        "nat" => (
+            "NAT network",
+            "VMs on it reach each other, this computer, and the outside world through this computer.",
+        ),
+        "host-only" => (
+            "Host-only network",
+            "VMs on it reach each other and this computer, but nothing beyond.",
+        ),
+        "bridged" => (
+            "Bridged network",
+            "The VM joins the physical network as a computer of its own; this computer can't reach it.",
+        ),
+        "private" => ("Private network", "VMs on it reach only each other."),
+        _ => ("Network", ""),
+    }
+}
+
+/// The adapters in `vm.info`'s spec.
+fn adapters(info: &Value) -> Vec<AdapterRow> {
+    let empty = Vec::new();
+    info.pointer("/spec/nics")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty)
+        .iter()
+        .take(32)
+        .map(|nic| {
+            let network = nic.get("network").cloned().unwrap_or(Value::Null);
+            let mode = text(&network, "mode");
+            let attached = match mode.as_str() {
+                "nat" => "nat".to_owned(),
+                "disconnected" | "" => "disconnected".to_owned(),
+                _ => text(&network, "network"),
+            };
+            AdapterRow {
+                id: text(nic, "id"),
+                attached,
+                forwards: network
+                    .get("forwards")
+                    .and_then(Value::as_array)
+                    .unwrap_or(&empty)
+                    .iter()
+                    .take(64)
+                    .map(|f| ForwardRow {
+                        protocol: text(f, "protocol"),
+                        host_address: text(f, "host_address"),
+                        host_port: port(f, "host_port"),
+                        guest_port: port(f, "guest_port"),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// The choices for any adapter: the VM's own NAT, each of this host's networks (those
+/// needing the helper blocked while it's missing), a line for each kind with no network
+/// yet, and no network.
+fn choices(networks: &Value, helper_problem: Option<&str>) -> Vec<Choice> {
+    let mut choices = vec![Choice {
+        value: "nat".into(),
+        label: "NAT (this VM's own)".into(),
+        detail: "The VM reaches the outside world through this computer; nothing reaches the VM except through its port forwards.".into(),
+        blocked: None,
+    }];
+    let empty = Vec::new();
+    let listed = networks
+        .get("networks")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    for mode in ["nat", "host-only", "bridged", "private"] {
+        let (kind, detail) = mode_words(mode);
+        let blocked = match (mode, helper_problem) {
+            ("private", _) | (_, None) => None,
+            (_, Some(problem)) => Some(format!(
+                "Needs vmcraft's system components (the network helper): {problem}"
+            )),
+        };
+        let mut any = false;
+        for network in listed.iter().take(256).filter(|n| text(n, "mode") == mode) {
+            any = true;
+            let name = text(network, "name");
+            let subnet = text(network, "subnet");
+            let detail = if subnet.is_empty() {
+                detail.to_owned()
+            } else {
+                format!("{detail} Subnet {subnet}.")
+            };
+            choices.push(Choice {
+                value: name.clone(),
+                label: format!("{kind} {name}"),
+                detail,
+                blocked: blocked.clone(),
+            });
+        }
+        if !any {
+            choices.push(Choice {
+                value: String::new(),
+                label: kind.to_owned(),
+                detail: detail.to_owned(),
+                blocked: Some(format!(
+                    "This computer has no {} yet: add one in the Virtual Network Editor.",
+                    kind.to_lowercase()
+                )),
+            });
+        }
+    }
+    choices.push(Choice {
+        value: "disconnected".into(),
+        label: "Not connected".into(),
+        detail: "Like an unplugged cable.".into(),
+        blocked: None,
+    });
+    choices
+}
+
+fn run(id: &str, arguments: Value) -> Outcome {
+    Outcome::Run {
+        id: id.into(),
+        arguments: arguments.as_object().cloned().unwrap_or_default(),
+    }
+}
+
+impl NetworkSettings {
+    /// The dialog for `target` from the backend's answers, showing adapter `adapter`
+    /// (by id) when it still exists.
+    pub fn new(
+        target: Target,
+        info: Result<Value, String>,
+        networks: Result<Value, String>,
+        setup: Result<Value, String>,
+        adapter: Option<&str>,
+    ) -> Self {
+        let mut error = None;
+        let info = info.unwrap_or_else(|e| {
+            error = Some(e);
+            Value::Null
+        });
+        let networks = networks.unwrap_or_else(|e| {
+            error.get_or_insert(e);
+            Value::Null
+        });
+        let setup = setup.unwrap_or(Value::Null);
+        let helper_running = setup
+            .pointer("/network_helper/running")
+            .and_then(Value::as_bool);
+        let helper_problem = match helper_running {
+            Some(true) => None,
+            _ => Some(
+                setup
+                    .pointer("/network_helper/problem")
+                    .and_then(Value::as_str)
+                    .map_or("it isn't running".to_owned(), |p| {
+                        p.chars().take(MAX_TEXT).collect()
+                    }),
+            ),
+        };
+        let can_set_up = setup.get("can_set_up").and_then(Value::as_bool) == Some(true);
+        let adapters = adapters(&info);
+        let at = adapter
+            .and_then(|id| adapters.iter().position(|a| a.id == id))
+            .unwrap_or(0);
+        let chosen = adapters
+            .get(at)
+            .map(|a| a.attached.clone())
+            .unwrap_or_default();
+        let locked = if target.template {
+            Some(
+                "A template's settings stay as they are: convert it back to a VM to change them."
+                    .to_owned(),
+            )
+        } else if target.running || info.get("running").and_then(Value::as_bool) == Some(true) {
+            Some("Shut the VM down to change its network adapters.".to_owned())
+        } else {
+            None
+        };
+        Self {
+            choices: choices(&networks, helper_problem.as_deref()),
+            offer_setup: helper_problem.is_some() && can_set_up,
+            setup_blocked: helper_problem
+                .is_some()
+                .then(|| text(&setup, "why_not"))
+                .filter(|why| !why.is_empty()),
+            target,
+            adapters,
+            adapter: at,
+            chosen,
+            locked,
+            error,
+            host_port: String::new(),
+            guest_port: String::new(),
+            udp: false,
+            open: true,
+        }
+    }
+
+    /// The adapter shown.
+    pub fn current(&self) -> Option<&AdapterRow> {
+        self.adapters.get(self.adapter)
+    }
+
+    /// The adapter shown, when it can be changed now.
+    fn changeable(&self) -> Result<&AdapterRow, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        self.current()
+            .ok_or_else(|| "The VM has no network adapter.".to_owned())
+    }
+
+    /// Connects the adapter shown to the choice picked.
+    pub fn connect(&self) -> Result<Outcome, String> {
+        let adapter = self.changeable()?;
+        let choice = self
+            .choices
+            .iter()
+            .find(|c| !c.value.is_empty() && c.value == self.chosen)
+            .ok_or("Pick a network first.")?;
+        if let Some(why) = &choice.blocked {
+            return Err(why.clone());
+        }
+        Ok(run(
+            "vm.network",
+            json!({"bundle": self.target.bundle, "adapter": adapter.id, "network": choice.value}),
+        ))
+    }
+
+    /// Adds the forward in the form's fields to the adapter shown.
+    pub fn add_forward(&self) -> Result<Outcome, String> {
+        let adapter = self.changeable()?;
+        let parse = |field: &str, what: &str| {
+            field
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or_else(|| format!("The {what} port must be a number from 1 to 65535."))
+        };
+        let host = parse(&self.host_port, "host")?;
+        let guest = parse(&self.guest_port, "guest")?;
+        Ok(run(
+            "vm.forward-add",
+            json!({"bundle": self.target.bundle, "adapter": adapter.id, "host-port": host,
+                   "guest-port": guest, "protocol": if self.udp { "udp" } else { "tcp" }}),
+        ))
+    }
+
+    /// Removes forward `forward` from the adapter shown.
+    pub fn remove_forward(&self, forward: &ForwardRow) -> Result<Outcome, String> {
+        let adapter = self.changeable()?;
+        let mut arguments = json!({"bundle": self.target.bundle, "adapter": adapter.id,
+                                   "host-port": forward.host_port, "protocol": forward.protocol});
+        if !forward.host_address.is_empty()
+            && let Some(object) = arguments.as_object_mut()
+        {
+            object.insert("host-address".into(), json!(forward.host_address));
+        }
+        Ok(run("vm.forward-remove", arguments))
+    }
+
+    /// Runs the system components' setup.
+    pub fn set_up(&self) -> Outcome {
+        Outcome::Run {
+            id: "host.setup".into(),
+            arguments: Map::new(),
+        }
+    }
+
+    /// Shows the dialog. `Ok(Outcome::Run)` asks the window to run a command and open
+    /// the dialog again; `Ok(Outcome::Closed)` closes it; `Err` is a message, and the
+    /// dialog stays.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Result<Outcome, String>> {
+        let mut answer: Option<Result<Outcome, String>> = None;
+        let adapter_before = self.adapter;
+        let locked = self.locked.clone();
+        let changeable = locked.is_none();
+        let current = self.current().cloned();
+        let saved = current.as_ref().map(|a| a.attached.clone());
+        let mut open = self.open;
+        let shown = Dialog::new(format!("Settings for {}", self.target.name))
+            .opened(Bind::bound(&mut open))
+            .resizable(true)
+            .buttons([FooterButton::new("Close", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+                    Text::new("Network adapters").role(TypeRole::Title).show(ui);
+                    if let Some(error) = &self.error {
+                        Text::new(error.clone()).shade(Shade::Muted).show(ui);
+                    }
+                    if let Some(why) = &locked {
+                        Text::new(why.clone()).shade(Shade::Muted).show(ui);
+                    }
+                    if self.adapters.is_empty() {
+                        Text::new("The VM has no network adapter.")
+                            .shade(Shade::Muted)
+                            .show(ui);
+                        return;
+                    }
+                    if self.adapters.len() > 1 {
+                        RadioGroup::new("Adapter", Bind::bound(&mut self.adapter)).show(
+                            ui,
+                            |ui, _| {
+                                for (at, adapter) in self.adapters.iter().enumerate() {
+                                    Radio::new(at).label(adapter.id.clone()).show(ui);
+                                }
+                            },
+                        );
+                    }
+                    RadioGroup::new("Connected to", Bind::bound(&mut self.chosen)).show(
+                        ui,
+                        |ui, _| {
+                            for choice in &self.choices {
+                                let detail = match &choice.blocked {
+                                    Some(why) => format!("{} {why}", choice.detail),
+                                    None => choice.detail.clone(),
+                                };
+                                Radio::new(choice.value.clone())
+                                    .label(choice.label.clone())
+                                    .detail(detail)
+                                    .enabled(
+                                        changeable
+                                            && !choice.value.is_empty()
+                                            && choice.blocked.is_none(),
+                                    )
+                                    .show(ui);
+                            }
+                        },
+                    );
+                    Row::new().wrap(true).show(ui, |ui, _| {
+                        let changed = saved.as_deref() != Some(self.chosen.as_str());
+                        if Button::new("Connect")
+                            .enabled(changeable && changed)
+                            .show(ui)
+                            .clicked()
+                        {
+                            answer = Some(self.connect());
+                        }
+                        if self.offer_setup
+                            && Button::new("Install System Components").show(ui).clicked()
+                        {
+                            answer = Some(Ok(self.set_up()));
+                        }
+                    });
+                    if let Some(why) = &self.setup_blocked {
+                        Text::new(why.clone()).shade(Shade::Faint).show(ui);
+                    }
+                    if let Some(adapter) = &current
+                        && adapter.attached == "nat"
+                    {
+                        Text::new("Port forwards").role(TypeRole::Label).show(ui);
+                        if adapter.forwards.is_empty() {
+                            Text::new("None yet: nothing outside the VM can reach it.")
+                                .shade(Shade::Faint)
+                                .show(ui);
+                        }
+                        for forward in &adapter.forwards {
+                            Row::new().show(ui, |ui, _| {
+                                Text::new(format!(
+                                    "{}:{} → guest port {} ({})",
+                                    forward.host_address,
+                                    forward.host_port,
+                                    forward.guest_port,
+                                    forward.protocol.to_uppercase()
+                                ))
+                                .show(ui);
+                                if Button::new("Remove").enabled(changeable).show(ui).clicked() {
+                                    answer = Some(self.remove_forward(forward));
+                                }
+                            });
+                        }
+                        Row::new().wrap(true).show(ui, |ui, _| {
+                            TextField::new("Host port", Bind::bound(&mut self.host_port))
+                                .placeholder("2222")
+                                .show(ui);
+                            TextField::new("Guest port", Bind::bound(&mut self.guest_port))
+                                .placeholder("22")
+                                .show(ui);
+                            craft::ui::choice::Checkbox::new(Bind::bound(&mut self.udp))
+                                .label("UDP")
+                                .show(ui);
+                            if Button::new("Add Forward")
+                                .enabled(changeable)
+                                .show(ui)
+                                .clicked()
+                            {
+                                answer = Some(self.add_forward());
+                            }
+                        });
+                        Text::new(
+                            "Forwards listen on 127.0.0.1, so only this computer reaches them.",
+                        )
+                        .shade(Shade::Faint)
+                        .show(ui);
+                    }
+                    Text::new("Other hardware and options come with their features.")
+                        .shade(Shade::Faint)
+                        .show(ui);
+                });
+            });
+        self.open = open;
+        if self.adapter != adapter_before {
+            // Another adapter: show what it is on.
+            self.chosen = self
+                .current()
+                .map(|a| a.attached.clone())
+                .unwrap_or_default();
+        }
+        if answer.is_some() {
+            return answer;
+        }
+        shown.output.closed.map(|_| Ok(Outcome::Closed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    fn target(running: bool) -> Target {
+        Target {
+            bundle: "/vms/Web.vmcraft".into(),
+            name: "Web".into(),
+            running,
+            template: false,
+        }
+    }
+
+    fn info() -> Value {
+        json!({"running": false, "spec": {"nics": [
+            {"id": "net0", "network": {"mode": "nat", "forwards": [
+                {"protocol": "tcp", "host_address": "127.0.0.1", "host_port": 2222, "guest_port": 22}]}},
+            {"id": "net1", "network": {"mode": "host-only", "network": "lab"}},
+        ]}})
+    }
+
+    fn networks() -> Value {
+        json!({"networks": [
+            {"name": "lab", "mode": "host-only", "subnet": "10.43.0.0/24"},
+            {"name": "quiet", "mode": "private", "subnet": null},
+        ]})
+    }
+
+    fn helper(running: bool) -> Value {
+        json!({"network_helper": {"running": running, "problem": "no socket"},
+               "can_set_up": true, "why_not": null})
+    }
+
+    #[test]
+    fn choices_say_what_each_network_does_and_why_one_is_off() {
+        let dialog = NetworkSettings::new(
+            target(false),
+            Ok(info()),
+            Ok(networks()),
+            Ok(helper(false)),
+            None,
+        );
+        let labels: Vec<&str> = dialog.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "NAT (this VM's own)",
+                "NAT network",
+                "Host-only network lab",
+                "Bridged network",
+                "Private network quiet",
+                "Not connected"
+            ]
+        );
+        let lab = &dialog.choices[2];
+        assert!(
+            lab.detail.ends_with("Subnet 10.43.0.0/24."),
+            "{}",
+            lab.detail
+        );
+        assert!(lab.blocked.as_deref().unwrap().contains("no socket"));
+        assert!(
+            dialog.choices[1]
+                .blocked
+                .as_deref()
+                .unwrap()
+                .contains("Virtual Network Editor")
+        );
+        assert!(
+            dialog.choices[4].blocked.is_none(),
+            "private networks need no helper"
+        );
+        assert!(dialog.offer_setup);
+        assert_eq!(dialog.chosen, "nat");
+        assert_eq!(dialog.current().unwrap().forwards[0].host_port, 2222);
+
+        let mut on_net1 = NetworkSettings::new(
+            target(false),
+            Ok(info()),
+            Ok(networks()),
+            Ok(helper(true)),
+            Some("net1"),
+        );
+        assert_eq!((on_net1.adapter, on_net1.chosen.as_str()), (1, "lab"));
+        assert!(!on_net1.offer_setup);
+        on_net1.chosen = "quiet".into();
+        let Ok(Outcome::Run { id, arguments }) = on_net1.connect() else {
+            panic!("connects");
+        };
+        assert_eq!(id, "vm.network");
+        assert_eq!(arguments["adapter"], "net1");
+        assert_eq!(arguments["network"], "quiet");
+    }
+
+    #[test]
+    fn forwards_are_checked_before_they_are_sent() {
+        let mut dialog = NetworkSettings::new(
+            target(false),
+            Ok(info()),
+            Ok(networks()),
+            Ok(helper(true)),
+            None,
+        );
+        dialog.host_port = "80000".into();
+        dialog.guest_port = "22".into();
+        assert!(dialog.add_forward().unwrap_err().contains("host port"));
+        dialog.host_port = " 8080 ".into();
+        dialog.udp = true;
+        let Ok(Outcome::Run { id, arguments }) = dialog.add_forward() else {
+            panic!("adds");
+        };
+        assert_eq!(id, "vm.forward-add");
+        assert_eq!(
+            (
+                arguments["host-port"].as_u64(),
+                arguments["protocol"].as_str()
+            ),
+            (Some(8080), Some("udp"))
+        );
+        let forward = dialog.current().unwrap().forwards[0].clone();
+        let Ok(Outcome::Run { id, arguments }) = dialog.remove_forward(&forward) else {
+            panic!("removes");
+        };
+        assert_eq!(id, "vm.forward-remove");
+        assert_eq!(arguments["host-address"], "127.0.0.1");
+    }
+
+    #[test]
+    fn a_running_vm_or_a_blocked_choice_changes_nothing() {
+        let dialog = NetworkSettings::new(
+            target(true),
+            Ok(info()),
+            Ok(networks()),
+            Ok(helper(false)),
+            None,
+        );
+        assert!(
+            dialog
+                .locked
+                .as_deref()
+                .unwrap()
+                .contains("Shut the VM down")
+        );
+        let mut dialog = dialog;
+        dialog.chosen = "disconnected".into();
+        assert!(dialog.connect().unwrap_err().contains("Shut the VM down"));
+        let mut blocked = NetworkSettings::new(
+            target(false),
+            Ok(info()),
+            Ok(networks()),
+            Ok(helper(false)),
+            None,
+        );
+        blocked.chosen = "lab".into();
+        assert!(blocked.connect().unwrap_err().contains("network helper"));
+        let broken = NetworkSettings::new(
+            target(false),
+            Err("no VM".into()),
+            Ok(networks()),
+            Ok(helper(true)),
+            None,
+        );
+        assert_eq!(broken.error.as_deref(), Some("no VM"));
+        assert!(broken.connect().is_err());
+    }
+}

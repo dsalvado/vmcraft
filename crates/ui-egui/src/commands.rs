@@ -112,9 +112,9 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     (
         "vm.settings",
         "Settings",
-        "Changes the VM's hardware and options.",
+        "Changes the VM's hardware and options; for now, its network adapters.",
         Some("Ctrl+D"),
-        Some("M1"),
+        None,
     ),
     (
         "help.contents",
@@ -303,10 +303,10 @@ impl Commands {
         if info.local {
             return match id {
                 "file.close-tab" if context.bundle.is_none() => Err("No VM tab is open.".into()),
-                "vm.snapshot-manager" | "vm.resume" if context.bundle.is_none() => {
+                "vm.snapshot-manager" | "vm.resume" | "vm.settings" if context.bundle.is_none() => {
                     Err("Select a VM first.".into())
                 }
-                "vm.snapshot-manager" | "vm.resume" if context.sample => {
+                "vm.snapshot-manager" | "vm.resume" | "vm.settings" if context.sample => {
                     Err("This is the preview's sample VM, not a real one.".into())
                 }
                 "vm.resume" if !context.suspended => Err("The VM is not suspended.".into()),
