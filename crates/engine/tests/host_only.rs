@@ -221,6 +221,23 @@ fn vm_on_bridge(dir: &TempDir, mode: Mode, octet: u8) -> Engine {
         Ipv4Addr::new(10, octet, 0, 2),
         "the host's .1 is never given"
     );
+    // vm.addresses finds it: the VM runs (here, outside the engine, so as if another
+    // vmcraft process ran it) and its lease is bound.
+    let bundle_path = bundle.root().to_string_lossy().into_owned();
+    let addresses = engine::commands::Registry::default()
+        .run(
+            &mut engine,
+            "vm.addresses",
+            json!({"bundle": bundle_path}).as_object().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(addresses["running"], true, "{addresses}");
+    let adapter = &addresses["adapters"][0];
+    assert_eq!(adapter["state"], "ok", "{addresses}");
+    assert_eq!(
+        adapter["addresses"][0],
+        json!({"address": format!("10.{octet}.0.2"), "prefix": 24, "family": "ipv4", "source": "dhcp"})
+    );
     vm.power_off().unwrap();
 
     // Starting again makes the adapter's tap afresh and keeps the address.

@@ -10,6 +10,7 @@
 //! - [`switches`]: the switches of private networks.
 //! - [`bridges`]: host-only networks' bridges, taps and DHCP.
 
+pub mod addresses;
 #[cfg(target_os = "linux")]
 pub mod bridges;
 pub mod clone;

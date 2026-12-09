@@ -173,6 +173,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(status),
         },
         Command {
+            id: "vm.addresses",
+            label: "Addresses",
+            description: "Lists each network adapter's addresses and where they came from (the guest agent, vmcraft's DHCP leases or the host's neighbour table), says what an adapter still waiting for one needs, and gives the ssh command for NAT port forwards.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: always,
+            implementation: Implementation::Ready(addresses),
+        },
+        Command {
             id: "vm.open",
             label: "Open VM Bundle",
             description: "Adds a VM bundle on this host to the library, where it stays.",
@@ -667,6 +676,187 @@ fn power_off(engine: &mut Engine, params: &Params) -> Output {
     Ok(json!({"exit_code": exit.code()}))
 }
 
+/// How long `vm.addresses` waits for the guest agent.
+const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The longest `/proc/net/arp` read.
+const MAX_ARP: u64 = 256 * 1024;
+
+fn addresses(engine: &mut Engine, params: &Params) -> Output {
+    use std::io::Read;
+
+    let bundle = open(params)?;
+    let spec = bundle.spec().clone();
+    engine.reap_exited();
+    let here = engine.running_mut(&spec.id).is_some();
+    let running = here || engine.is_running_elsewhere(&spec.id);
+    // The guest agent answers only through the process that runs the VM.
+    let (agent, interfaces) = match engine.running_mut(&spec.id) {
+        None => ("unavailable", Vec::new()),
+        Some(vm) => match vm.agent_connected() {
+            Ok(true) => match vm
+                .guest_agent(AGENT_WAIT)
+                .and_then(|mut agent| agent.interfaces().map_err(launcher::LaunchError::from))
+            {
+                Ok(interfaces) => ("answered", interfaces),
+                Err(_) => ("no-answer", Vec::new()),
+            },
+            _ => ("not-connected", Vec::new()),
+        },
+    };
+    let registry = net::Networks::load(&engine.host.networks).ok();
+    let mut arp = String::new();
+    let _ = std::fs::File::open("/proc/net/arp")
+        .and_then(|file| file.take(MAX_ARP).read_to_string(&mut arp));
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let adapters: Vec<Value> = spec
+        .nics
+        .iter()
+        .map(|nic| {
+            let network = nic
+                .network
+                .network()
+                .and_then(|name| registry.as_ref()?.get(name));
+            let sources = Sources {
+                interfaces: &interfaces,
+                arp: &arp,
+                now,
+                leases: network.map(|n| engine.host.leases_path(&n.name)),
+            };
+            adapter_addresses(nic, network, running, agent == "answered", &sources)
+        })
+        .collect();
+    Ok(json!({"running": running, "guest_agent": agent, "adapters": adapters}))
+}
+
+/// What `vm.addresses` reads its addresses from.
+struct Sources<'a> {
+    interfaces: &'a [qmp::ga::Interface],
+    arp: &'a str,
+    now: u64,
+    leases: Option<std::path::PathBuf>,
+}
+
+/// One adapter's entry in `vm.addresses`.
+fn adapter_addresses(
+    nic: &Nic,
+    network: Option<&net::Network>,
+    running: bool,
+    agent_answered: bool,
+    sources: &Sources<'_>,
+) -> Value {
+    use crate::addresses::{from_agent, from_arp, from_leases, merge};
+
+    let mac = nic.mac.to_string();
+    let mode = serde_json::to_value(&nic.network)
+        .ok()
+        .and_then(|v| v.get("mode").cloned())
+        .unwrap_or(Value::Null);
+    let mut entry = json!({
+        "adapter": nic.id,
+        "mac": mac,
+        "mode": mode,
+        "network": nic.network.network(),
+    });
+    let prefix = network.and_then(|n| n.subnet).map(|s| s.prefix());
+    // vmcraft's DHCP and the host's neighbour table see only networks vmcraft serves
+    // or the host is on.
+    let (leases, neighbours) = match &nic.network {
+        NetworkAttachment::Private { .. } => (true, false),
+        NetworkAttachment::HostOnly { .. } | NetworkAttachment::NatNetwork { .. } => (true, true),
+        _ => (false, false),
+    };
+    let found = if running {
+        merge([
+            from_agent(sources.interfaces, &mac),
+            match (&sources.leases, leases && network.is_some_and(|n| n.dhcp)) {
+                (Some(path), true) => {
+                    from_leases(&switch::load_leases(path), &mac, sources.now, prefix)
+                }
+                _ => Vec::new(),
+            },
+            if neighbours {
+                from_arp(sources.arp, &mac, prefix)
+            } else {
+                Vec::new()
+            },
+        ])
+    } else {
+        Vec::new()
+    };
+    let (state, hint) = match &nic.network {
+        NetworkAttachment::Disconnected {} => ("disconnected", None),
+        _ if !running => ("stopped", None),
+        NetworkAttachment::Nat { forwards } => {
+            if let Some(object) = entry.as_object_mut() {
+                object.insert("forwards".into(), json!(forward_forms(forwards)));
+            }
+            let hint = if forwards.is_empty() {
+                "This adapter's NAT is the VM's own: nothing outside the VM can reach it until it has a port forward (vm.forward-add)."
+            } else {
+                "This adapter's NAT is the VM's own: reach the guest through its port forwards."
+            };
+            ("forwarded", Some(hint.to_owned()))
+        }
+        _ if !found.is_empty() => ("ok", None),
+        NetworkAttachment::Bridged { .. } => (
+            "waiting",
+            Some(if agent_answered {
+                "Waiting for address: the guest has none on this adapter yet.".to_owned()
+            } else {
+                "Waiting for address: on a bridged network the address comes from that network's own DHCP server, which vmcraft can't see. vmcraft reads it from the guest agent: install the QEMU guest agent in the guest (qemu-guest-agent).".to_owned()
+            }),
+        ),
+        _ if network.is_some_and(|n| !n.dhcp) => (
+            "waiting",
+            Some(format!(
+                "Waiting for address: vmcraft doesn't hand out addresses on \"{}\". Give the guest a fixed address, and install the QEMU guest agent in it so vmcraft can read it.",
+                nic.network.network().unwrap_or_default()
+            )),
+        ),
+        _ => (
+            "waiting",
+            Some("Waiting for address: the guest hasn't taken one yet and may still be starting. If this goes on, check the guest asks for its address by DHCP, or install the QEMU guest agent in it so vmcraft reads its addresses directly.".to_owned()),
+        ),
+    };
+    if let Some(object) = entry.as_object_mut() {
+        object.insert("state".into(), json!(state));
+        object.insert("hint".into(), json!(hint));
+        object.insert("addresses".into(), json!(found));
+    }
+    entry
+}
+
+/// A NAT adapter's port forwards as the host sees them, with the ssh command for one
+/// to the guest's port 22.
+fn forward_forms(forwards: &[spec::PortForward]) -> Vec<Value> {
+    forwards
+        .iter()
+        .map(|forward| {
+            let local = forward.host_address.is_unspecified() || forward.host_address.is_loopback();
+            let host = if local {
+                "localhost".to_owned()
+            } else {
+                forward.host_address.to_string()
+            };
+            let tcp = matches!(forward.protocol, spec::Protocol::Tcp);
+            let ssh = (tcp && forward.guest_port == 22).then(|| match forward.host_port {
+                22 => format!("ssh {host}"),
+                port => format!("ssh -p {port} {host}"),
+            });
+            json!({
+                "protocol": if tcp { "tcp" } else { "udp" },
+                "host": host,
+                "port": forward.host_port,
+                "guest_port": forward.guest_port,
+                "ssh": ssh,
+            })
+        })
+        .collect()
+}
+
 fn status(engine: &mut Engine, params: &Params) -> Output {
     let bundle = open(params)?;
     let id = bundle.spec().id;
@@ -685,5 +875,156 @@ fn status(engine: &mut Engine, params: &Params) -> Output {
             let agent = vm.agent_connected().map_err(CommandError::failed)?;
             Ok(json!({"state": state, "running": status.running, "guest_agent": agent}))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    fn nic(network: NetworkAttachment) -> Nic {
+        Nic {
+            id: "net0".into(),
+            model: NicModel::VirtioNet,
+            mac: "52:54:00:12:34:56".parse().unwrap(),
+            network,
+        }
+    }
+
+    fn lab(dhcp: bool) -> net::Network {
+        net::Network {
+            name: "lab".into(),
+            mode: net::Mode::HostOnly,
+            subnet: Some(net::Subnet::new(Ipv4Addr::new(10, 43, 0, 0), 24).unwrap()),
+            dhcp,
+            host_adapter: None,
+        }
+    }
+
+    fn sources<'a>(arp: &'a str, leases: Option<std::path::PathBuf>) -> Sources<'a> {
+        Sources {
+            interfaces: &[],
+            arp,
+            now: 100,
+            leases,
+        }
+    }
+
+    #[test]
+    fn leases_and_neighbours_give_a_host_only_adapters_address() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let leases = dir.path().join("lab.json");
+        switch::save_leases(
+            &leases,
+            &[dhcp::LeaseRecord {
+                mac: "52:54:00:12:34:56".into(),
+                ip: Ipv4Addr::new(10, 43, 0, 2),
+                expires: 500,
+                bound: true,
+            }],
+        )
+        .unwrap();
+        let arp = "IP address HW type Flags HW address Mask Device\n\
+                   10.43.0.7 0x1 0x2 52:54:00:12:34:56 * vmcb-1\n";
+        let host_only = nic(NetworkAttachment::HostOnly {
+            network: "lab".into(),
+        });
+        let entry = adapter_addresses(
+            &host_only,
+            Some(&lab(true)),
+            true,
+            false,
+            &sources(arp, Some(leases.clone())),
+        );
+        assert_eq!(entry["state"], "ok");
+        assert_eq!(entry["mode"], "host-only");
+        assert_eq!(
+            entry["addresses"],
+            json!([
+                {"address": "10.43.0.2", "prefix": 24, "family": "ipv4", "source": "dhcp"},
+                {"address": "10.43.0.7", "prefix": 24, "family": "ipv4", "source": "neighbours"},
+            ])
+        );
+        // Stopped, nothing is claimed.
+        let entry = adapter_addresses(
+            &host_only,
+            Some(&lab(true)),
+            false,
+            false,
+            &sources(arp, Some(leases)),
+        );
+        assert_eq!(entry["state"], "stopped");
+        assert_eq!(entry["addresses"], json!([]));
+    }
+
+    #[test]
+    fn waiting_adapters_say_what_they_need() {
+        let hint = |nic: &Nic, network: Option<&net::Network>, answered| {
+            let entry = adapter_addresses(nic, network, true, answered, &sources("", None));
+            assert_eq!(entry["state"], "waiting");
+            entry["hint"].as_str().unwrap().to_owned()
+        };
+        let host_only = nic(NetworkAttachment::HostOnly {
+            network: "lab".into(),
+        });
+        assert!(hint(&host_only, Some(&lab(true)), false).contains("may still be starting"));
+        assert!(hint(&host_only, Some(&lab(false)), false).contains("doesn't hand out"));
+        let bridged = nic(NetworkAttachment::Bridged {
+            network: "office".into(),
+        });
+        assert!(hint(&bridged, None, false).contains("guest agent"));
+        assert!(hint(&bridged, None, true).contains("has none"));
+        let off = adapter_addresses(
+            &nic(NetworkAttachment::Disconnected {}),
+            None,
+            true,
+            false,
+            &sources("", None),
+        );
+        assert_eq!(off["state"], "disconnected");
+    }
+
+    #[test]
+    fn nat_adapters_give_their_forwards_as_commands() {
+        let forwards: Vec<spec::PortForward> = serde_json::from_value(json!([
+            {"protocol": "tcp", "host_port": 2222, "guest_port": 22},
+            {"protocol": "tcp", "host_address": "192.168.1.5", "host_port": 22, "guest_port": 22},
+            {"protocol": "udp", "host_port": 5353, "guest_port": 53},
+        ]))
+        .unwrap();
+        let entry = adapter_addresses(
+            &nic(NetworkAttachment::Nat { forwards }),
+            None,
+            true,
+            false,
+            &sources("", None),
+        );
+        assert_eq!(entry["state"], "forwarded");
+        let ssh: Vec<Value> = entry["forwards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["ssh"].clone())
+            .collect();
+        assert_eq!(
+            ssh,
+            [
+                json!("ssh -p 2222 localhost"),
+                json!("ssh 192.168.1.5"),
+                Value::Null
+            ]
+        );
+        let none = adapter_addresses(
+            &nic(NetworkAttachment::Nat { forwards: vec![] }),
+            None,
+            true,
+            false,
+            &sources("", None),
+        );
+        assert!(none["hint"].as_str().unwrap().contains("vm.forward-add"));
     }
 }

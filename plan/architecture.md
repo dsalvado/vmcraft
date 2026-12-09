@@ -314,6 +314,26 @@ networks say in `network.list` (`host_reaches_vms: false` and a note); a Linux b
 with the physical adapter is the opt-in M2.8b. The end-to-end test needs the real
 root, so CI runs it with `sudo`; it makes its own network namespace with a veth pair.
 
+### Addresses
+
+`vm.addresses` lists each adapter's addresses with where each came from
+(`engine::addresses`, pure functions over what each source gave), most trusted first:
+the guest agent's `guest-network-get-interfaces` (matched by MAC; only the process that
+runs the VM can ask, for at most 2 s, and only when QEMU says the agent's port is
+open), vmcraft's DHCP leases for private, host-only and NAT networks (the saved lease
+file, bound and unexpired, so it works from any vmcraft process), and the host's
+neighbour table (`/proc/net/arp`, IPv4, complete entries) for host-only and NAT
+networks, which the host is on. An address is listed once, under its first source;
+loopback, unspecified, multicast and IPv6 link-local addresses are left out, and at most
+16 are kept. Every source is guest-controlled, so all of it is parsed defensively.
+
+Each adapter also has a state and, when it has no address, a hint for its mode:
+bridged networks get their addresses from a DHCP server vmcraft can't see, so only the
+guest agent can tell; networks without vmcraft's DHCP need a fixed address in the
+guest. The VM's own NAT (slirp) is `forwarded`: its address is private to the VM, so
+the entry lists the port forwards as the host sees them, with an `ssh` command for a
+forward to port 22 (`ssh -p 2222 localhost`; the user name comes with M2.10).
+
 ### Shared NAT networks
 
 A NAT network (`nat-network` adapters) is prepared as a host-only one, with three
