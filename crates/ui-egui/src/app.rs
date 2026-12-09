@@ -204,6 +204,8 @@ pub struct Vmcraft {
     /// The console fills the display, and whether the window was told so.
     full_screen: bool,
     full_screen_applied: bool,
+    /// Files dropped on a console, on their way into the guest.
+    copies: crate::copies::Copies,
 }
 
 /// A dialog open over the window ([`crate::dialogs`]).
@@ -265,6 +267,7 @@ impl Vmcraft {
             clipboard_agent: None,
             full_screen: false,
             full_screen_applied: false,
+            copies: crate::copies::Copies::default(),
         };
         app.refresh_library();
         app
@@ -393,6 +396,59 @@ impl Vmcraft {
             running: tab.running == Some(true),
             template: tab.template,
         })
+    }
+
+    /// Copies `files` (dropped on the console of the VM in front) into its guest's drop
+    /// folder, each in turn, through the guest agent; progress shows over the console.
+    pub fn drop_files(&mut self, files: Vec<std::path::PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        let Some(bundle) = self.current().map(|tab| tab.bundle.clone()) else {
+            return;
+        };
+        let notes = self.copies.start(self.backend.as_mut(), &bundle, files);
+        self.notes.extend(notes);
+    }
+
+    /// The copies into guests not finished yet.
+    pub fn copies(&self) -> &[crate::copies::FileCopy] {
+        self.copies.rows()
+    }
+
+    /// Asks how the copies into guests are going, while any is unfinished.
+    fn poll_copies(&mut self, ctx: &egui::Context) {
+        if !self.copies.active() {
+            return;
+        }
+        let now = ctx.input(|input| input.time);
+        let notes = self.copies.poll(self.backend.as_mut(), now);
+        self.notes.extend(notes);
+        if self.copies.active() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                crate::copies::POLL_EVERY,
+            ));
+        }
+    }
+
+    /// The line over a console saying how the copies into its guest go, with a button
+    /// stopping them.
+    fn copies_line(&mut self, ui: &mut Ui) {
+        let Some(bundle) = self.console.as_ref().map(|view| view.bundle().to_owned()) else {
+            return;
+        };
+        let Some(progress) = self.copies.progress(&bundle) else {
+            return;
+        };
+        let mut cancel = false;
+        Row::new().show(ui, |ui, _| {
+            Text::new(progress.clone()).shade(Shade::Muted).show(ui);
+            cancel = Button::new("Stop Copying").show(ui).clicked();
+        });
+        if cancel {
+            let notes = self.copies.cancel(self.backend.as_mut(), &bundle);
+            self.notes.extend(notes);
+        }
     }
 
     /// What the window has told the user, oldest first.
@@ -990,6 +1046,7 @@ impl Vmcraft {
                 Err(error) => self.notes.push(format!("Couldn't copy: {error}")),
             }
         }
+        self.poll_copies(ui.ctx());
         for note in std::mem::take(&mut self.notes) {
             toast::post(ui.ctx(), &WindowKey::main(), Toast::new(note));
         }
@@ -1030,6 +1087,7 @@ impl Vmcraft {
         let scale = self.scale;
         let autofit = self.autofit;
         let mut toggle = false;
+        let mut dropped = Vec::new();
         Stack::new().pad(Pad::Regular).show(ui, |ui, _| {
             Row::new().wrap(true).show(ui, |ui, _| {
                 for id in menus::FULL_SCREEN {
@@ -1041,11 +1099,14 @@ impl Vmcraft {
                     Text::new(hint).shade(Shade::Muted).show(ui);
                 }
             });
+            self.copies_line(ui);
             if let Some(view) = &mut self.console {
                 view.show(ui, scale, autofit);
                 toggle = view.take_full_screen();
+                dropped = view.take_dropped();
             }
         });
+        self.drop_files(dropped);
         self.offer_host_clipboard();
         if toggle {
             self.fire("view.full-screen-console");
@@ -1271,6 +1332,7 @@ impl Vmcraft {
             return;
         };
         let (scale, autofit) = (self.scale, self.autofit);
+        let mut dropped = Vec::new();
         for (at, head) in self.heads.iter_mut().enumerate() {
             if head.closed {
                 continue;
@@ -1297,6 +1359,7 @@ impl Vmcraft {
                                 .show(ui);
                         }
                         view.show(ui, scale, autofit);
+                        dropped.extend(view.take_dropped());
                     });
                     // Ctrl+Alt+Enter in this display's window: full screen for this
                     // window alone (where it is a window of its own).
@@ -1312,6 +1375,7 @@ impl Vmcraft {
                 head.view.release_input();
             }
         }
+        self.drop_files(dropped);
     }
 
     /// Keeps the serial console of the VM in front open while it runs, once its serial
@@ -1453,12 +1517,15 @@ impl Vmcraft {
         if let Some(why) = self.clipboard_hint(ui.ctx()) {
             Text::new(why).shade(Shade::Faint).show(ui);
         }
+        self.copies_line(ui);
         let autofit = self.autofit;
         let mut toggle = false;
         match &mut self.console {
             Some(view) => {
                 view.show(ui, scale, autofit);
                 toggle = view.take_full_screen();
+                let dropped = view.take_dropped();
+                self.drop_files(dropped);
             }
             None => {
                 Text::new("Opening the console…")

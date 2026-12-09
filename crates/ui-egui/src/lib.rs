@@ -7,6 +7,7 @@ pub mod commands;
 #[cfg(target_os = "linux")]
 pub mod console_input;
 pub mod console_view;
+pub mod copies;
 pub mod dialogs;
 pub mod editor;
 pub mod guest_input;

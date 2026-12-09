@@ -927,6 +927,43 @@ Dropping the console shuts the socket down and joins both threads.
 Other VNC viewers of the user's can open the same socket (Remmina's VNC plugin takes a
 `unix://` path), sharing the screen with the console.
 
+### Drag-and-drop
+
+Files dropped on a console (M3.9) go into the guest through its guest agent, never
+through a shared folder. `ConsoleView` registers the drawn screen as a craft drop target
+for `OsFiles` and keeps the dropped paths; the window hands them to
+`Vmcraft::drop_files`, which runs `vm.drop-file` for each (`ui_egui::copies`).
+
+`engine::transfer` does the copying. The drop folder is `/var/tmp/<DIR_NAME>-drop` in
+POSIX guests and `C:\Users\Public\Downloads\<DIR_NAME>-drop` in Windows guests
+(`vm.drop-file` takes another absolute folder, refusing `.` and `..` parts). Only the
+host file's own name is used, checked by the guest's rules (`guest_name`): no `/` or
+`\`, control characters, `.` or `..`, at most 255 bytes, and in Windows guests none of
+`<>:"|?*`, no trailing dot or space and no reserved device name. Before writing, the
+copy opens the name for reading; if it exists, it tries "name (2).ext" up to 99, so a
+file in the guest is never overwritten. The check and the create are separate agent
+calls (qga's `guest-file-open` has no exclusive mode), so a guest program creating the
+same name in between could be overwritten. The POSIX folder is made with mode 1777
+like `/tmp`, and the agent writes as root: Linux's `protected_symlinks` (on by default)
+stops root following another user's symlink planted in such a folder.
+
+A copy opens the file with `wb`, making the folder with `guest-exec mkdir` (waiting for
+it through `guest-exec-status`) the first time the open fails, then sends 64 KiB pieces
+as base64 `guest-file-write`s and checks each count (short: "is its disk full?"). QEMU
+serves one agent connection at a time, so a copy lets go every 4 MiB and reconnects
+(qga's file handles outlive the connection), letting the engine's own agent calls
+(addresses, shutdown) in between. Each call has a 10 s deadline, and every answer is
+checked like any guest data. On failure the handle is closed and the message says what
+stays in the guest.
+
+`Transfers` keeps each VM's copies in a queue run by one thread, started with the first
+copy and ending with the last, so copies into one VM keep their order and engine
+commands never wait on a guest. Each entry has its bytes done and a cancel flag (a
+waiting copy cancelled never starts); the 50 most recent finished entries are kept for
+`vm.transfers`. The window polls `vm.transfers` every half second while a copy it
+started is unfinished, shows the line over the console with **Stop Copying**
+(`vm.cancel-transfer`), and turns each end into a message.
+
 ## Commands
 
 `engine::commands` holds every user-visible action. A `Command` has an id

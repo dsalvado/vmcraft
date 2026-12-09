@@ -574,3 +574,47 @@ fn displays_are_set_where_the_display_device_has_heads() {
         json!({"heads": 1, "multihead": false, "max": 4})
     );
 }
+
+#[test]
+fn files_go_into_a_running_vm_only_and_unknown_copies_cant_be_stopped() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let linux = create(&registry, &mut engine, &dir, json!({"name": "Linux"}));
+    let bundle = linux.to_str().unwrap();
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, "hello").unwrap();
+
+    let drop = args(json!({"bundle": bundle, "file": file.to_str().unwrap()}));
+    let refused = registry
+        .run(&mut engine, "vm.drop-file", &drop)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("not running"), "{refused}");
+    let escaping = args(json!({"bundle": bundle, "file": file.to_str().unwrap(),
+                               "folder": "/tmp/../etc"}));
+    assert!(
+        registry
+            .run(&mut engine, "vm.drop-file", &escaping)
+            .is_err()
+    );
+
+    let listed = registry
+        .run(
+            &mut engine,
+            "vm.transfers",
+            &args(json!({"bundle": bundle})),
+        )
+        .unwrap();
+    assert_eq!(
+        listed,
+        json!({"transfers": [],
+               "folder": format!("/var/tmp/{}-drop", vm_core::branding::DIR_NAME)})
+    );
+    let cancel = args(json!({"bundle": bundle, "id": 7}));
+    let refused = registry
+        .run(&mut engine, "vm.cancel-transfer", &cancel)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("No copy 7"), "{refused}");
+}

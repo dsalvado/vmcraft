@@ -14,9 +14,16 @@
 //! host's text to the guest each time the console takes the keyboard, the moment before
 //! a paste into the guest. The guest needs spice-vdagent for either.
 //!
+//! Files dropped on the screen from the host's file manager are taken here
+//! ([`ConsoleView::take_dropped`]); the window copies them into the guest.
+//!
 //! Only Linux hosts have the console yet; elsewhere, and in the browser, the view
 //! says why there is no console.
 
+use std::path::PathBuf;
+
+use craft::behavior::DropOperation;
+use craft::ui::runtime::drag::{DropMark, DropTarget, DropZone, OsFiles, zone_target};
 use egui::{Color32, Pos2, Rect, Sense, TextureHandle, Ui, Vec2};
 #[cfg(target_os = "linux")]
 use egui::{ColorImage, TextureOptions};
@@ -150,6 +157,34 @@ pub struct ConsoleView {
     /// The clipboard, shared with the guest while on.
     #[cfg(target_os = "linux")]
     clipboard: Clipboard,
+    /// Files dropped on the screen, waiting for the window to copy them.
+    dropped: Vec<PathBuf>,
+}
+
+/// The screen as a target for files dragged from the host: it takes any drop with a
+/// path (files the OS gives only as bytes have nowhere to be read from again).
+struct FileDrop(Rect);
+
+impl DropTarget<OsFiles> for FileDrop {
+    type Drop = Vec<PathBuf>;
+
+    fn accept(&self, files: &OsFiles, at: Pos2, _: DropOperation) -> Option<Self::Drop> {
+        if !self.0.contains(at) {
+            return None;
+        }
+        // While a drag hovers, the OS may not name its files yet: accept, to mark.
+        Some(
+            files
+                .files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect(),
+        )
+    }
+
+    fn mark(&self, _: &Self::Drop) -> DropMark {
+        DropMark::Into(self.0)
+    }
 }
 
 /// What the console knows of the shared clipboard.
@@ -301,6 +336,25 @@ impl ConsoleView {
             room_seen: None,
             #[cfg(target_os = "linux")]
             clipboard: Clipboard::default(),
+            dropped: Vec::new(),
+        }
+    }
+
+    /// The files dropped on the screen since this was last asked, in the order the OS
+    /// listed them.
+    pub fn take_dropped(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.dropped)
+    }
+
+    /// Takes files dropped on `rect`, the screen as drawn.
+    fn take_drops(&mut self, ui: &Ui, rect: Rect) {
+        if !rect.is_positive() {
+            return;
+        }
+        let owner = egui::Id::unique(("console drop", &self.bundle, self.head));
+        let zone = DropZone::new(ui.layer_id(), rect);
+        if let Some(files) = zone_target::<OsFiles, _>(ui, owner, zone, &FileDrop(rect)) {
+            self.dropped.extend(files);
         }
     }
 
@@ -753,6 +807,7 @@ impl ConsoleView {
         painter.image(texture.id(), rect, full_uv(), Color32::WHITE);
         #[cfg(target_os = "linux")]
         self.take_input(ui, rect.intersect(clip));
+        self.take_drops(ui, rect.intersect(clip));
         self.paint_pointer(ui, &painter, rect);
     }
 

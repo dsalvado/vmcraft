@@ -544,6 +544,11 @@ impl RunningVm {
             .unwrap_or(false))
     }
 
+    /// The guest agent's socket, for sessions of their own ([`crate::transfer`]).
+    pub fn agent_socket(&self) -> PathBuf {
+        self.runtime_dir.join(AGENT_SOCKET)
+    }
+
     /// A session with the guest agent; each call waits up to `timeout` for the guest.
     pub fn guest_agent(&self, timeout: Duration) -> Result<GuestAgent<UnixStream>, LaunchError> {
         Ok(GuestAgent::connect_unix(

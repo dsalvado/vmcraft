@@ -9,6 +9,7 @@
 //! - [`library`]: the VMs the user has opened or made.
 //! - [`switches`]: the switches of private networks.
 //! - [`bridges`]: host-only networks' bridges, taps and DHCP.
+//! - [`transfer`]: files copied into a running guest (drag-and-drop on the console).
 
 pub mod addresses;
 #[cfg(target_os = "linux")]
@@ -31,6 +32,8 @@ pub mod snapshot;
 #[cfg(unix)]
 pub mod switches;
 pub mod template;
+#[cfg(unix)]
+pub mod transfer;
 
 #[cfg(unix)]
 pub use engine_state::Engine;
@@ -54,6 +57,8 @@ mod engine_state {
         switches: Switches,
         #[cfg(target_os = "linux")]
         bridges: crate::bridges::Bridges,
+        /// Files being copied into running guests, and those copied lately.
+        transfers: crate::transfer::Transfers,
     }
 
     impl Engine {
@@ -64,7 +69,13 @@ mod engine_state {
                 switches: Switches::default(),
                 #[cfg(target_os = "linux")]
                 bridges: crate::bridges::Bridges::default(),
+                transfers: crate::transfer::Transfers::default(),
             }
+        }
+
+        /// Files being copied into running guests ([`crate::transfer`]).
+        pub fn transfers(&self) -> &crate::transfer::Transfers {
+            &self.transfers
         }
 
         /// An engine with nothing installed and a runtime folder that is never made.

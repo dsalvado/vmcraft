@@ -43,6 +43,32 @@ const DISPLAYS_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const DROP_FILE_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "file",
+        ParamKind::Path,
+        "The file on this computer to copy into the guest.",
+    ),
+    ParamSpec::optional(
+        "folder",
+        ParamKind::Text { max_len: 1024 },
+        "The folder in the guest to copy it to, absolute. By default /var/tmp/vmcraft-drop (C:\\Users\\Public\\Downloads\\vmcraft-drop on Windows), made when missing.",
+    ),
+];
+
+const CANCEL_TRANSFER_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "id",
+        ParamKind::Integer {
+            min: 1,
+            max: u64::MAX,
+        },
+        "The copy's id, as vm.drop-file and vm.transfers give it.",
+    ),
+];
+
 const CLIPBOARD_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::required(
@@ -346,6 +372,33 @@ pub fn commands() -> Vec<Command> {
             params: CLIPBOARD_PARAMS,
             enabled: super::network::when_changeable,
             implementation: Implementation::Ready(set_clipboard),
+        },
+        Command {
+            id: "vm.drop-file",
+            label: "Copy File to Guest",
+            description: "Copies a file from this computer into the running VM through its guest agent (qemu-guest-agent in the guest), into the drop folder, which is made when missing. Only the file's name is used; a name already there gets a number, and nothing is overwritten. The copy runs in the background: this returns its id at once, and vm.transfers reports its progress. Dropping files on the console does the same.",
+            shortcut: None,
+            params: DROP_FILE_PARAMS,
+            enabled: when_running,
+            implementation: Implementation::Ready(drop_file),
+        },
+        Command {
+            id: "vm.transfers",
+            label: "File Copies",
+            description: "The files being copied into the VM, and those copied lately: each with its id, name, size, bytes copied, state (waiting, copying, done or failed), and the path it got in the guest or why it failed.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: always,
+            implementation: Implementation::Ready(transfers),
+        },
+        Command {
+            id: "vm.cancel-transfer",
+            label: "Cancel File Copy",
+            description: "Stops a copy into the VM; the guest keeps what was copied so far.",
+            shortcut: None,
+            params: CANCEL_TRANSFER_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(cancel_transfer),
         },
         Command {
             id: "vm.serial-console",
@@ -1266,6 +1319,70 @@ fn console(engine: &mut Engine, params: &Params) -> Output {
     // QEMU's D-Bus display when it has one; its VNC server, always there, otherwise.
     let display = if vm.has_display() { "dbus" } else { "vnc" };
     Ok(json!({"display": display}))
+}
+
+/// Starts copying a file into the running VM.
+fn drop_file(engine: &mut Engine, params: &Params) -> Output {
+    use crate::transfer::{Family, Job};
+    let bundle = open(params)?;
+    let spec = bundle.spec();
+    let id = spec.id;
+    if engine.is_running_elsewhere(&id) {
+        return Err(CommandError::Disabled(ELSEWHERE.into()));
+    }
+    let family = Family::of(&spec.guest.family);
+    let folder = match params.text("folder") {
+        Some(folder) => {
+            crate::transfer::guest_folder(folder, family).map_err(CommandError::Failed)?
+        }
+        None => crate::transfer::drop_folder(family),
+    };
+    let source = params
+        .path("file")
+        .ok_or_else(|| CommandError::BadArguments(vec!["file is required".into()]))?;
+    let socket = engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?
+        .agent_socket();
+    let entry = engine
+        .transfers()
+        .start(
+            id,
+            Job {
+                source,
+                folder: folder.clone(),
+                family,
+            },
+            crate::transfer::connector(&socket),
+        )
+        .map_err(CommandError::Failed)?;
+    Ok(json!({"id": entry.id, "name": entry.name, "size": entry.size, "folder": folder}))
+}
+
+/// The VM's file copies.
+fn transfers(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let family = crate::transfer::Family::of(&bundle.spec().guest.family);
+    let copies: Vec<Value> = engine
+        .transfers()
+        .of(bundle.spec().id)
+        .iter()
+        .map(|entry| entry.to_json())
+        .collect();
+    Ok(json!({"transfers": copies, "folder": crate::transfer::drop_folder(family)}))
+}
+
+/// Stops one of the VM's file copies.
+fn cancel_transfer(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let id = params.integer("id").unwrap_or(0);
+    if engine.transfers().cancel(bundle.spec().id, id) {
+        Ok(json!({"cancelled": id}))
+    } else {
+        Err(CommandError::Failed(format!(
+            "No copy {id} into this VM is running."
+        )))
+    }
 }
 
 fn status(engine: &mut Engine, params: &Params) -> Output {
