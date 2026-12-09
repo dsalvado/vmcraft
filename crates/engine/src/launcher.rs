@@ -81,6 +81,8 @@ pub enum LaunchError {
 
 /// The guest agent's socket in a VM's runtime folder.
 pub const AGENT_SOCKET: &str = "agent.sock";
+/// The serial port's socket in a VM's runtime folder.
+pub const SERIAL_SOCKET: &str = "serial.sock";
 
 /// Why a template can't be started or changed.
 pub const TEMPLATE: &str = "this VM is a template, which is never started or changed: clone it, or convert it back to a VM";
@@ -277,6 +279,8 @@ fn launch(
         tpm_socket: spec.tpm.then(|| tpm_socket.clone()),
         qmp_socket: qmp_socket.clone(),
         agent_socket,
+        serial_socket: runtime_dir.join(SERIAL_SOCKET),
+        seed: bundle.seed_path()?,
         adapter_fds: devices
             .0
             .iter()
@@ -652,7 +656,7 @@ fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<(PathBuf, File), La
     if UnixStream::connect(&qmp_socket).is_ok() {
         return Err(LaunchError::AlreadyRunning);
     }
-    for name in ["qmp.sock", "swtpm.sock", AGENT_SOCKET] {
+    for name in ["qmp.sock", "swtpm.sock", AGENT_SOCKET, SERIAL_SOCKET] {
         let path = dir.join(name);
         match fs::remove_file(&path) {
             Ok(()) => {}

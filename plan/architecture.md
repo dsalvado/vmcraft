@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
@@ -332,7 +332,46 @@ bridged networks get their addresses from a DHCP server vmcraft can't see, so on
 guest agent can tell; networks without vmcraft's DHCP need a fixed address in the
 guest. The VM's own NAT (slirp) is `forwarded`: its address is private to the VM, so
 the entry lists the port forwards as the host sees them, with an `ssh` command for a
-forward to port 22 (`ssh -p 2222 localhost`; the user name comes with M2.10).
+forward to port 22 (`ssh -p 2222 localhost`; the user name comes with M2.10b).
+
+### Cloud images and Connect now's keys
+
+`vm.create` with `disk-image` copies a qcow2 or raw image into the new bundle
+(`disk::import_disk`): vmcraft reads the first bytes itself, refuses VMDK, VHD, VHDX
+and VDI, and reads a qcow2 header to refuse one with a backing file, then runs
+`qemu-img convert -f <format>` so qemu-img never guesses, and grows the copy to
+`disk-gib` when that is larger.
+
+With `cloud-init` (the default for disk images, refused for Windows) the VM gets a
+NoCloud seed (`engine::cloud_init`, the `seed` crate):
+
+- The user's SSH key pair (Ed25519) is made on first use and stored only in the OS
+  keyring (`secrets`: the freedesktop Secret Service over `zbus`, `plain` session on the
+  user's own bus, found by the attributes `application` and `vmcraft-secret`; a locked
+  keyring shows its own prompt, waited for up to 5 minutes). `Host::secrets` picks the
+  store; tests use `Secrets::Folder` in a temp folder, and the keyring test runs a
+  private `gnome-keyring-daemon` under `dbus-run-session`, never the user's keyring.
+- Each VM gets an SSH host key made by vmcraft. The seed is an ISO 9660 volume
+  labelled `cidata` (`seed::iso`, written in Rust) with `meta-data` (the VM's id as
+  instance id, a host name from the VM's name) and a `#cloud-config` `user-data`: the
+  image's default user kept, an account (`guest-user`, by default the host user's
+  name) with the user's public key and passwordless sudo, SSH passwords off, the image's
+  host keys deleted and the vmcraft-made Ed25519 key installed. Every value written into
+  the YAML is checked against a character set that needs no quoting.
+- The bundle keeps `cloud-init/seed.iso` and `cloud-init/config.json` (what the seed
+  says, with the host key's public half), both 0600 in a 0700 folder, since the seed
+  holds the host key's private half. The launcher attaches the seed last, read-only, as
+  a virtio disk that is never booted from.
+- A clone (full or linked) gets a new seed from the source's `config.json`: the same
+  account and keys, a new host key, its own host name, and its own id as instance id,
+  so cloud-init runs again in it.
+
+Every VM has a serial port (COM1, the PL011 on Arm) on `serial.sock` in its runtime
+folder, since cloud images put their boot loader and console there and Debian's don't
+boot without one (device layout 3). An ignored test boots a real cloud image
+(`VMCRAFT_TEST_CLOUD_IMAGE`; CI downloads Debian 12's, checked against Debian's
+SHA512SUMS) and logs in over SSH through a port forward with `StrictHostKeyChecking=yes`
+against the host key from `config.json`.
 
 ### Shared NAT networks
 
@@ -522,8 +561,10 @@ can't be started cold or snapshotted. UEFI variables and TPM state travel in the
 state itself.
 
 A saved state loads only into the same devices. Every VM gets devices beyond its spec
-(the SCSI controller, the guest agent port), so `cmdline::DEVICE_LAYOUT` numbers that
-set and is raised whenever it changes (2 since M2.1). Suspend records and snapshots
+(the SCSI controller, the guest agent port, the serial port), so `cmdline::DEVICE_LAYOUT`
+numbers that set and is raised whenever it changes (2 since M2.1's guest agent port, 3
+since M2.10a's serial port). A cloud-init seed is part of the VM from its creation, so
+it never differs between a save and a resume. Suspend records and snapshots
 with memory store it (`devices`; records from before are layout 1). Resuming a state
 of another layout is refused (`LaunchError::OtherDevices`, discard the saved state);
 reverting to such a snapshot restores its disks and leaves the VM shut down with a

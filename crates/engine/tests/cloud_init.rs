@@ -1,0 +1,306 @@
+//! VMs made from cloud images: the imported disk, the cloud-init seed, the user's key
+//! kept in the keyring (a private folder here, never the real keyring), and clones
+//! getting seeds of their own.
+
+// This whole file is test code; clippy.toml's test exemptions only cover #[test] fns.
+#![cfg(target_os = "linux")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use bundle::{Bundle, read_header};
+use engine::Engine;
+use engine::cloud_init;
+use engine::commands::{CommandError, Registry};
+use engine::host::{Host, Secrets};
+use serde_json::{Map, Value, json};
+use tempfile::TempDir;
+
+fn args(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+struct Lab {
+    dir: TempDir,
+    registry: Registry,
+    engine: Engine,
+}
+
+impl Lab {
+    /// This host's programs when `real`, else none; every file the engine keeps is in
+    /// a temporary folder, secrets included.
+    fn new(real: bool) -> Self {
+        let dir = TempDir::new().unwrap();
+        let mut host = if real {
+            Host::detect()
+        } else {
+            let mut host = Host::empty(dir.path().join("run"));
+            host.qemu_img = Some(PathBuf::from("/nonexistent/qemu-img"));
+            host.qemu_version = Some((8, 2));
+            host
+        };
+        host.runtime_root = dir.path().join("run");
+        host.library = dir.path().join("library.json");
+        host.networks = dir.path().join("networks.json");
+        host.secrets = Secrets::Folder(dir.path().join("secrets"));
+        Self {
+            dir,
+            registry: Registry::default(),
+            engine: Engine::new(host),
+        }
+    }
+
+    fn run(&mut self, id: &str, arguments: Value) -> Result<Value, CommandError> {
+        self.registry.run(&mut self.engine, id, &args(arguments))
+    }
+
+    fn create(&mut self, extra: Value) -> Result<PathBuf, CommandError> {
+        let mut arguments = json!({"folder": self.dir.path(), "name": "Web Server",
+                                   "disk-gib": 0, "memory-mib": 256, "cpus": 1,
+                                   "cpu-model": "x86-64-v2", "firmware": "bios"});
+        arguments.as_object_mut().unwrap().extend(args(extra));
+        let created = self.run("vm.create", arguments)?;
+        Ok(PathBuf::from(created["bundle"].as_str().unwrap()))
+    }
+
+    fn user_public_key(&self) -> String {
+        cloud_init::user_public_key(&self.engine.host).unwrap()
+    }
+}
+
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn a_seed_gets_the_users_key_and_a_host_key_of_its_own() {
+    let mut lab = Lab::new(false);
+    let root = lab
+        .create(json!({"cloud-init": true, "guest-user": "tester"}))
+        .unwrap();
+    let bundle = Bundle::open(&root).unwrap();
+    let seed = bundle.seed_path().unwrap().unwrap();
+    assert_eq!(
+        mode(&seed),
+        0o600,
+        "the seed holds the guest's private host key"
+    );
+    let image = fs::read(&seed).unwrap();
+    assert_eq!(&image[0x8001..0x8006], b"CD001");
+
+    let config = cloud_init::config_of(&bundle).unwrap().unwrap();
+    assert_eq!(config.user, "tester");
+    assert_eq!(config.hostname, "web-server");
+    // The user's key was made once and is in the store, never in the bundle.
+    let public = lab.user_public_key();
+    assert_eq!(config.authorized_keys, vec![public.clone()]);
+    let stored = Secrets::Folder(lab.dir.path().join("secrets"))
+        .store()
+        .unwrap()
+        .get(cloud_init::USER_KEY)
+        .unwrap()
+        .unwrap();
+    assert!(stored.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
+    // The third base64 line holds the key's secret half (the first ones are a header
+    // and the public key, the same in every such key file).
+    let secret_line = stored.lines().nth(3).unwrap();
+    for entry in walk(&root) {
+        let bytes = fs::read(&entry).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(secret_line), "{}", entry.display());
+    }
+
+    // A second VM: the same user key, another host key.
+    let other = lab
+        .create(json!({"name": "Second", "cloud-init": true}))
+        .unwrap();
+    let other = cloud_init::config_of(&Bundle::open(&other).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(other.authorized_keys, vec![public]);
+    assert_ne!(other.host_key, config.host_key);
+    assert_eq!(other.user, cloud_init::default_guest_user());
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[test]
+fn bad_requests_are_refused_and_leave_nothing_behind() {
+    let mut lab = Lab::new(false);
+    let windows = lab.create(json!({"guest": "windows", "cloud-init": true}));
+    assert!(
+        windows.unwrap_err().to_string().contains("not Windows"),
+        "Windows guests get no seed"
+    );
+    for user in ["root", "Tester", "a b"] {
+        assert!(
+            lab.create(json!({"cloud-init": true, "guest-user": user}))
+                .is_err(),
+            "{user}"
+        );
+    }
+    // No VM without a seed asks for the keyring.
+    let plain = lab.create(json!({})).unwrap();
+    assert!(Bundle::open(&plain).unwrap().seed_path().unwrap().is_none());
+    assert!(!lab.dir.path().join("secrets").exists());
+    // A failure removes the half-made bundle: here, a keyring that isn't there.
+    lab.engine.host.secrets = Secrets::Unavailable;
+    let error = lab
+        .create(json!({"name": "Locked", "cloud-init": true}))
+        .unwrap_err();
+    assert!(error.to_string().contains("keyring"), "{error}");
+    assert!(!lab.dir.path().join("Locked").exists());
+}
+
+#[test]
+fn a_clone_gets_a_new_host_key_and_instance() {
+    let mut lab = Lab::new(false);
+    let source = lab.create(json!({"cloud-init": true})).unwrap();
+    let cloned = lab
+        .run("vm.clone", json!({"bundle": source, "name": "Copy 2"}))
+        .unwrap();
+    let clone = Bundle::open(Path::new(cloned["bundle"].as_str().unwrap())).unwrap();
+    let from = cloud_init::config_of(&Bundle::open(&source).unwrap())
+        .unwrap()
+        .unwrap();
+    let to = cloud_init::config_of(&clone).unwrap().unwrap();
+    assert_eq!(to.user, from.user);
+    assert_eq!(to.authorized_keys, from.authorized_keys);
+    assert_ne!(to.host_key, from.host_key);
+    assert_eq!(to.hostname, "copy-2");
+    let image = fs::read(clone.seed_path().unwrap().unwrap()).unwrap();
+    let id = clone.spec().id.to_string();
+    assert!(
+        image.windows(id.len()).any(|w| w == id.as_bytes()),
+        "the clone's id is its instance id"
+    );
+}
+
+/// Imports through this host's qemu-img, when installed.
+#[test]
+fn a_disk_image_is_copied_and_grown() {
+    let mut lab = Lab::new(true);
+    if lab.engine.host.qemu_img.is_none() || lab.engine.host.qemu_version.is_none() {
+        return;
+    }
+    let raw = lab.dir.path().join("cloud.img");
+    fs::write(&raw, vec![0_u8; 1 << 20]).unwrap();
+    let root = lab
+        .create(json!({"disk-image": raw, "disk-gib": 1, "cloud-init": false}))
+        .unwrap();
+    let bundle = Bundle::open(&root).unwrap();
+    let disk = bundle.path_of(&bundle.spec().disks[0].file);
+    let header = read_header(&disk).unwrap();
+    assert_eq!(header.size, 1 << 30);
+    assert!(header.backing_file.is_none());
+    assert!(raw.is_file(), "the source is left as it was");
+    assert!(bundle.seed_path().unwrap().is_none());
+
+    // Formats vmcraft doesn't import are refused, not read as raw disks.
+    let vmdk = lab.dir.path().join("disk.vmdk");
+    fs::write(&vmdk, b"KDMV\x01\0\0\0").unwrap();
+    let error = lab
+        .create(json!({"name": "Other", "disk-image": vmdk}))
+        .unwrap_err();
+    assert!(error.to_string().contains("VMDK"), "{error}");
+    assert!(!lab.dir.path().join("Other").exists());
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Boots a real cloud image (path in `VMCRAFT_TEST_CLOUD_IMAGE`, such as Debian's
+/// genericcloud qcow2) and logs in over SSH with the user's key, verifying the host key
+/// vmcraft gave the guest.
+#[test]
+#[ignore = "needs QEMU, ssh and a cloud image in VMCRAFT_TEST_CLOUD_IMAGE; run with --ignored"]
+fn a_cloud_image_boots_and_lets_the_user_in_over_ssh() {
+    let Some(image) = std::env::var_os("VMCRAFT_TEST_CLOUD_IMAGE") else {
+        eprintln!("VMCRAFT_TEST_CLOUD_IMAGE is not set: skipped");
+        return;
+    };
+    let mut lab = Lab::new(true);
+    let root = lab
+        .create(json!({"disk-image": PathBuf::from(image), "disk-gib": 4,
+                       "memory-mib": 1024, "cpu-model": "host", "guest-user": "tester"}))
+        .unwrap();
+    let port = free_port();
+    lab.run(
+        "vm.forward-add",
+        json!({"bundle": root, "host-port": port, "guest-port": 22}),
+    )
+    .unwrap();
+    let config = cloud_init::config_of(&Bundle::open(&root).unwrap())
+        .unwrap()
+        .unwrap();
+    let known_hosts = lab.dir.path().join("known_hosts");
+    fs::write(
+        &known_hosts,
+        format!("[127.0.0.1]:{port} {}\n", config.host_key),
+    )
+    .unwrap();
+    let key = lab.dir.path().join("secrets").join(cloud_init::USER_KEY);
+    assert_eq!(mode(&key), 0o600);
+
+    lab.run("vm.power-on", json!({"bundle": root})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let mut last = String::new();
+    let logged_in = loop {
+        let output = Command::new("ssh")
+            .arg("-F")
+            .arg("/dev/null")
+            .arg("-i")
+            .arg(&key)
+            .args(["-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes"])
+            .args(["-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5"])
+            .arg("-o")
+            .arg(format!("UserKnownHostsFile={}", known_hosts.display()))
+            .args(["-p", &port.to_string(), "tester@127.0.0.1"])
+            .args(["sudo", "-n", "cat", "/etc/hostname"])
+            .output()
+            .unwrap();
+        if output.status.success() {
+            break String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        }
+        last = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            !last.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+                && !last.contains("Host key verification failed"),
+            "the guest's host key must be the one vmcraft made: {last}"
+        );
+        if Instant::now() > deadline {
+            break String::new();
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    };
+    let _ = lab.run("vm.power-off", json!({"bundle": root}));
+    assert_eq!(
+        logged_in, "web-server",
+        "no SSH login within 5 minutes: {last}"
+    );
+}

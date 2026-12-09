@@ -1,0 +1,26 @@
+[package]
+name = "seed"
+description = "cloud-init NoCloud seeds: the user-data and meta-data, the ISO 9660 image that carries them, and the SSH keys they hold."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+layer = "low"
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

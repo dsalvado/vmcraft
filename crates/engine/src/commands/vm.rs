@@ -15,7 +15,8 @@ use uuid::Uuid;
 use super::library;
 use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params, always};
 use crate::Engine;
-use crate::disk::create_disk;
+use crate::cloud_init;
+use crate::disk::{create_disk, image_format, import_disk};
 use crate::launcher;
 use crate::snapshot::{Repaired, memory_blocker, repair};
 
@@ -81,6 +82,21 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         "iso",
         ParamKind::Path,
         "An installer image to insert in the CD/DVD drive.",
+    ),
+    ParamSpec::optional(
+        "disk-image",
+        ParamKind::Path,
+        "Start from this disk image (qcow2 or raw, such as a Linux cloud image) instead of an empty disk; it is copied, and grown to disk-gib when that is larger.",
+    ),
+    ParamSpec::optional(
+        "cloud-init",
+        ParamKind::Bool,
+        "Give the VM a cloud-init seed with an account your vmcraft SSH key logs in to and a host key vmcraft knows; on by default with disk-image. Not for Windows guests.",
+    ),
+    ParamSpec::optional(
+        "guest-user",
+        ParamKind::Text { max_len: 32 },
+        "The cloud-init account's name; by default your own user name.",
     ),
 ];
 
@@ -453,10 +469,29 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         _ => Firmware::Uefi { secure_boot: false },
     };
     let disk_gib = params.integer("disk-gib").unwrap_or(0);
+    let disk_image = params.path("disk-image");
+    let cloud_init = params.flag("cloud-init").unwrap_or(disk_image.is_some());
+    if cloud_init && guest == GuestFamily::Windows {
+        return Err(CommandError::Failed(
+            "cloud-init seeds are for Linux and BSD guests, not Windows".into(),
+        ));
+    }
+    let guest_user = match params.text("guest-user") {
+        Some(user) if seed::valid_user(user) => user.to_owned(),
+        Some(user) => {
+            return Err(CommandError::failed(cloud_init::CloudInitError::User(
+                user.to_owned(),
+            )));
+        }
+        None => cloud_init::default_guest_user(),
+    };
+    if let Some(image) = &disk_image {
+        image_format(image).map_err(CommandError::failed)?;
+    }
     let id = Uuid::new_v4();
 
     let mut disks = Vec::new();
-    if disk_gib > 0 {
+    if disk_gib > 0 || disk_image.is_some() {
         disks.push(Disk {
             id: "disk0".into(),
             file: spec::BundlePath::new("disks/disk0.qcow2").map_err(CommandError::failed)?,
@@ -515,8 +550,13 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
     let bundle = Bundle::create(&root, spec).map_err(CommandError::failed)?;
     if let Some(disk) = bundle.spec().disks.first() {
         let result = match &engine.host.qemu_img {
-            Some(qemu_img) => create_disk(qemu_img, &bundle.path_of(&disk.file), disk_gib << 30)
-                .map_err(CommandError::failed),
+            Some(qemu_img) => match &disk_image {
+                Some(image) => {
+                    import_disk(qemu_img, image, &bundle.path_of(&disk.file), disk_gib << 30)
+                }
+                None => create_disk(qemu_img, &bundle.path_of(&disk.file), disk_gib << 30),
+            }
+            .map_err(CommandError::failed),
             None => Err(CommandError::Failed("qemu-img is not installed".into())),
         };
         if let Err(e) = result {
@@ -524,6 +564,10 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             let _ = std::fs::remove_dir_all(&root);
             return Err(e);
         }
+    }
+    if cloud_init && let Err(e) = cloud_init::seed_new(&engine.host, &bundle, &guest_user) {
+        let _ = std::fs::remove_dir_all(&root);
+        return Err(CommandError::failed(e));
     }
     Ok(library::add_made(engine, &bundle, made(&root, id)))
 }

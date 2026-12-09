@@ -1,0 +1,252 @@
+//! cloud-init NoCloud seeds, made without outside tools.
+//!
+//! A seed is a small ISO 9660 volume labelled `cidata` holding `meta-data` (the instance
+//! id and host name) and `user-data` (a `#cloud-config`), which cloud-init reads at the
+//! guest's first boot ([`iso`]). vmcraft's seed:
+//!
+//! - adds a guest account with the host user's public key and passwordless sudo, and
+//!   keeps the image's default account;
+//! - gives the guest an SSH host key vmcraft made ([`keys`]), so the key is known before
+//!   the first connection and the guest is always verified, never trusted on first use;
+//! - turns password logins over SSH off.
+//!
+//! Every value written into the YAML is checked first ([`Config::check`]): names,
+//! host names and keys are limited to characters that need no quoting.
+
+pub mod iso;
+pub mod keys;
+
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SeedError {
+    #[error("invalid {0}")]
+    Invalid(&'static str),
+    #[error("no random numbers: {0}")]
+    Random(String),
+}
+
+/// The volume label cloud-init looks for.
+pub const LABEL: &str = "cidata";
+
+/// What a seed says, without the host key's private half: this is kept in the bundle
+/// beside the seed, so a clone can be given a seed of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// The guest account made for the host user.
+    pub user: String,
+    pub hostname: String,
+    /// Public key lines allowed to log in as `user`.
+    pub authorized_keys: Vec<String>,
+    /// The guest's SSH host key, as a public key line.
+    pub host_key: String,
+}
+
+/// Whether `name` can be a guest account: a lowercase letter or `_`, then up to 31
+/// lowercase letters, digits, `_` or `-`; not `root`.
+pub fn valid_user(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= 32
+        && name != "root"
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// A host name from a VM name: lowercase letters, digits and `-`, at most 63, never
+/// empty.
+pub fn hostname_for(vm_name: &str) -> String {
+    let mut name = String::new();
+    for c in vm_name.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            name.push(c);
+        } else if !name.ends_with('-') && !name.is_empty() {
+            name.push('-');
+        }
+    }
+    let name: String = name.trim_end_matches('-').chars().take(63).collect();
+    let name = name.trim_end_matches('-');
+    if name.is_empty() {
+        "vm".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+fn valid_hostname(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+impl Config {
+    pub fn check(&self) -> Result<(), SeedError> {
+        if !valid_user(&self.user) {
+            return Err(SeedError::Invalid("guest user name"));
+        }
+        if !valid_hostname(&self.hostname) {
+            return Err(SeedError::Invalid("host name"));
+        }
+        if self.authorized_keys.is_empty()
+            || self.authorized_keys.len() > 16
+            || !self.authorized_keys.iter().all(|k| keys::valid_public(k))
+        {
+            return Err(SeedError::Invalid("authorized key"));
+        }
+        if !keys::valid_public(&self.host_key) {
+            return Err(SeedError::Invalid("host key"));
+        }
+        Ok(())
+    }
+}
+
+/// The `meta-data` file: the instance id (a new one makes cloud-init run again) and the
+/// host name.
+pub fn meta_data(instance_id: &uuid_text::Id, hostname: &str) -> String {
+    format!(
+        "instance-id: {}\nlocal-hostname: {hostname}\n",
+        instance_id.0
+    )
+}
+
+/// An instance id: a UUID's text, checked.
+pub mod uuid_text {
+    /// Lowercase hex digits and `-`, 36 characters.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Id(pub(crate) String);
+
+    impl Id {
+        pub fn parse(text: &str) -> Option<Self> {
+            (text.len() == 36
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-'))
+            .then(|| Self(text.to_owned()))
+        }
+    }
+}
+
+/// The `user-data` file for `config`, with the host key's private half.
+pub fn user_data(config: &Config, host_private: &str) -> Result<Zeroizing<String>, SeedError> {
+    config.check()?;
+    if !host_private.is_ascii() || keys::public_of(host_private, "check").is_err() {
+        return Err(SeedError::Invalid("host private key"));
+    }
+    let mut text = Zeroizing::new(String::from("#cloud-config\n"));
+    text.push_str(&format!("hostname: {}\n", config.hostname));
+    text.push_str("users:\n  - default\n");
+    text.push_str(&format!("  - name: {}\n", config.user));
+    text.push_str(
+        "    sudo: \"ALL=(ALL) NOPASSWD:ALL\"\n    lock_passwd: true\n    ssh_authorized_keys:\n",
+    );
+    for key in &config.authorized_keys {
+        text.push_str(&format!("      - {key}\n"));
+    }
+    text.push_str("ssh_pwauth: false\nssh_deletekeys: true\nssh_genkeytypes: [ed25519]\nssh_keys:\n  ed25519_private: |\n");
+    for line in host_private.lines() {
+        text.push_str("    ");
+        text.push_str(line);
+        text.push('\n');
+    }
+    text.push_str(&format!("  ed25519_public: {}\n", config.host_key));
+    Ok(text)
+}
+
+/// The seed image for `config`: an ISO 9660 volume labelled `cidata`.
+pub fn image(
+    config: &Config,
+    host_private: &str,
+    instance_id: &uuid_text::Id,
+) -> Result<Zeroizing<Vec<u8>>, SeedError> {
+    let user_data = user_data(config, host_private)?;
+    let meta_data = meta_data(instance_id, &config.hostname);
+    Ok(Zeroizing::new(iso::image(
+        LABEL,
+        &[
+            ("USER-DATA", user_data.as_bytes()),
+            ("META-DATA", meta_data.as_bytes()),
+        ],
+    )?))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn config() -> (Config, keys::KeyPair) {
+        let host = keys::generate("vm").unwrap();
+        let user = keys::generate("me").unwrap();
+        (
+            Config {
+                user: "dsal".into(),
+                hostname: hostname_for("Web Server 2"),
+                authorized_keys: vec![user.public],
+                host_key: host.public.clone(),
+            },
+            host,
+        )
+    }
+
+    #[test]
+    fn user_data_has_the_account_and_host_key() {
+        let (config, host) = config();
+        let text = user_data(&config, &host.private).unwrap();
+        assert!(text.starts_with("#cloud-config\nhostname: web-server-2\n"));
+        assert!(text.contains("  - name: dsal\n"));
+        assert!(text.contains(&format!("      - {}\n", config.authorized_keys[0])));
+        assert!(text.contains("    -----BEGIN OPENSSH PRIVATE KEY-----\n"));
+        assert!(
+            text.contains("ssh_genkeytypes: [ed25519]\n"),
+            "the schema needs one type"
+        );
+        assert!(text.contains(&format!("  ed25519_public: {}\n", config.host_key)));
+        let id = uuid_text::Id::parse("123e4567-e89b-12d3-a456-426614174000").unwrap();
+        assert_eq!(
+            meta_data(&id, "web"),
+            "instance-id: 123e4567-e89b-12d3-a456-426614174000\nlocal-hostname: web\n"
+        );
+        assert!(image(&config, &host.private, &id).is_ok());
+    }
+
+    #[test]
+    fn values_that_could_break_the_yaml_are_refused() {
+        let (config, host) = config();
+        for user in ["root", "Dsal", "1x", "a b", "a:b", "", &"a".repeat(33)] {
+            let bad = Config {
+                user: user.into(),
+                ..config.clone()
+            };
+            assert!(user_data(&bad, &host.private).is_err(), "{user}");
+        }
+        let bad = Config {
+            authorized_keys: vec!["ssh-ed25519 AAAA\n- evil".into()],
+            ..config.clone()
+        };
+        assert!(user_data(&bad, &host.private).is_err());
+        let bad = Config {
+            authorized_keys: vec![],
+            ..config.clone()
+        };
+        assert!(user_data(&bad, &host.private).is_err());
+        assert!(user_data(&config, "not a key").is_err());
+        assert!(uuid_text::Id::parse("x\ninstance-id: y").is_none());
+    }
+
+    #[test]
+    fn host_names_come_from_vm_names() {
+        assert_eq!(hostname_for("Web Server (2)"), "web-server-2");
+        assert_eq!(hostname_for("---"), "vm");
+        assert_eq!(hostname_for("Ünïcode"), "n-code");
+        assert_eq!(hostname_for(&"a".repeat(100)).len(), 63);
+        assert!(valid_user("_x-1") && !valid_user("-x"));
+    }
+}

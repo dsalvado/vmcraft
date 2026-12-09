@@ -36,6 +36,39 @@ pub struct Host {
     pub netd_program: Option<PathBuf>,
     /// polkit's `pkexec`, which the setup runs the installer with.
     pub pkexec: Option<PathBuf>,
+    /// Where the user's secrets (the SSH key for Connect now) are kept.
+    pub secrets: Secrets,
+}
+
+/// Where a host keeps the user's secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Secrets {
+    /// The OS keyring (the Secret Service on Linux).
+    Keyring,
+    /// Private files in a folder: for tests, which must never touch the user's keyring.
+    Folder(PathBuf),
+    /// None: making an SSH key fails with an explanation.
+    Unavailable,
+}
+
+impl Secrets {
+    /// The store, or why there is none.
+    pub fn store(&self) -> Result<Box<dyn secrets::SecretStore>, secrets::SecretError> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Keyring => Ok(Box::new(secrets::SecretService::new(
+                vm_core::branding::APP_ID,
+            ))),
+            #[cfg(not(target_os = "linux"))]
+            Self::Keyring => Err(secrets::SecretError::Unavailable(
+                "not on this host yet".into(),
+            )),
+            Self::Folder(dir) => Ok(Box::new(secrets::FolderStore::new(dir.clone()))),
+            Self::Unavailable => Err(secrets::SecretError::Unavailable(
+                "none was set up for this host".into(),
+            )),
+        }
+    }
 }
 
 impl Host {
@@ -64,6 +97,7 @@ impl Host {
             netd_socket: default_netd_socket(),
             netd_program: find_beside_me(NETWORK_HELPER).or_else(|| find_program(NETWORK_HELPER)),
             pkexec: find_program("pkexec"),
+            secrets: Secrets::Keyring,
         }
     }
 
@@ -84,6 +118,7 @@ impl Host {
             netd_socket: runtime_root.join("no-netd.sock"),
             netd_program: None,
             pkexec: None,
+            secrets: Secrets::Unavailable,
             runtime_root,
         }
     }

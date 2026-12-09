@@ -68,8 +68,16 @@ pub enum SnapshotError {
         "{0} linked clone(s) are built on this template; delete them, or make full clones of them, first"
     )]
     HasClones(usize),
+    #[error("{0}")]
+    CloudInit(String),
     #[error("internal: {0}")]
     Internal(&'static str),
+}
+
+impl From<crate::cloud_init::CloudInitError> for SnapshotError {
+    fn from(error: crate::cloud_init::CloudInitError) -> Self {
+        Self::CloudInit(error.to_string())
+    }
 }
 
 /// Refuses to change a template.

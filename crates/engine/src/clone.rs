@@ -10,7 +10,9 @@
 //! Either way the clone gets its own id, name and MAC addresses, a copy of the source's
 //! UEFI variables (boot entries and Secure Boot keys) and a fresh TPM, so it never holds
 //! the source's TPM-sealed secrets. Snapshots and a suspended state are the source's
-//! own and are not copied; the clone starts shut down, with no snapshots.
+//! own and are not copied; the clone starts shut down, with no snapshots. A source with
+//! a cloud-init seed gives the clone a seed of its own: the same account and keys, but
+//! a new SSH host key and the clone's id as instance id, so cloud-init sets it up again.
 //!
 //! The source must be shut down. While its disks are being copied, `qemu-img` holds
 //! them so QEMU can't start writing to them, and the bundle's lock keeps other vmcraft
@@ -77,7 +79,8 @@ pub fn full_clone(
     for disk in &mut spec.disks {
         disk.base = None;
     }
-    make(vars, spec, folder, |clone| {
+    let seed = crate::cloud_init::config_of(source)?;
+    make(vars, seed, spec, folder, |clone| {
         for (chain, to) in chains.iter().zip(&clone.spec().disks) {
             convert(qemu_img, chain, &clone.path_of(&to.file))?;
         }
@@ -132,7 +135,8 @@ pub fn linked_clone(
     });
     save_clones(template, records)?;
 
-    make(template.uefi_vars_path(), spec, folder, |clone| {
+    let seed = crate::cloud_init::config_of(template)?;
+    make(template.uefi_vars_path(), seed, spec, folder, |clone| {
         for (disk, size) in clone.spec().disks.iter().zip(&sizes) {
             let base = disk
                 .base
@@ -160,10 +164,12 @@ fn check_source(source: &Bundle) -> Result<(), SnapshotError> {
 }
 
 /// Creates the clone's bundle with `spec` in `folder`, fills its disks with `disks`,
-/// copies the UEFI variables at `vars` (the source's, when it has any) and checks the
-/// result. A failure removes the bundle, which this made.
+/// copies the UEFI variables at `vars` (the source's, when it has any), gives it a
+/// cloud-init seed of its own from the source's settings `seed`, and checks the result.
+/// A failure removes the bundle, which this made.
 fn make(
     vars: Option<PathBuf>,
+    seed: Option<seed::Config>,
     spec: VmSpec,
     folder: &Path,
     disks: impl FnOnce(&Bundle) -> Result<(), SnapshotError>,
@@ -179,6 +185,9 @@ fn make(
                 path: to.clone(),
                 message: e.to_string(),
             })?;
+        }
+        if let Some(seed) = seed {
+            crate::cloud_init::seed_clone(&clone, seed)?;
         }
         clone.verify_files()?;
         Ok(())

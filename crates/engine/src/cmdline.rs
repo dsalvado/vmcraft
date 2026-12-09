@@ -52,6 +52,12 @@ pub struct Launch<'a> {
     pub qmp_socket: PathBuf,
     /// The guest agent's socket: the host end of its virtio-serial port.
     pub agent_socket: PathBuf,
+    /// The serial port's socket. Nothing is connected to it yet, and what the guest
+    /// writes meanwhile is dropped.
+    pub serial_socket: PathBuf,
+    /// The VM's cloud-init seed ([`bundle::Bundle::seed_path`]), if it has one: attached
+    /// read-only as a virtio disk after every other drive, never booted from.
+    pub seed: Option<PathBuf>,
     /// The open macvtap device of each adapter on a bridged network, by adapter id, as
     /// QEMU inherits it (`crate::launcher::AdapterDevices`).
     pub adapter_fds: std::collections::BTreeMap<String, i32>,
@@ -85,11 +91,15 @@ pub enum CmdlineError {
 ///
 /// - 1: M1 (no guest agent port).
 /// - 2: M2.1 adds the guest agent's virtio-serial port.
-pub const DEVICE_LAYOUT: u32 = 2;
+/// - 3: M2.10a adds the serial port (COM1): cloud images send their boot loader and
+///   console there, and Debian's hang without one.
+pub const DEVICE_LAYOUT: u32 = 3;
 
 /// The chardev behind the guest agent's port. Ids with `_` can't clash with spec device
 /// ids, which never contain one.
 pub const AGENT_CHARDEV: &str = "agent_chr";
+/// The chardev behind the serial port.
+pub const SERIAL_CHARDEV: &str = "serial_chr";
 /// The guest agent's port name, which `qemu-ga` looks for.
 pub const AGENT_PORT: &str = "org.qemu.guest_agent.0";
 
@@ -152,6 +162,7 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     storage(&mut args, launch)?;
     network(&mut args, launch)?;
     guest_agent(&mut args, launch)?;
+    serial(&mut args, launch)?;
     tpm(&mut args, launch)?;
     Ok(args.0)
 }
@@ -196,6 +207,19 @@ fn guest_agent(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError>
         &json!({"driver": "virtserialport", "bus": "agent_serial.0", "nr": 1,
                 "chardev": AGENT_CHARDEV, "name": AGENT_PORT, "id": "agent_port"}),
     );
+    Ok(())
+}
+
+/// The serial port every PC has (COM1; the PL011 on Arm). Cloud images send their boot
+/// loader and console there, and some don't boot without one.
+fn serial(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
+    args.push("-chardev");
+    args.push(format!(
+        "socket,id={SERIAL_CHARDEV},path={},server=on,wait=off",
+        escape(utf8(&launch.serial_socket)?)
+    ));
+    args.push("-serial");
+    args.push(format!("chardev:{SERIAL_CHARDEV}"));
     Ok(())
 }
 
@@ -429,6 +453,24 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
         }
         args.json("-device", &device);
     }
+
+    if let Some(seed) = &launch.seed {
+        // `_` is never in a spec's device ids, so these names can't clash with them.
+        args.json(
+            "-blockdev",
+            &json!({"driver": "file", "node-name": "seed_file", "filename": utf8(seed)?,
+                    "read-only": true}),
+        );
+        args.json(
+            "-blockdev",
+            &json!({"driver": "raw", "node-name": "seed_ro", "file": "seed_file",
+                    "read-only": true}),
+        );
+        args.json(
+            "-device",
+            &json!({"driver": "virtio-blk-pci", "drive": "seed_ro", "id": "seed_disk"}),
+        );
+    }
     Ok(())
 }
 
@@ -581,6 +623,8 @@ mod tests {
             tpm_socket: Some("/run/vm,1/swtpm.sock".into()),
             qmp_socket: "/run/vm,1/qmp.sock".into(),
             agent_socket: "/run/vm,1/agent.sock".into(),
+            serial_socket: "/run/vm,1/serial.sock".into(),
+            seed: None,
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
@@ -741,6 +785,7 @@ mod tests {
         assert_eq!(port["name"], AGENT_PORT);
         assert_eq!(port["chardev"], AGENT_CHARDEV);
         assert_eq!(port["bus"], "agent_serial.0");
+        assert_eq!(values(&args, "-serial"), ["chardev:serial_chr"]);
     }
 
     #[test]
@@ -754,6 +799,7 @@ mod tests {
             [
                 "socket,id=qmp,path=/run/vm,,1/qmp.sock,server=on,wait=off",
                 "socket,id=agent_chr,path=/run/vm,,1/agent.sock,server=on,wait=off",
+                "socket,id=serial_chr,path=/run/vm,,1/serial.sock,server=on,wait=off",
                 "socket,id=tpm0-chr,path=/run/vm,,1/swtpm.sock"
             ]
         );
@@ -809,6 +855,8 @@ mod tests {
             tpm_socket: Some("/run/swtpm.sock".into()),
             qmp_socket: "/run/qmp.sock".into(),
             agent_socket: "/run/agent.sock".into(),
+            serial_socket: "/run/serial.sock".into(),
+            seed: None,
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
@@ -893,6 +941,8 @@ mod tests {
             tpm_socket: Some("/run/swtpm.sock".into()),
             qmp_socket: "/run/qmp.sock".into(),
             agent_socket: "/run/agent.sock".into(),
+            serial_socket: "/run/serial.sock".into(),
+            seed: None,
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
@@ -931,6 +981,38 @@ mod tests {
         let spec = spec_with(|v| v["nics"][0]["network"] = json!({"mode": "disconnected"}));
         let args = args_for(&spec, &firmware(false), Accel::Kvm).unwrap();
         assert_eq!(values(&args, "-netdev"), ["hubport,id=net0,hubid=0"]);
+    }
+
+    #[test]
+    fn a_seed_is_a_read_only_disk_never_booted() {
+        let spec = spec_with(|_| {});
+        let uefi = firmware(false);
+        let mut launch = launch_for(&spec, &uefi);
+        launch.seed = Some(PathBuf::from("/vm/cloud-init/seed.iso"));
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        let blockdevs = json_values(&args, "-blockdev");
+        let file = blockdevs
+            .iter()
+            .find(|b| b["node-name"] == "seed_file")
+            .unwrap();
+        assert_eq!(file["filename"], "/vm/cloud-init/seed.iso");
+        assert_eq!(file["read-only"], true);
+        let raw = blockdevs
+            .iter()
+            .find(|b| b["node-name"] == "seed_ro")
+            .unwrap();
+        assert_eq!(
+            (&raw["driver"], &raw["read-only"]),
+            (&json!("raw"), &json!(true))
+        );
+        let devices = json_values(&args, "-device");
+        let device = devices.iter().find(|d| d["drive"] == "seed_ro").unwrap();
+        assert_eq!(device["driver"], "virtio-blk-pci");
+        assert!(device.get("bootindex").is_none());
     }
 
     #[test]

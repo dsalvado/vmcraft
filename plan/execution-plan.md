@@ -66,11 +66,12 @@ display; Connect now with SSH keys through cloud-init.
 | M2.8b | Bridged networks through a Linux bridge, opt-in: the physical adapter joins a vmcraft bridge and the host's address moves to it (through NetworkManager where it runs, so the change survives and can be undone), so the host and its VMs reach each other; explained and confirmed before the host's connection is touched | M2.8 |
 | M2.9 | Addresses: `vm.addresses` per adapter (network, mode, MAC, IPv4 and IPv6) from the guest agent, then DHCP leases, then the neighbour table, each labelled with its source; "Waiting for address" with a hint; the forwarded form (`ssh -p 2222 user@localhost`) for NAT | M2.1, M2.3, M2.4 |
 | M2.9b | Port forwards on shared NAT networks: `vm.forward-add` on an adapter on a NAT network, kept in the registry by VM and adapter, turned into DNAT rules in the helper's table once the guest's address is known (from its DHCP lease), reloaded when the lease changes | M2.7b, M2.9 |
-| M2.10 | Connect now: a per-user SSH key pair; a NoCloud seed disk (`cidata`, built in Rust, no `genisoimage`) at creation with the public key and a host key vmcraft made, so the host key is known before the first connection and is always verified; a localhost port forward made on demand for NAT; `vm.connect` opens the host's terminal with `ssh` (RDP client for Windows guests); the states table in the design doc | M2.3, M2.9 |
+| M2.10a | Keys and seeds: `vm.create` from a disk image (cloud images); the user's SSH key pair kept only in the OS keyring (Secret Service); a NoCloud seed disk (`cidata`, built in Rust, no `genisoimage`) with the public key, a guest account and a host key vmcraft made, so the host key is known before the first connection and is always verified; clones get their own seed | M2.3 |
+| M2.10b | Connect now: `vm.connect` picks the adapter's best address (or makes a localhost port forward on demand for the VM's own NAT, `hostfwd_add` on the running VM), checks the port answers, hands the key to `ssh-agent` with a short lifetime, writes the host key to a vmcraft known-hosts file and opens the host's terminal with `ssh` (RDP client for Windows guests); the states table in the design doc | M2.9, M2.10a |
 | M2.11 | Interface: network adapter settings (each mode with its one-line description, unavailable modes greyed with the reason and a setup button), the network editor, the Network panel on the summary page (addresses with copy buttons, Connect now), Copy IP | M2.2 to M2.10 |
 
 Order: M2.1, M2.2 and M2.4 in any order; M2.3 and M2.5 need no root and come before the
-helper (M2.6); then M2.7 and M2.8; M2.9 and M2.10 last before the interface.
+helper (M2.6); then M2.7 and M2.8; M2.9, M2.10a and M2.10b last before the interface.
 
 Decisions (8 Dec 2026):
 
@@ -90,7 +91,15 @@ Decisions (8 Dec 2026):
   Ubuntu 24.04 build (Feb 2024 snapshot) never served its socket, even outside VS Code.
   passt may come back through QEMU's own `-netdev passt` (QEMU 10.1+), where QEMU owns
   it over a socket pair, once a test proves it works on the host.
-- For Connect now (M2.10) on a NAT VM: QEMU's NAT can add a forward to a running VM
+- Every VM has a serial port from M2.10a (device layout 3): with `-nodefaults` QEMU gives
+  none, and Debian's cloud images (GRUB and the kernel console on `ttyS0`) spin at full
+  CPU and never boot without one. Its host end is a socket in the runtime folder that
+  nothing reads yet; a serial console view can attach to it later.
+- The seed holds the guest's private host key, so it is 0600 in the bundle like the
+  rest of `cloud-init/`; the public half is in `cloud-init/config.json`. The user's
+  private key is never in a bundle, a log or a file: only in the keyring, and (M2.10b)
+  in `ssh-agent` for a short time.
+- For Connect now (M2.10b) on a NAT VM: QEMU's NAT can add a forward to a running VM
   (`hostfwd_add`), so the localhost forward can still be made on demand.
 
 ## Done

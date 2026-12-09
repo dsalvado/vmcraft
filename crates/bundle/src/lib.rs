@@ -6,6 +6,8 @@
 //!   disks/disk0.qcow2       disks, at the paths the spec names
 //!   nvram/uefi-vars.fd      UEFI variables, for UEFI VMs
 //!   tpm/                    swtpm state, for VMs with a TPM
+//!   cloud-init/seed.iso     the cloud-init seed, for VMs made from a cloud image
+//!   cloud-init/config.json  what the seed says, without the guest's private host key
 //!   snapshots.json          the snapshot tree, once there are snapshots
 //!   snapshots/<id>/         each snapshot's spec and state (see [`snapshots`])
 //!   suspend/                a suspended VM's saved state (see [`SuspendInfo`])
@@ -45,6 +47,11 @@ pub const SPEC_FILE: &str = "vm.json";
 pub const UEFI_VARS_FILE: &str = "nvram/uefi-vars.fd";
 /// The swtpm state folder, for VMs with a TPM.
 pub const TPM_DIR: &str = "tpm";
+/// The cloud-init seed (a NoCloud ISO). It holds the guest's private SSH host key, so it
+/// is written for this user only.
+pub const SEED_FILE: &str = "cloud-init/seed.iso";
+/// What the seed says, without private keys (see the `seed` crate's `Config`).
+pub const SEED_CONFIG_FILE: &str = "cloud-init/config.json";
 
 /// A suspended VM's saved state: QEMU's memory and device state, then the record that
 /// makes it count, written last.
@@ -252,6 +259,40 @@ impl Bundle {
         }
     }
 
+    /// The cloud-init seed, if the VM has one.
+    pub fn seed_path(&self) -> Result<Option<PathBuf>, BundleError> {
+        let seed = fixed(SEED_FILE)?;
+        Ok(self.optional_file(&seed)?.then(|| self.path_of(&seed)))
+    }
+
+    /// What the seed says (`cloud-init/config.json`), if the VM has a seed.
+    pub fn seed_config(&self) -> Result<Option<String>, BundleError> {
+        self.read_text(&fixed(SEED_CONFIG_FILE)?, 64 * 1024)
+    }
+
+    /// Writes the cloud-init seed and its config, replacing any earlier ones. Both are
+    /// readable by this user only.
+    pub fn write_seed(&self, image: &[u8], config: &str) -> Result<(), BundleError> {
+        let folder = self.root.join("cloud-init");
+        create_private_dir(&folder).map_err(|e| io_error(&folder, &e))?;
+        for (name, bytes) in [(SEED_FILE, image), (SEED_CONFIG_FILE, config.as_bytes())] {
+            let path = self.root.join(name);
+            let temporary = path.with_extension("tmp");
+            let mut options = OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options
+                .open(&temporary)
+                .map_err(|e| io_error(&temporary, &e))?;
+            file.write_all(bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|e| io_error(&temporary, &e))?;
+            fs::rename(&temporary, &path).map_err(|e| io_error(&path, &e))?;
+        }
+        Ok(())
+    }
+
     /// The swtpm state folder, if the VM has a TPM.
     pub fn tpm_dir(&self) -> Option<PathBuf> {
         self.spec.tpm.then(|| self.root.join(TPM_DIR))
@@ -348,6 +389,12 @@ impl Bundle {
             files.push(disk.file.clone());
         }
         self.state_files(None, &self.spec, &mut files)?;
+        for seed in [SEED_FILE, SEED_CONFIG_FILE] {
+            let seed = fixed(seed)?;
+            if self.optional_file(&seed)? {
+                files.push(seed);
+            }
+        }
 
         let tree_file = fixed(SNAPSHOTS_FILE)?;
         if self.optional_file(&tree_file)? {

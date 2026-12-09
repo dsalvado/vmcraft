@@ -18,6 +18,109 @@ pub enum DiskError {
     QemuImg(String),
     #[error("{0:?} can't be a backing file name")]
     BadBacking(String),
+    #[error("{0}")]
+    Image(String),
+}
+
+/// How a disk image to import is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFormat {
+    Qcow2,
+    Raw,
+}
+
+/// The format of the image at `source`, from its first bytes. Formats vmcraft doesn't
+/// import are refused rather than read as raw; qcow2 images are read by vmcraft first,
+/// and one that names a backing or data file is refused, as qemu-img would open it.
+pub fn image_format(source: &Path) -> Result<ImageFormat, DiskError> {
+    use std::io::Read;
+    let shown = source.display().to_string();
+    let mut magic = [0_u8; 8];
+    let mut file =
+        std::fs::File::open(source).map_err(|e| DiskError::Image(format!("{shown}: {e}")))?;
+    let read = file
+        .read(&mut magic)
+        .map_err(|e| DiskError::Image(format!("{shown}: {e}")))?;
+    let magic = magic.get(..read).unwrap_or_default();
+    let other = [
+        (&b"KDMV"[..], "VMDK"),
+        (&b"vhdxfile"[..], "VHDX"),
+        (&b"conectix"[..], "VHD"),
+        (&b"<<< "[..], "VDI"),
+    ];
+    if let Some((_, name)) = other.iter().find(|(m, _)| magic.starts_with(m)) {
+        return Err(DiskError::Image(format!(
+            "{shown} is a {name} image; convert it to qcow2 or raw first"
+        )));
+    }
+    if !magic.starts_with(b"QFI\xfb") {
+        return Ok(ImageFormat::Raw);
+    }
+    let header =
+        bundle::read_header(source).map_err(|e| DiskError::Image(format!("{shown}: {e}")))?;
+    if header.backing_file.is_some() {
+        return Err(DiskError::Image(format!(
+            "{shown} is based on another image; import a standalone image"
+        )));
+    }
+    Ok(ImageFormat::Qcow2)
+}
+
+/// Copies the disk image at `source` (qcow2 or raw, see [`image_format`]) into a new
+/// qcow2 image at `file`, which must not exist, then grows it to `size_bytes` when that
+/// is larger. The format is given to qemu-img, never guessed by it.
+pub fn import_disk(
+    qemu_img: &Path,
+    source: &Path,
+    file: &Path,
+    size_bytes: u64,
+) -> Result<(), DiskError> {
+    let shown = file.display().to_string();
+    if !file.is_absolute() {
+        return Err(DiskError::NotAbsolute(shown));
+    }
+    if !source.is_absolute() {
+        return Err(DiskError::NotAbsolute(source.display().to_string()));
+    }
+    if std::fs::symlink_metadata(file).is_ok() {
+        return Err(DiskError::Exists(shown));
+    }
+    if !source.is_file() {
+        return Err(DiskError::Image(format!(
+            "{} isn't a disk image file",
+            source.display()
+        )));
+    }
+    let format = match image_format(source)? {
+        ImageFormat::Qcow2 => "qcow2",
+        ImageFormat::Raw => "raw",
+    };
+    let run = |command: &mut Command| -> Result<(), DiskError> {
+        let output = command
+            .output()
+            .map_err(|e| DiskError::QemuImg(e.to_string()))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(DiskError::QemuImg(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ))
+        }
+    };
+    run(Command::new(qemu_img)
+        .args(["convert", "-q", "-f", format, "-O", "qcow2", "-o"])
+        .arg("cluster_size=65536,lazy_refcounts=on")
+        .arg(source)
+        .arg(file))?;
+    let imported = bundle::read_header(file).map_err(|e| DiskError::Image(e.to_string()))?;
+    let size = size_bytes.div_ceil(512).saturating_mul(512);
+    if size > imported.size {
+        run(Command::new(qemu_img)
+            .args(["resize", "-q", "-f", "qcow2"])
+            .arg(file)
+            .arg(size.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Puts `file` on `backing` (an image in the same folder, by file name) or on nothing,

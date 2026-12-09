@@ -145,6 +145,36 @@ fn verify_lists_every_file_the_vm_uses() {
 }
 
 #[test]
+fn a_cloud_init_seed_is_kept_private_checked_and_listed() {
+    let (_dir, bundle) = bundle_with_disk(PLAIN);
+    assert_eq!(bundle.seed_path().unwrap(), None);
+    assert_eq!(bundle.seed_config().unwrap(), None);
+    bundle.write_seed(b"iso", "{}").unwrap();
+    bundle.write_seed(b"iso2", "{\"a\":1}").unwrap();
+    let seed = bundle.seed_path().unwrap().unwrap();
+    assert_eq!(fs::read(&seed).unwrap(), b"iso2");
+    assert_eq!(bundle.seed_config().unwrap().as_deref(), Some("{\"a\":1}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&seed), 0o600);
+        assert_eq!(mode(&bundle.root().join("cloud-init")), 0o700);
+    }
+    let files = bundle.verify_files().unwrap();
+    assert!(names(&files).ends_with(&["cloud-init/seed.iso", "cloud-init/config.json"]));
+
+    // A seed that is a link to another file is refused.
+    #[cfg(unix)]
+    {
+        fs::remove_file(&seed).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", &seed).unwrap();
+        assert!(bundle.verify_files().is_err());
+        assert!(bundle.seed_path().is_err());
+    }
+}
+
+#[test]
 fn verify_refuses_a_backing_file_no_snapshot_explains() {
     // Inside the bundle, but the VM has no snapshots, so its disk can't have a base.
     let (_dir, bundle) = bundle_with_disk(BACKING_RELATIVE);
