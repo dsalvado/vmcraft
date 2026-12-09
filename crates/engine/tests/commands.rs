@@ -496,3 +496,30 @@ fn info_clipboard_on(
         .as_bool()
         .unwrap()
 }
+
+#[test]
+fn the_microphone_is_off_until_turned_on() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let arguments = args(json!({"bundle": bundle.to_str().unwrap()}));
+    let info = registry.run(&mut engine, "vm.info", &arguments).unwrap();
+    assert_eq!(
+        info["sound"],
+        json!({"output": "none", "microphone": false})
+    );
+    assert_eq!(
+        info["spec"].get("microphone"),
+        None,
+        "unset fields stay out"
+    );
+    let on = args(json!({"bundle": bundle.to_str().unwrap(), "on": true}));
+    assert_eq!(
+        registry.run(&mut engine, "vm.microphone", &on).unwrap(),
+        json!({"microphone": true})
+    );
+    let info = registry.run(&mut engine, "vm.info", &arguments).unwrap();
+    assert_eq!(info["sound"]["microphone"], true);
+    assert_eq!(info["spec"]["microphone"], true);
+}

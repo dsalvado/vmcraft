@@ -83,6 +83,39 @@ fn a_bios_vm_starts_and_powers_off() {
     assert!(!runtime.exists(), "the runtime folder is cleaned up");
 }
 
+/// The sound card plays to the host's sound server (none in CI), and a VM with the
+/// microphone gets the codec with an input; QEMU stays up under its sandbox.
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn the_sound_card_plays_to_the_hosts_server() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+            v["microphone"] = json!(true);
+        }),
+    );
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    let audiodevs = vm.qmp().execute_raw("query-audiodevs", json!({})).unwrap();
+    assert_eq!(audiodevs[0]["id"], engine::cmdline::AUDIODEV, "{audiodevs}");
+    assert_eq!(audiodevs[0]["driver"], host.audio.driver(), "{audiodevs}");
+    let codec = vm
+        .qmp()
+        .execute_raw(
+            "qom-get",
+            json!({"path": "/machine/peripheral/sound_codec", "property": "type"}),
+        )
+        .unwrap();
+    assert_eq!(codec, "hda-micro");
+    // Long enough for the sound server's connection to settle.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(vm.status().unwrap().running);
+    assert!(vm.power_off().unwrap().success());
+}
+
 #[test]
 #[ignore = "needs QEMU, swtpm and OVMF; run with --ignored"]
 fn a_secure_boot_vm_with_a_tpm_starts() {

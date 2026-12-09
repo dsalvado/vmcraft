@@ -66,6 +66,7 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "swtpm": host.swtpm,
         "kvm": host.kvm,
         "dbus_display": host.dbus_display,
+        "audio": host.audio.as_str(),
         "firmware": host.firmware.iter().map(|f| json!({
             "name": f.name,
             "description": f.description,

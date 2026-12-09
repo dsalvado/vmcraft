@@ -186,7 +186,7 @@ pub fn resume_with(
     devices: AdapterDevices,
 ) -> Result<RunningVm, LaunchError> {
     let info = bundle.suspended()?.ok_or(LaunchError::NotSuspended)?;
-    if info.devices != cmdline::device_layout(bundle.spec()) {
+    if info.devices != cmdline::DEVICE_LAYOUT {
         return Err(LaunchError::OtherDevices);
     }
     if let Some(has) = host.qemu_version
@@ -307,6 +307,7 @@ fn launch(
         switch_dir: host.switch_dir(),
         qemu_version: host.qemu_version,
         dbus_display: host.dbus_display,
+        audio: host.audio,
         accel: host.accel_for(spec.arch),
         sandbox: host.sandbox,
         incoming,

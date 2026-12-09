@@ -68,6 +68,8 @@ pub struct Launch<'a> {
     /// Whether QEMU has its D-Bus display ([`crate::host::Host::dbus_display`]): the
     /// console connects to it. Without it the VM runs headless with the same devices.
     pub dbus_display: bool,
+    /// Where QEMU plays the guest's sound ([`crate::host::Host::audio`]).
+    pub audio: crate::host::Audio,
     pub accel: Accel,
     /// Run QEMU under its seccomp sandbox.
     pub sandbox: bool,
@@ -98,19 +100,18 @@ pub enum CmdlineError {
 ///   console there, and Debian's hang without one.
 /// - 4: M3.1 adds the display device and a USB controller with a tablet (and, on Arm, a
 ///   keyboard) for the console.
-/// - 5: M3.6 adds the clipboard agent's port (`com.redhat.spice.0`), on VMs that have
-///   it ([`clipboard_port`]); the others stay at 4. See [`device_layout`].
-pub const DEVICE_LAYOUT: u32 = 4;
+/// - 5: M3.6 adds the clipboard agent's port (`com.redhat.spice.0`) to VMs that have
+///   it ([`clipboard_port`]).
+/// - 6: M3.7 adds the sound card (an HDA controller and codec).
+///
+/// Devices that follow the spec (the clipboard port, the microphone) need no number of
+/// their own: a saved state keeps the spec it was saved with.
+pub const DEVICE_LAYOUT: u32 = 6;
 
-/// The device layout of a VM with `spec`: [`DEVICE_LAYOUT`], or 5 with the clipboard
-/// agent's port.
-pub fn device_layout(spec: &VmSpec) -> u32 {
-    if clipboard_port(spec) {
-        5
-    } else {
-        DEVICE_LAYOUT
-    }
-}
+/// The sound card's controller id.
+pub const SOUND_CONTROLLER: &str = "sound_ctl";
+/// The sound card's `-audiodev` id.
+pub const AUDIODEV: &str = "sound_out";
 
 /// Whether the VM gets the clipboard agent's port: always from machine version 10.1,
 /// whose QEMU saves the vdagent's state with the VM's memory; before that only when
@@ -217,6 +218,7 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     guest_agent(&mut args, launch)?;
     serial(&mut args, launch)?;
     display(&mut args, launch);
+    sound(&mut args, launch);
     tpm(&mut args, launch)?;
     Ok(args.0)
 }
@@ -291,6 +293,42 @@ fn serial(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
     args.push("-serial");
     args.push(format!("chardev:{SERIAL_CHARDEV}"));
     Ok(())
+}
+
+/// The sound card: an Intel HD Audio controller with an output codec, or one with a
+/// microphone when the VM has it. QEMU plays it to the host's sound server itself, so
+/// vmcraft links no audio library; the stream carries the VM's name, which is how it
+/// shows in the system's mixer.
+fn sound(args: &mut Args, launch: &Launch<'_>) {
+    let spec = launch.spec;
+    let mut audiodev = format!("{},id={AUDIODEV}", launch.audio.driver());
+    if launch.audio != crate::host::Audio::None {
+        let name = escape(&spec.name);
+        audiodev.push_str(&format!(",out.stream-name={name}"));
+        if spec.microphone {
+            audiodev.push_str(&format!(",in.stream-name={name}"));
+        }
+    }
+    args.push("-audiodev");
+    args.push(audiodev);
+    let controller = match spec.arch {
+        Arch::X86_64 => "ich9-intel-hda",
+        Arch::Aarch64 => "intel-hda",
+    };
+    args.json(
+        "-device",
+        &json!({"driver": controller, "id": SOUND_CONTROLLER}),
+    );
+    let codec = if spec.microphone {
+        "hda-micro"
+    } else {
+        "hda-output"
+    };
+    args.json(
+        "-device",
+        &json!({"driver": codec, "bus": format!("{SOUND_CONTROLLER}.0"),
+                "audiodev": AUDIODEV, "id": "sound_codec"}),
+    );
 }
 
 /// The display device and pointing devices. virtio-vga (VGA-compatible, so firmware
@@ -729,6 +767,7 @@ mod tests {
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
+            audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -792,6 +831,8 @@ mod tests {
                 "VGA",
                 "qemu-xhci",
                 "usb-tablet",
+                "ich9-intel-hda",
+                "hda-output",
                 "tpm-crb"
             ]
         );
@@ -873,6 +914,55 @@ mod tests {
     }
 
     #[test]
+    fn the_sound_card_plays_to_the_hosts_server_under_the_vms_name() {
+        let sound = |microphone: bool, audio: crate::host::Audio| {
+            let mut spec = spec_with(|v| v["name"] = json!("Lab, 1"));
+            spec.microphone = microphone;
+            let firmware = firmware(true);
+            let mut launch = launch_for(&spec, &firmware);
+            launch.audio = audio;
+            let args: Vec<String> = qemu_args(&launch)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect();
+            let audiodev = values(&args, "-audiodev");
+            let devices = json_values(&args, "-device");
+            let controller = devices
+                .iter()
+                .find(|d| d["id"] == SOUND_CONTROLLER)
+                .unwrap()["driver"]
+                .clone();
+            let codec = devices
+                .iter()
+                .find(|d| d["bus"] == "sound_ctl.0")
+                .unwrap()
+                .clone();
+            assert_eq!(codec["audiodev"], AUDIODEV);
+            (audiodev.join(" "), controller, codec["driver"].clone())
+        };
+        use crate::host::Audio;
+        assert_eq!(
+            sound(false, Audio::PipeWire),
+            (
+                "pipewire,id=sound_out,out.stream-name=Lab,, 1".to_owned(),
+                json!("ich9-intel-hda"),
+                json!("hda-output")
+            )
+        );
+        assert_eq!(
+            sound(true, Audio::PulseAudio).0,
+            "pa,id=sound_out,out.stream-name=Lab,, 1,in.stream-name=Lab,, 1"
+        );
+        assert_eq!(sound(true, Audio::PulseAudio).2, json!("hda-micro"));
+        // No sound server: the card plays into silence, and the guest sees the same
+        // devices, so saved states move between hosts.
+        let silent = sound(false, Audio::None);
+        assert_eq!(silent.0, "none,id=sound_out");
+        assert_eq!(silent.2, json!("hda-output"));
+    }
+
+    #[test]
     fn every_vm_gets_the_guest_agent_port() {
         let spec = spec_with(|_| {});
         let args = args_for(&spec, &firmware(true), Accel::Kvm).unwrap();
@@ -908,17 +998,13 @@ mod tests {
                 assert_eq!(device["nr"], 2);
             }
             assert_eq!(chardev, device.is_some());
-            (
-                chardev,
-                device_layout(&spec),
-                clipboard_blocks_saving(&spec),
-            )
+            (chardev, clipboard_blocks_saving(&spec))
         };
-        assert_eq!(port("8.2", false), (false, 4, false));
-        assert_eq!(port("8.2", true), (true, 5, true));
-        assert_eq!(port("10.0", true), (true, 5, true));
-        assert_eq!(port("10.1", false), (true, 5, false));
-        assert_eq!(port("11.0", false), (true, 5, false));
+        assert_eq!(port("8.2", false), (false, false));
+        assert_eq!(port("8.2", true), (true, true));
+        assert_eq!(port("10.0", true), (true, true));
+        assert_eq!(port("10.1", false), (true, false));
+        assert_eq!(port("11.0", false), (true, false));
         assert!(machine_saves_clipboard("10.2"));
         assert!(machine_saves_clipboard("12"));
         assert!(!machine_saves_clipboard("9.10"));
@@ -1035,6 +1121,7 @@ mod tests {
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
+            audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -1122,6 +1209,7 @@ mod tests {
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
+            audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
@@ -1256,6 +1344,8 @@ mod tests {
                 "qemu-xhci",
                 "usb-tablet",
                 "usb-kbd",
+                "intel-hda",
+                "hda-output",
                 "tpm-tis-device"
             ]
         );

@@ -213,7 +213,7 @@ pub struct Reverted {
     /// The snapshot's saved memory, to start the VM from, when it has one that this
     /// vmcraft's devices can load.
     pub memory: Option<PathBuf>,
-    /// The snapshot saved memory, but with other devices ([`crate::cmdline::device_layout`]),
+    /// The snapshot saved memory, but with other devices ([`crate::cmdline::DEVICE_LAYOUT`]),
     /// so the VM is left shut down.
     pub memory_unusable: bool,
 }
@@ -244,7 +244,7 @@ pub fn revert(
     let spec = bundle.snapshot_spec(target)?;
     let folder = snapshot_folder(target).ok_or(SnapshotError::Internal("snapshot folder"))?;
     let (spec, overlays) = overlays_on(&spec, Uuid::new_v4())?;
-    let layout = crate::cmdline::device_layout(&spec);
+    let layout = crate::cmdline::DEVICE_LAYOUT;
     let left: Vec<BundlePath> = bundle.spec().disks.iter().map(|d| d.file.clone()).collect();
     let created = overlays.iter().map(|o| o.image.clone()).collect();
     bundle.begin_undoable(&lock, created, true)?;
@@ -449,7 +449,7 @@ impl Plan {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
             memory,
-            devices: crate::cmdline::device_layout(bundle.spec()),
+            devices: crate::cmdline::DEVICE_LAYOUT,
         };
         let mut after = before;
         after.take(snapshot.clone())?;

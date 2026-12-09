@@ -66,6 +66,10 @@ pub struct VmSpec {
     /// always have the clipboard. Written only when set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub clipboard: bool,
+    /// Give the guest the host's microphone (its sound card gets an input). Off unless
+    /// turned on. Written only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub microphone: bool,
 }
 
 /// The guest operating system, used for defaults and guest-preparation profiles.

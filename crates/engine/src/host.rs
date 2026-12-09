@@ -21,6 +21,9 @@ pub struct Host {
     /// Debian and Ubuntu it comes in `qemu-system-modules-opengl`; without it VMs run
     /// headless.
     pub dbus_display: bool,
+    /// Where QEMU plays the guests' sound: the sound server this user runs, when QEMU
+    /// can talk to it.
+    pub audio: Audio,
     pub swtpm: Option<PathBuf>,
     pub firmware: Vec<Firmware>,
     /// Whether `/dev/kvm` can be opened by this user.
@@ -84,6 +87,17 @@ impl Host {
         Self {
             qemu_version: qemu_x86_64.as_deref().and_then(qemu_version),
             dbus_display: qemu_x86_64.as_deref().is_some_and(has_dbus_display),
+            audio: qemu_x86_64.as_deref().map_or(Audio::None, |program| {
+                pick_audio(
+                    &audio_drivers(program),
+                    std::env::var_os("XDG_RUNTIME_DIR")
+                        .map(PathBuf::from)
+                        .filter(|dir| dir.is_absolute())
+                        .as_deref(),
+                    std::env::var_os("PIPEWIRE_REMOTE").is_some(),
+                    std::env::var_os("PULSE_SERVER").is_some(),
+                )
+            }),
             qemu_x86_64,
             qemu_aarch64: find_program("qemu-system-aarch64"),
             qemu_img: find_program("qemu-img"),
@@ -124,6 +138,7 @@ impl Host {
             qemu_img: None,
             qemu_version: None,
             dbus_display: false,
+            audio: Audio::None,
             swtpm: None,
             firmware: Vec::new(),
             kvm: false,
@@ -273,6 +288,70 @@ pub fn has_dbus_display(program: &Path) -> bool {
         .is_ok_and(|output| lists_dbus_display(&String::from_utf8_lossy(&output.stdout)))
 }
 
+/// Where QEMU plays the guests' sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Audio {
+    /// Nowhere: the guest's sound card plays into silence.
+    #[default]
+    None,
+    PipeWire,
+    PulseAudio,
+}
+
+impl Audio {
+    /// The name front ends show and `host.info` reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Audio::None => "none",
+            Audio::PipeWire => "pipewire",
+            Audio::PulseAudio => "pulseaudio",
+        }
+    }
+
+    /// QEMU's `-audiodev` driver.
+    pub fn driver(self) -> &'static str {
+        match self {
+            Audio::None => "none",
+            Audio::PipeWire => "pipewire",
+            Audio::PulseAudio => "pa",
+        }
+    }
+}
+
+/// What `-audiodev help` lists.
+pub fn audio_drivers(program: &Path) -> String {
+    Command::new(program)
+        .args(["-audiodev", "help"])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// The sound server QEMU should play to: PipeWire when it runs and QEMU has its
+/// driver, else PulseAudio (or PipeWire's PulseAudio service), else none. `drivers` is
+/// `-audiodev help`'s output, `runtime_dir` the user's `XDG_RUNTIME_DIR`, and
+/// `pipewire_remote` and `pulse_server` whether `PIPEWIRE_REMOTE` and `PULSE_SERVER`
+/// point elsewhere.
+pub fn pick_audio(
+    drivers: &str,
+    runtime_dir: Option<&Path>,
+    pipewire_remote: bool,
+    pulse_server: bool,
+) -> Audio {
+    let listed: Vec<&str> = drivers
+        .split(|c: char| c.is_whitespace() || c == ':')
+        .collect();
+    let has = |driver: &str| listed.contains(&driver);
+    let socket = |name: &str| runtime_dir.is_some_and(|dir| dir.join(name).exists());
+    if has("pipewire") && (pipewire_remote || socket("pipewire-0")) {
+        Audio::PipeWire
+    } else if has("pa") && (pulse_server || socket("pulse/native")) {
+        Audio::PulseAudio
+    } else {
+        Audio::None
+    }
+}
+
 /// Whether `-display help`'s output names `dbus`, one display per line.
 pub fn lists_dbus_display(text: &str) -> bool {
     text.lines().any(|line| line.trim() == "dbus")
@@ -328,6 +407,28 @@ pub fn split_dev(dev: u64) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_goes_to_the_server_the_user_runs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let listed = "Available audio drivers: none alsa dbus jack oss pa pipewire sdl wav \n";
+        let runtime = Some(dir.path());
+        assert_eq!(pick_audio(listed, runtime, false, false), Audio::None);
+        std::fs::create_dir(dir.path().join("pulse")).unwrap();
+        std::fs::write(dir.path().join("pulse/native"), "").unwrap();
+        assert_eq!(pick_audio(listed, runtime, false, false), Audio::PulseAudio);
+        std::fs::write(dir.path().join("pipewire-0"), "").unwrap();
+        assert_eq!(pick_audio(listed, runtime, false, false), Audio::PipeWire);
+        // A QEMU built without the PipeWire driver uses PipeWire's PulseAudio service.
+        let older = "Available audio drivers: none alsa pa sdl wav";
+        assert_eq!(pick_audio(older, runtime, false, false), Audio::PulseAudio);
+        assert_eq!(pick_audio("", runtime, false, false), Audio::None);
+        assert_eq!(pick_audio(listed, None, false, true), Audio::PulseAudio);
+        assert_eq!(pick_audio(listed, None, true, true), Audio::PipeWire);
+        // "pa" inside another name isn't the driver.
+        assert_eq!(pick_audio("spa paw", None, true, true), Audio::None);
+        assert_eq!(Audio::PulseAudio.driver(), "pa");
+    }
 
     #[test]
     fn reads_qemu_versions() {

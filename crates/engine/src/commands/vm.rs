@@ -22,6 +22,15 @@ use crate::snapshot::{Repaired, memory_blocker, repair};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
+const MICROPHONE_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "on",
+        ParamKind::Bool,
+        "Whether the guest gets this computer's microphone.",
+    ),
+];
+
 const CLIPBOARD_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::required(
@@ -300,6 +309,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(send_ctrl_alt_del),
         },
         Command {
+            id: "vm.microphone",
+            label: "Microphone",
+            description: "Gives the shut-down VM this computer's microphone, or takes it away: its sound card gets a microphone input, recorded from the system's default input while the guest listens. Off unless turned on.",
+            shortcut: None,
+            params: MICROPHONE_PARAMS,
+            enabled: super::network::when_changeable,
+            implementation: Implementation::Ready(set_microphone),
+        },
+        Command {
             id: "vm.clipboard",
             label: "Clipboard Sharing",
             description: "Turns clipboard sharing on or off for the shut-down VM, for machine versions before 10.1, where it stops the VM's memory from being saved (no Suspend, no snapshots with memory). Machine versions 10.1 and later always share it, and still save memory. The guest needs spice-vdagent.",
@@ -431,7 +449,7 @@ fn suspend(engine: &mut Engine, params: &Params) -> Output {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs()),
                 qemu,
-                devices: crate::cmdline::device_layout(bundle.spec()),
+                devices: crate::cmdline::DEVICE_LAYOUT,
             };
             bundle.save_suspended(&info).map_err(CommandError::failed)
         });
@@ -609,6 +627,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         }],
         isolation: Isolation::Regular,
         clipboard: false,
+        microphone: false,
         template: false,
     };
 
@@ -696,7 +715,22 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
         "running": engine.is_running(&id) || elsewhere,
         "elsewhere": elsewhere,
         "clipboard": clipboard_report(bundle.spec()),
+        "sound": {
+            "output": engine.host.audio.as_str(),
+            "microphone": bundle.spec().microphone,
+        },
     }))
+}
+
+/// Gives the VM the host's microphone, or takes it away.
+fn set_microphone(engine: &mut Engine, params: &Params) -> Output {
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let mut spec = bundle.spec().clone();
+    spec.microphone = params.flag("on").unwrap_or(false);
+    let on = spec.microphone;
+    bundle.save_spec(spec).map_err(CommandError::failed)?;
+    Ok(json!({"microphone": on}))
 }
 
 /// The VM's clipboard sharing: whether it has it, whether its machine version always

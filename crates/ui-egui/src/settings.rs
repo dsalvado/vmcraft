@@ -1,5 +1,5 @@
-//! VM Settings › Network adapters: which network each adapter is on, and the port
-//! forwards of the VM's own NAT.
+//! VM Settings: the network adapters (which network each adapter is on, and the port
+//! forwards of the VM's own NAT), the clipboard and the sound.
 //!
 //! The dialog is built from three backend answers ([`NetworkSettings::new`]): `vm.info`
 //! (the adapters and their forwards), `network.list` (this host's networks) and
@@ -53,6 +53,14 @@ pub struct ClipboardRow {
     pub always: bool,
 }
 
+/// The VM's sound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundRow {
+    /// Where QEMU plays it on this host: `pipewire`, `pulseaudio` or `none`.
+    pub output: String,
+    pub microphone: bool,
+}
+
 /// One choice for an adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
@@ -86,6 +94,10 @@ pub struct NetworkSettings {
     pub clipboard: Option<ClipboardRow>,
     /// The clipboard checkbox.
     pub clipboard_wanted: bool,
+    /// The VM's sound, as `vm.info` reports it.
+    pub sound: Option<SoundRow>,
+    /// The microphone checkbox.
+    pub microphone_wanted: bool,
     /// The new forward's fields.
     pub host_port: String,
     pub guest_port: String,
@@ -229,6 +241,21 @@ fn choices(networks: &Value, helper_problem: Option<&str>) -> Vec<Choice> {
     choices
 }
 
+/// Where a VM's sound plays, for an output `host.info` and `vm.info` name.
+pub(crate) fn sound_words(output: &str) -> &'static str {
+    match output {
+        "pipewire" => {
+            "Sound plays through PipeWire on this computer. Its volume is the VM's entry, under its name, in the system's sound settings."
+        }
+        "pulseaudio" => {
+            "Sound plays through PulseAudio on this computer. Its volume is the VM's entry, under its name, in the system's sound settings."
+        }
+        _ => {
+            "This computer runs no sound server QEMU can play to (PipeWire or PulseAudio), so the VM's sound card plays into silence."
+        }
+    }
+}
+
 fn run(id: &str, arguments: Value) -> Outcome {
     Outcome::Run {
         id: id.into(),
@@ -295,7 +322,20 @@ impl NetworkSettings {
                 always: c.get("always")?.as_bool()?,
             })
         });
+        let sound = info.get("sound").and_then(|sound| {
+            Some(SoundRow {
+                output: sound
+                    .get("output")?
+                    .as_str()?
+                    .chars()
+                    .take(MAX_TEXT)
+                    .collect(),
+                microphone: sound.get("microphone")?.as_bool()?,
+            })
+        });
         Self {
+            microphone_wanted: sound.as_ref().is_some_and(|s| s.microphone),
+            sound,
             clipboard,
             clipboard_wanted: clipboard.is_some_and(|c| c.on),
             choices: choices(&networks, helper_problem.as_deref()),
@@ -392,6 +432,39 @@ impl NetworkSettings {
         ))
     }
 
+    /// The sections after the network adapters; what a checkbox there asks, when one
+    /// changed.
+    fn options(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
+        let clipboard = self.clipboard_section(ui, changeable);
+        let sound = self.sound_section(ui, changeable);
+        clipboard.or(sound)
+    }
+
+    /// Gives the VM the microphone, or takes it away, as the checkbox says.
+    pub fn set_microphone(&self) -> Result<Outcome, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        Ok(run(
+            "vm.microphone",
+            json!({"bundle": self.target.bundle, "on": self.microphone_wanted}),
+        ))
+    }
+
+    /// The Sound section: where the VM's sound plays, and its microphone checkbox; what
+    /// the checkbox asks, when it changed.
+    fn sound_section(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
+        let output = self.sound.as_ref()?.output.clone();
+        Text::new("Sound").role(TypeRole::Title).show(ui);
+        Text::new(sound_words(&output)).shade(Shade::Faint).show(ui);
+        let before = self.microphone_wanted;
+        craft::ui::choice::Checkbox::new(Bind::bound(&mut self.microphone_wanted))
+            .label("Give the VM this computer's microphone")
+            .enabled(changeable)
+            .show(ui);
+        (self.microphone_wanted != before).then(|| self.set_microphone())
+    }
+
     /// The Clipboard section; what the checkbox asks, when it changed.
     fn clipboard_section(
         &mut self,
@@ -453,7 +526,7 @@ impl NetworkSettings {
                         Text::new("The VM has no network adapter.")
                             .shade(Shade::Muted)
                             .show(ui);
-                        if let Some(asked) = self.clipboard_section(ui, changeable) {
+                        if let Some(asked) = self.options(ui, changeable) {
                             answer.get_or_insert(asked);
                         }
                         return;
@@ -554,7 +627,7 @@ impl NetworkSettings {
                         .shade(Shade::Faint)
                         .show(ui);
                     }
-                    if let Some(asked) = self.clipboard_section(ui, changeable) {
+                    if let Some(asked) = self.options(ui, changeable) {
                         answer.get_or_insert(asked);
                     }
                     Text::new("Other hardware and options come with their features.")
@@ -795,5 +868,36 @@ mod tests {
         );
         // An answer without it (an older backend) shows no section.
         assert_eq!(with(Value::Null, false).clipboard, None);
+    }
+
+    #[test]
+    fn the_microphone_is_asked_for_and_the_sound_explained() {
+        let mut info = info();
+        info["sound"] = json!({"output": "pipewire", "microphone": false});
+        let mut dialog = NetworkSettings::new(
+            target(false),
+            Ok(info),
+            Ok(networks()),
+            Ok(helper(true)),
+            None,
+        );
+        assert_eq!(
+            dialog.sound,
+            Some(SoundRow {
+                output: "pipewire".into(),
+                microphone: false
+            })
+        );
+        dialog.microphone_wanted = true;
+        let Ok(Outcome::Run { id, arguments }) = dialog.set_microphone() else {
+            panic!("no command");
+        };
+        assert_eq!(
+            (id.as_str(), &arguments["on"]),
+            ("vm.microphone", &json!(true))
+        );
+        assert!(sound_words("pipewire").contains("PipeWire"));
+        assert!(sound_words("none").contains("silence"));
+        assert!(sound_words("anything else").contains("silence"));
     }
 }

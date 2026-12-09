@@ -835,6 +835,12 @@ with the spec's `clipboard` (set by `vm.clipboard`), in which case
 `cmdline::device_layout(spec)` is 5 with the port and 4 without, so saved states of
 VMs without it stay usable.
 
+Sound (M3.7) is QEMU's own: `cmdline::sound` gives every VM an HDA controller and
+codec (`hda-micro`, with an input, when the spec's `microphone` is on) on one
+`-audiodev`, whose driver is `Host::audio` (`host::pick_audio`: PipeWire, else
+PulseAudio, else `none`), with the VM's name as the stream name. vmcraft links no
+audio library and moves no samples; the system's mixer controls the volume.
+
 The serial console (M3.11, `vm.serial-console`, `ui_egui::serial_view`) is a second page
 in the VM's tab. COM1's chardev (`serial.sock`) takes one client at a time;
 `RunningVm::open_serial` connects, and the agent's `serial` method hands the socket over
