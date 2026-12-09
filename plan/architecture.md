@@ -731,6 +731,17 @@ with the first package manager it finds, enables the agent through systemd or Op
 the marker `/var/lib/<name>/tools-version` (FreeBSD: `/var/db/<name>/`), which M4.4
 reads back. It downloads nothing but those packages; `--dry-run` prints the steps.
 
+`engine::tools_status` says whether the tools are in place (`vm.tools`, M4.4). `read`
+asks the guest agent once: `guest-info`, then on Windows `guest-get-devices` (only
+virtio PCI devices, vendor 0x1af4, kept), elsewhere the marker through `guest-file-*`.
+The running VM keeps that (`RunningVm::tools_seen`) until the agent's port closes or a
+refresh is asked for, so `vm.status` reports `tools` without waiting on the guest.
+`assess` compares it with the host each time: the oldest virtio driver's build
+(`100.x.y.28500` is virtio-win 0.1.285) against the host's virtio-win, or the marker
+against vmcraft's version. No agent is `missing`; an agent without a marker or
+driver list counts as `installed`, saying why. All of it is guest data: texts cleaned
+and bounded, lists capped, versions parsed strictly.
+
 ## Launching a VM
 
 `engine::launcher::start` checks the bundle, the QEMU version against the spec's pinned

@@ -271,7 +271,7 @@ fn a_vm_runs_from_creation_to_power_off_through_commands() {
         status,
         json!({"state": "running", "running": true, "guest_agent": false,
                 "clipboard": info_clipboard_on(&registry, &mut engine, &arguments),
-                "clipboard_agent": false})
+                "clipboard_agent": false, "tools": "missing"})
     );
     assert_eq!(
         registry.availability(&engine, "vm.snapshot", &arguments),
@@ -573,6 +573,27 @@ fn displays_are_set_where_the_display_device_has_heads() {
         info["display"],
         json!({"heads": 1, "multihead": false, "max": 4})
     );
+}
+
+#[test]
+fn a_stopped_vms_tools_are_unknown_and_status_doesnt_say() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let linux = create(&registry, &mut engine, &dir, json!({"name": "Linux"}));
+    let vm = args(json!({"bundle": linux.to_str().unwrap()}));
+    let said = registry.run(&mut engine, "vm.tools", &vm).unwrap();
+    assert_eq!(
+        said,
+        json!({"state": "unknown", "why": "The VM is not running."})
+    );
+    let refresh = args(json!({"bundle": linux.to_str().unwrap(), "refresh": true}));
+    assert_eq!(
+        registry.run(&mut engine, "vm.tools", &refresh).unwrap(),
+        said
+    );
+    let status = registry.run(&mut engine, "vm.status", &vm).unwrap();
+    assert!(status.get("tools").is_none(), "{status}");
 }
 
 #[test]

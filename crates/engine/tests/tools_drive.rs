@@ -67,6 +67,12 @@ fn guest_tools_go_in_and_out_of_a_running_vm() {
     let said = run(&mut engine, "vm.tools-disk", vm.clone()).unwrap();
     assert_eq!(said, json!({"tools_disk": null}), "empty at start");
 
+    // No OS, so no guest agent: the tools are missing, and the status says so too.
+    let said = run(&mut engine, "vm.tools", vm.clone()).unwrap();
+    assert_eq!(said["state"], "missing", "{said}");
+    let status = run(&mut engine, "vm.status", vm.clone()).unwrap();
+    assert_eq!(status["tools"], "missing", "{status}");
+
     let said = run(&mut engine, "vm.tools-disk", with("virtio-win")).unwrap();
     assert_eq!(said, json!({"tools_disk": iso}));
     // In again: replaced, not refused.
@@ -100,5 +106,7 @@ fn guest_tools_go_in_and_out_of_a_running_vm() {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("No virtio-win"), "{refused}");
-    run(&mut engine, "vm.power-off", vm).unwrap();
+    run(&mut engine, "vm.power-off", vm.clone()).unwrap();
+    let said = run(&mut engine, "vm.tools", vm).unwrap();
+    assert_eq!(said["state"], "unknown", "{said}");
 }

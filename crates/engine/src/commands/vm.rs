@@ -57,6 +57,15 @@ const DROP_FILE_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const TOOLS_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::optional(
+        "refresh",
+        ParamKind::Bool,
+        "Ask the guest agent again instead of using what it said earlier in this run.",
+    ),
+];
+
 const TOOLS_DISK_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::optional(
@@ -268,7 +277,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "vm.status",
             label: "Status",
-            description: "Reports whether the VM is running, paused, stopped or suspended, and whether its guest agent and clipboard agent (spice-vdagent) are connected.",
+            description: "Reports whether the VM is running, paused, stopped or suspended, whether its guest agent and clipboard agent (spice-vdagent) are connected, and the guest tools' state when vm.tools has read it (never waiting for the guest).",
             shortcut: None,
             params: &[BUNDLE],
             enabled: always,
@@ -363,6 +372,15 @@ pub fn commands() -> Vec<Command> {
             params: TOOLS_DISK_PARAMS,
             enabled: when_running,
             implementation: Implementation::Ready(tools_disk),
+        },
+        Command {
+            id: "vm.tools",
+            label: "Guest Tools Status",
+            description: "Says whether the VM's guest tools are missing, outdated, installed or unknown (when it isn't running here, or its guest agent doesn't answer), with the guest agent's version, a Windows guest's virtio drivers, and the version the tools disk installed in a Linux or BSD guest. Asks the guest agent once and keeps its answer until the agent goes away.",
+            shortcut: None,
+            params: TOOLS_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(tools),
         },
         Command {
             id: "vm.microphone",
@@ -1352,6 +1370,58 @@ fn tools_disk(engine: &mut Engine, params: &Params) -> Output {
     Ok(json!({"tools_disk": media}))
 }
 
+/// The guest tools' state, from what the guest agent said this run, else asking it.
+fn tools(engine: &mut Engine, params: &Params) -> Output {
+    use crate::tools_status::{Report, ToolsState, assess, read};
+    let bundle = open(params)?;
+    let spec = bundle.spec();
+    let id = spec.id;
+    let windows = spec.guest.family == spec::GuestFamily::Windows;
+    engine.reap_exited();
+    let virtio_win = engine.host.virtio_win.as_ref().ok().map(|iso| iso.version);
+    if engine.is_running_elsewhere(&id) {
+        return Ok(Report::new(
+            ToolsState::Unknown,
+            "The VM runs in another process, which has its guest agent.",
+        )
+        .to_json());
+    }
+    let Some(vm) = engine.running_mut(&id) else {
+        return Ok(Report::new(ToolsState::Unknown, "The VM is not running.").to_json());
+    };
+    if !vm.agent_connected().map_err(CommandError::failed)? {
+        vm.set_tools_seen(None);
+        return Ok(Report::new(
+            ToolsState::Missing,
+            "No guest agent is running in the guest (it may still be starting).",
+        )
+        .to_json());
+    }
+    if params.flag("refresh") == Some(true) {
+        vm.set_tools_seen(None);
+    }
+    if vm.tools_seen().is_none() {
+        let seen = vm
+            .guest_agent(AGENT_WAIT)
+            .and_then(|mut agent| read(&mut agent, windows).map_err(launcher::LaunchError::from));
+        match seen {
+            Ok(seen) => vm.set_tools_seen(Some(seen)),
+            Err(e) => {
+                return Ok(Report::new(
+                    ToolsState::Unknown,
+                    format!("The guest agent doesn't answer: {e}."),
+                )
+                .to_json());
+            }
+        }
+    }
+    let report = vm
+        .tools_seen()
+        .map(|seen| assess(seen, windows, virtio_win))
+        .unwrap_or_else(|| Report::new(ToolsState::Unknown, "The guest agent said nothing."));
+    Ok(report.to_json())
+}
+
 /// Checks the VM runs here, so its serial port can be opened.
 fn serial_console(engine: &mut Engine, params: &Params) -> Output {
     let bundle = open(params)?;
@@ -1463,10 +1533,20 @@ fn status(engine: &mut Engine, params: &Params) -> Output {
             let clipboard = vm
                 .clipboard_agent_connected()
                 .map_err(CommandError::failed)?;
+            if !agent {
+                vm.set_tools_seen(None);
+            }
+            let windows = bundle.spec().guest.family == spec::GuestFamily::Windows;
+            let virtio_win = engine.host.virtio_win.as_ref().ok().map(|iso| iso.version);
+            let tools = match engine.running_mut(&id).and_then(|vm| vm.tools_seen()) {
+                Some(seen) => json!(crate::tools_status::assess(seen, windows, virtio_win).state),
+                None if !agent => json!(crate::tools_status::ToolsState::Missing),
+                None => Value::Null,
+            };
             Ok(
                 json!({"state": state, "running": status.running, "guest_agent": agent,
                       "clipboard": crate::cmdline::clipboard_port(bundle.spec()),
-                      "clipboard_agent": clipboard}),
+                      "clipboard_agent": clipboard, "tools": tools}),
             )
         }
     }

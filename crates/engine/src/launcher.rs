@@ -134,6 +134,9 @@ pub struct RunningVm {
     serial_socket: PathBuf,
     /// QEMU's VNC server's socket ([`RunningVm::open_vnc`]).
     vnc_socket: PathBuf,
+    /// What the guest agent last said about the guest tools, kept while it stays
+    /// connected ([`crate::tools_status`]).
+    tools_seen: Option<crate::tools_status::Seen>,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
@@ -370,6 +373,7 @@ fn launch(
         qmp,
         serial_socket: runtime_dir.join(SERIAL_SOCKET),
         vnc_socket: runtime_dir.join(VNC_SOCKET),
+        tools_seen: None,
         runtime_dir,
         disk_nodes,
         networks: named_networks(spec),
@@ -546,6 +550,17 @@ impl RunningVm {
             .and_then(|c| c.get("frontend-open"))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false))
+    }
+
+    /// What the guest agent last said about the guest tools, if it said anything since
+    /// it connected.
+    pub fn tools_seen(&self) -> Option<&crate::tools_status::Seen> {
+        self.tools_seen.as_ref()
+    }
+
+    /// Keeps (or with `None` forgets) what the guest agent said about the tools.
+    pub fn set_tools_seen(&mut self, seen: Option<crate::tools_status::Seen>) {
+        self.tools_seen = seen;
     }
 
     /// The guest agent's socket, for sessions of their own ([`crate::transfer`]).

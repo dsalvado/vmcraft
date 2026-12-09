@@ -34,6 +34,7 @@ pub mod snapshot;
 #[cfg(unix)]
 pub mod switches;
 pub mod template;
+pub mod tools_status;
 #[cfg(unix)]
 pub mod transfer;
 
