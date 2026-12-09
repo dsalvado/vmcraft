@@ -282,3 +282,68 @@ fn without_a_dbus_display_the_firmware_shows_over_vnc() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+#[test]
+#[ignore = "needs QEMU with its D-Bus display; run with --ignored"]
+fn each_head_of_a_vm_with_several_displays_has_a_console() {
+    let dir = TempDir::new().unwrap();
+    let mut value: Value = serde_json::from_str(SPEC).unwrap();
+    value["memory_mib"] = json!(256);
+    value["cpu"] = json!({"count": 1, "model": "max"});
+    value["cdroms"] = json!([]);
+    value["disks"] = json!([]);
+    value["firmware"] = json!({"type": "bios"});
+    value["tpm"] = json!(false);
+    value["guest"] = json!({"family": "linux"});
+    value["displays"] = json!(2);
+    let spec = VmSpec::from_json(&value.to_string()).unwrap();
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    if !host.dbus_display {
+        eprintln!("this QEMU has no D-Bus display: skipped");
+        return;
+    }
+    let bundle = Bundle::create(&dir.path().join("Heads.vmcraft"), spec).unwrap();
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    let first = Console::connect(vm.open_display().unwrap(), || {}).unwrap();
+    let second = Console::connect_to(vm.open_display().unwrap(), 1, || {}).unwrap();
+    let started = Instant::now();
+    loop {
+        let consoles = first.with_screen(|screen| screen.consoles.clone());
+        let (width, clipboard, consoles_seen) = second.with_screen(|screen| {
+            (
+                screen.frame.width,
+                screen.clipboard,
+                screen.consoles.clone(),
+            )
+        });
+        if consoles == [0, 1] && width > 0 {
+            assert_eq!(consoles_seen, [0, 1]);
+            assert_eq!(clipboard, None, "only the first head shares the clipboard");
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{consoles:?}, second head {width} wide"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The second head takes input of its own.
+    second.send(console::Input::Absolute { x: 5, y: 5 });
+    second.send(console::Input::Key {
+        qnum: 0x1c,
+        down: true,
+    });
+    second.send(console::Input::Key {
+        qnum: 0x1c,
+        down: false,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    second.with_screen(|screen| {
+        // QEMU refuses positions until the guest drives the head's tablet.
+        assert!(screen.input_errors <= 1, "{:?}", screen.last_input_error);
+    });
+    vm.power_off().unwrap();
+}

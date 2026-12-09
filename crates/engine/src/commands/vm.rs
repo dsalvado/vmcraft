@@ -31,6 +31,18 @@ const MICROPHONE_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const DISPLAYS_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "count",
+        ParamKind::Integer {
+            min: 1,
+            max: spec::MAX_DISPLAYS as u64,
+        },
+        "How many displays the guest gets.",
+    ),
+];
+
 const CLIPBOARD_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::required(
@@ -316,6 +328,15 @@ pub fn commands() -> Vec<Command> {
             params: MICROPHONE_PARAMS,
             enabled: super::network::when_changeable,
             implementation: Implementation::Ready(set_microphone),
+        },
+        Command {
+            id: "vm.displays",
+            label: "Displays",
+            description: "Sets how many displays (heads) the shut-down VM has, 1 to 4: virtio-gpu heads, each shown by the console in a window of its own. Linux and BSD guests (and every Arm guest) can have several; Windows and other guests use the standard VGA, with one, until vmcraft's guest tools install virtio-gpu drivers.",
+            shortcut: None,
+            params: DISPLAYS_PARAMS,
+            enabled: super::network::when_changeable,
+            implementation: Implementation::Ready(set_displays),
         },
         Command {
             id: "vm.clipboard",
@@ -629,6 +650,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         clipboard: false,
         microphone: false,
         template: false,
+        displays: 1,
     };
 
     // The folder is made when missing, such as the New VM form's default (~/vmcraft).
@@ -719,7 +741,36 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
             "output": engine.host.audio.as_str(),
             "microphone": bundle.spec().microphone,
         },
+        "display": display_report(bundle.spec()),
     }))
+}
+
+/// The VM's displays: how many it has, and whether it can have more than one.
+fn display_report(spec: &spec::VmSpec) -> Value {
+    json!({
+        "heads": crate::cmdline::display_heads(spec),
+        "multihead": crate::cmdline::multihead(spec),
+        "max": spec::MAX_DISPLAYS,
+    })
+}
+
+/// Sets how many displays the VM has.
+fn set_displays(engine: &mut Engine, params: &Params) -> Output {
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let count = params
+        .integer("count")
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(|| CommandError::BadArguments(vec!["count must be 1 to 4".into()]))?;
+    let mut spec = bundle.spec().clone();
+    if count > 1 && !crate::cmdline::multihead(&spec) {
+        return Err(CommandError::Disabled(
+            "This VM's display is the standard VGA, which has one head: Windows and other guests get virtio-gpu, and so more displays, with vmcraft's guest tools.".into(),
+        ));
+    }
+    spec.displays = count;
+    bundle.save_spec(spec).map_err(CommandError::failed)?;
+    Ok(json!({"displays": count}))
 }
 
 /// Gives the VM the host's microphone, or takes it away.

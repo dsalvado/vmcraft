@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,7 @@ use egui::Vec2;
 use engine::commands::Registry;
 use serde_json::{Map, Value, json};
 use ui_egui::backend::{Backend, HostClipboard};
+use ui_egui::console_view::ConsoleView;
 use ui_egui::{BuildInfo, Vmcraft};
 use zbus::blocking::Connection;
 
@@ -73,6 +74,24 @@ impl FakeConsole {
     #[zbus(property)]
     fn height(&self) -> u32 {
         2
+    }
+}
+
+/// The fake VM: its consoles, one per head.
+struct FakeVm {
+    heads: u32,
+}
+
+#[zbus::interface(name = "org.qemu.Display1.VM")]
+impl FakeVm {
+    #[zbus(property)]
+    fn name(&self) -> String {
+        "Web".into()
+    }
+
+    #[zbus(property, name = "ConsoleIDs")]
+    fn console_ids(&self) -> Vec<u32> {
+        (0..self.heads).collect()
     }
 }
 
@@ -194,6 +213,9 @@ struct Canned {
     /// socket goes here once the session closes.
     vnc: Arc<AtomicBool>,
     vnc_closed: mpsc::Sender<UnixStream>,
+    /// The fake display's heads, and where listeners of the heads past the first go.
+    heads: Arc<AtomicU32>,
+    head_listeners: mpsc::Sender<Connection>,
 }
 
 /// A fake VNC server for a 4 × 2 screen: the handshake, then one update with a red
@@ -284,6 +306,18 @@ impl Backend for Canned {
             log: Arc::clone(&self.log),
         };
         let displays = self.displays.clone();
+        let heads = self.heads.load(Ordering::SeqCst);
+        let others: Vec<(String, FakeConsole)> = (1..heads)
+            .map(|head| {
+                (
+                    format!("/org/qemu/Display1/Console_{head}"),
+                    FakeConsole {
+                        listeners: Mutex::new(self.head_listeners.clone()),
+                        log: Arc::new(Mutex::new(Vec::new())),
+                    },
+                )
+            })
+            .collect();
         let clipboard = FakeClipboard {
             log: Arc::clone(&self.clips),
             guest: Arc::clone(&self.guest_text),
@@ -309,8 +343,13 @@ impl Backend for Canned {
                 .unwrap()
                 .serve_at(CLIPBOARD, clipboard)
                 .unwrap()
-                .build()
+                .serve_at("/org/qemu/Display1/VM", FakeVm { heads })
                 .unwrap();
+            let mut display = display;
+            for (path, console) in others {
+                display = display.serve_at(path, console).unwrap();
+            }
+            let display = display.build().unwrap();
             let _ = displays.send(display);
         });
         Ok(ours)
@@ -331,14 +370,16 @@ struct Setup {
     guest_text: Arc<Mutex<String>>,
     host_text: Rc<RefCell<Option<String>>>,
     vnc_closed: mpsc::Receiver<UnixStream>,
+    head_listeners: mpsc::Receiver<Connection>,
 }
 
 fn setup() -> Setup {
-    setup_with(false)
+    setup_with(false, 1)
 }
 
-/// The window on the fake VM; `vnc` when its QEMU has no D-Bus display.
-fn setup_with(vnc: bool) -> Setup {
+/// The window on the fake VM; `vnc` when its QEMU has no D-Bus display, with `heads`
+/// displays.
+fn setup_with(vnc: bool, heads: u32) -> Setup {
     let running = Arc::new(AtomicBool::new(true));
     let (displays_tx, displays) = mpsc::channel();
     let (listeners_tx, listeners) = mpsc::channel();
@@ -349,7 +390,10 @@ fn setup_with(vnc: bool) -> Setup {
     let guest_text = Arc::new(Mutex::new(String::new()));
     let host_text = Rc::new(RefCell::new(None));
     let (vnc_closed_tx, vnc_closed) = mpsc::channel();
+    let (head_listeners_tx, head_listeners) = mpsc::channel();
     let backend = Canned {
+        heads: Arc::new(AtomicU32::new(heads)),
+        head_listeners: head_listeners_tx,
         vnc: Arc::new(AtomicBool::new(vnc)),
         vnc_closed: vnc_closed_tx,
         log: Arc::clone(&log),
@@ -395,6 +439,7 @@ fn setup_with(vnc: bool) -> Setup {
         guest_text,
         host_text,
         vnc_closed,
+        head_listeners,
     }
 }
 
@@ -514,7 +559,7 @@ fn a_display_that_cant_open_is_said() {
 
 #[test]
 fn without_a_dbus_display_the_console_shows_the_vms_vnc_server() {
-    let mut setup = setup_with(true);
+    let mut setup = setup_with(true, 1);
     until(&mut setup, "the screen arrives over VNC", |app| {
         app.console().and_then(|view| view.size()) == Some([4, 2])
     });
@@ -534,6 +579,47 @@ fn without_a_dbus_display_the_console_shows_the_vms_vnc_server() {
     drop(server);
     until(&mut setup, "the console lets go", |app| {
         app.console().is_none() && app.context().running == Some(false)
+    });
+}
+
+#[test]
+fn each_other_display_shows_in_a_window_of_its_own_with_the_console() {
+    let mut setup = setup_with(false, 3);
+    setup.fixture.idle(2);
+    assert_eq!(
+        setup.app.borrow().heads().count(),
+        0,
+        "the summary's live copy shows the first display only"
+    );
+    setup.app.borrow_mut().fire("vm.console");
+    until(&mut setup, "a window for each other display", |app| {
+        app.heads().map(ConsoleView::head).collect::<Vec<_>>() == [1, 2]
+    });
+    // Each head's console registers on its own console.
+    let second = setup
+        .head_listeners
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let _third = setup
+        .head_listeners
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let pixels: Vec<u8> = [0x00ff_0000_u32; 6]
+        .iter()
+        .flat_map(|p| p.to_ne_bytes())
+        .collect();
+    send(&second, "Scanout", &(3_u32, 2_u32, 12_u32, XRGB, pixels));
+    until(&mut setup, "a head's picture arrives", |app| {
+        app.heads().any(|view| view.size() == Some([3, 2]))
+    });
+    assert!(
+        setup.fixture.by_label("Web: Display 2").is_some(),
+        "the window is titled after the VM and its display"
+    );
+    // Back to the summary: the other displays' windows go.
+    setup.app.borrow_mut().fire("view.summary");
+    until(&mut setup, "the windows close", |app| {
+        app.heads().count() == 0
     });
 }
 

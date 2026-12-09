@@ -340,11 +340,36 @@ fn sound(args: &mut Args, launch: &Launch<'_>) {
     );
 }
 
+/// Whether the VM's display device can have several heads: virtio-gpu (virtio-vga for
+/// Linux and BSD guests, virtio-gpu-pci on Arm). The standard VGA has one.
+pub fn multihead(spec: &VmSpec) -> bool {
+    matches!(
+        (spec.arch, &spec.guest.family),
+        (Arch::Aarch64, _) | (Arch::X86_64, GuestFamily::Linux | GuestFamily::Bsd)
+    )
+}
+
+/// The displays (heads) the VM gets: what the spec asks where the device can have
+/// several, else one.
+pub fn display_heads(spec: &VmSpec) -> u8 {
+    if multihead(spec) {
+        spec.displays.clamp(1, spec::MAX_DISPLAYS)
+    } else {
+        1
+    }
+}
+
 /// The display device and pointing devices. virtio-vga (VGA-compatible, so firmware
 /// and installers show too) for Linux and BSD guests; the standard VGA for Windows and
 /// others until M4 installs virtio-gpu drivers; virtio-gpu on Arm, which has no VGA. A
 /// USB tablet gives absolute pointing, so the guest's pointer follows the host's; Arm
 /// gets a USB keyboard too, having no PS/2.
+///
+/// A VM with several displays gets them as virtio-gpu heads (`max_outputs`), each a
+/// console of QEMU's display, and a tablet for each head past the first bound to it
+/// (`display`, `head`): QEMU sends a head's pointer positions to its own tablet, so the
+/// guest can tell where on which display the pointer is. The first head's positions go
+/// to the unbound tablet, as with one display.
 fn display(args: &mut Args, launch: &Launch<'_>) {
     let spec = launch.spec;
     let device = match (spec.arch, &spec.guest.family) {
@@ -352,7 +377,13 @@ fn display(args: &mut Args, launch: &Launch<'_>) {
         (Arch::X86_64, GuestFamily::Linux | GuestFamily::Bsd) => "virtio-vga",
         (Arch::X86_64, _) => "VGA",
     };
-    args.json("-device", &json!({"driver": device, "id": DISPLAY_DEVICE}));
+    let heads = display_heads(spec);
+    let gpu = if heads > 1 {
+        json!({"driver": device, "id": DISPLAY_DEVICE, "max_outputs": heads})
+    } else {
+        json!({"driver": device, "id": DISPLAY_DEVICE})
+    };
+    args.json("-device", &gpu);
     args.json(
         "-device",
         &json!({"driver": "qemu-xhci", "id": USB_CONTROLLER}),
@@ -362,6 +393,13 @@ fn display(args: &mut Args, launch: &Launch<'_>) {
         "-device",
         &json!({"driver": "usb-tablet", "id": "usb_tablet", "bus": bus}),
     );
+    for head in 1..heads {
+        args.json(
+            "-device",
+            &json!({"driver": "usb-tablet", "id": format!("usb_tablet_{head}"), "bus": bus,
+                    "display": DISPLAY_DEVICE, "head": head}),
+        );
+    }
     if spec.arch == Arch::Aarch64 {
         args.json(
             "-device",
@@ -1064,6 +1102,51 @@ mod tests {
         assert_eq!(
             display("linux", false),
             ("none".into(), Some("virtio-vga".into()), true)
+        );
+    }
+
+    #[test]
+    fn several_displays_are_virtio_gpu_heads_each_with_its_own_tablet() {
+        let devices = |family: &str, displays: u8| {
+            let mut spec = spec_with(|v| v["guest"]["family"] = json!(family));
+            spec.displays = displays;
+            let args = args_for(&spec, &firmware(true), Accel::Kvm).unwrap();
+            json_values(&args, "-device")
+        };
+        let one = devices("linux", 1);
+        let gpu = one.iter().find(|d| d["id"] == DISPLAY_DEVICE).unwrap();
+        assert!(gpu.get("max_outputs").is_none(), "one display: as before");
+        assert_eq!(
+            one.iter().filter(|d| d["driver"] == "usb-tablet").count(),
+            1
+        );
+
+        let three = devices("linux", 3);
+        let gpu = three.iter().find(|d| d["id"] == DISPLAY_DEVICE).unwrap();
+        assert_eq!(gpu["max_outputs"], 3);
+        let tablets: Vec<_> = three
+            .iter()
+            .filter(|d| d["driver"] == "usb-tablet")
+            .collect();
+        assert_eq!(tablets.len(), 3);
+        assert!(tablets[0].get("display").is_none());
+        for (head, tablet) in tablets.iter().enumerate().skip(1) {
+            assert_eq!(tablet["display"], DISPLAY_DEVICE);
+            assert_eq!(tablet["head"], head);
+            assert_eq!(tablet["id"], format!("usb_tablet_{head}"));
+        }
+
+        // The standard VGA has one head, whatever the spec asks.
+        let windows = devices("windows", 3);
+        let gpu = windows.iter().find(|d| d["id"] == DISPLAY_DEVICE).unwrap();
+        assert_eq!(gpu["driver"], "VGA");
+        assert!(gpu.get("max_outputs").is_none());
+        assert_eq!(
+            windows
+                .iter()
+                .filter(|d| d["driver"] == "usb-tablet")
+                .count(),
+            1
         );
     }
 

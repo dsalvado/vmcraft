@@ -225,3 +225,31 @@ fn without_a_dbus_display_the_console_uses_vnc_shared_by_every_viewer() {
         .unwrap();
     assert!(!socket.exists(), "the runtime folder goes with the VM");
 }
+
+#[test]
+#[ignore = "needs QEMU with its D-Bus display; run with --ignored"]
+fn several_displays_are_consoles_of_their_own() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(&dir);
+    if !host.dbus_display {
+        eprintln!("this QEMU has no D-Bus display: skipped");
+        return;
+    }
+    let mut spec = bundle.spec().clone();
+    spec.displays = 3;
+    let mut bundle = bundle;
+    bundle.save_spec(spec).unwrap();
+    // QEMU takes the heads and their bound tablets (it refuses a bad `display`).
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    let (_, consoles) = vm_on(vm.open_display().unwrap());
+    assert_eq!(consoles, [0, 1, 2], "one console per head");
+    let tablet = vm
+        .qmp()
+        .execute_raw(
+            "qom-get",
+            json!({"path": "/machine/peripheral/usb_tablet_2", "property": "head"}),
+        )
+        .unwrap();
+    assert_eq!(tablet, 2);
+    vm.power_off().unwrap();
+}

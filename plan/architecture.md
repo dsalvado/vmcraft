@@ -155,6 +155,10 @@ network (`nat-network`, `host-only`, `private`, `bridged`, each with `network`),
 `host_adapter` into the network `bridged` (version 1 bridged VMs could never start).
 The ids `scsi0` and those with `_` are vmcraft's own and refused in specs.
 
+Later optional fields are written only when they differ from their default, so older
+specs read unchanged: `template`, `clipboard`, `microphone` (false) and `displays` (1,
+at most `spec::MAX_DISPLAYS`, 4).
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder
@@ -854,6 +858,32 @@ keys are encoded as an xterm does (`terminal::key_bytes`, application cursor mod
 honoured), pastes are bracketed when the guest asked and never carry the markers
 themselves. The serial port has no size signal, so the page suggests the `stty rows …
 cols …` to type.
+
+### Several displays
+
+A VM can have up to four displays (M3.8; spec field `displays`, written only when more
+than one; `vm.displays` on a shut-down VM; Settings › Display). They are heads of its
+virtio-gpu device (`max_outputs`), so only VMs whose display is virtio-gpu
+(`cmdline::multihead`: Linux and BSD guests on x86, every Arm guest) get more than one;
+Windows and other guests keep the standard VGA, with one, until M4's drivers.
+`cmdline::display_heads` is what QEMU is given. Each head past the first also gets a USB
+tablet bound to it (`usb_tablet_<n>`, `display=display_0,head=<n>`): QEMU sends a
+console's absolute positions to the tablet bound to it, and the first head's to the
+unbound tablet, as with one display. The guest has to map each tablet to its output.
+`vm.info` reports `display` (`heads`, `multihead`, `max`). Saved states keep the spec
+they were saved with, so the heads need no device layout number.
+
+Each head is a console of QEMU's D-Bus display (`Console_<n>`).
+`Console::connect_to(stream, id, changed)` listens to one, each on a connection of its
+own, and `Screen::consoles` lists the display's console ids (the VM's `ConsoleIDs`, at
+most 16). Only console 0 registers as the clipboard peer, since QEMU takes one at a
+time. The window keeps the first head in the VM's tab and, while the console page
+shows, opens a `ConsoleView` for each other head (`Vmcraft::sync_heads`), drawn in a
+`craft::ui::shell::ViewportWindow` of the app's own kind ("<VM>: Display 2", 800 × 600 at
+first, placement saved per head), or a layer where the system has no OS windows (tests,
+the browser). Each view keeps its own capture, retry and resize-to-window; closing a
+window hides that head until Open Console is chosen again, and Ctrl+Alt+Enter in one
+makes that window alone full screen. VNC shows the first head only.
 
 ### VNC fallback
 

@@ -523,3 +523,54 @@ fn the_microphone_is_off_until_turned_on() {
     assert_eq!(info["sound"]["microphone"], true);
     assert_eq!(info["spec"]["microphone"], true);
 }
+
+#[test]
+fn displays_are_set_where_the_display_device_has_heads() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let linux = create(&registry, &mut engine, &dir, json!({"name": "Linux"}));
+    let arguments = args(json!({"bundle": linux.to_str().unwrap()}));
+    let info = registry.run(&mut engine, "vm.info", &arguments).unwrap();
+    assert_eq!(
+        info["display"],
+        json!({"heads": 1, "multihead": true, "max": 4})
+    );
+    let three = args(json!({"bundle": linux.to_str().unwrap(), "count": 3}));
+    assert_eq!(
+        registry.run(&mut engine, "vm.displays", &three).unwrap(),
+        json!({"displays": 3})
+    );
+    let info = registry.run(&mut engine, "vm.info", &arguments).unwrap();
+    assert_eq!(info["display"]["heads"], 3);
+    assert_eq!(info["spec"]["displays"], 3);
+    let five = args(json!({"bundle": linux.to_str().unwrap(), "count": 5}));
+    assert!(registry.run(&mut engine, "vm.displays", &five).is_err());
+
+    // Windows has the standard VGA: one head.
+    let windows = create(
+        &registry,
+        &mut engine,
+        &dir,
+        json!({"name": "Windows", "guest": "windows"}),
+    );
+    let two = args(json!({"bundle": windows.to_str().unwrap(), "count": 2}));
+    let refused = registry
+        .run(&mut engine, "vm.displays", &two)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("standard VGA"), "{refused}");
+    let one = args(json!({"bundle": windows.to_str().unwrap(), "count": 1}));
+    registry.run(&mut engine, "vm.displays", &one).unwrap();
+    let info = registry
+        .run(
+            &mut engine,
+            "vm.info",
+            &args(json!({"bundle": windows.to_str().unwrap()})),
+        )
+        .unwrap();
+    assert_eq!(
+        info["display"],
+        json!({"heads": 1, "multihead": false, "max": 4})
+    );
+}

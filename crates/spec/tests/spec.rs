@@ -85,6 +85,23 @@ fn optional_fields_take_their_defaults() {
     assert_eq!(spec.disks[0].report_ssd, SsdReport::Automatic);
     assert!(spec.disks[0].discard, "TRIM is on by default");
     assert_eq!(spec.disks[0].boot_order, None);
+    assert_eq!(spec.displays, 1, "one display unless asked");
+}
+
+#[test]
+fn displays_are_written_only_when_more_than_one_and_checked() {
+    let spec = read_changed(|_| {}).unwrap();
+    assert!(!spec.to_json().unwrap().contains("displays"));
+    let two = read_changed(|v| v["displays"] = serde_json::json!(2)).unwrap();
+    assert_eq!(two.displays, 2);
+    assert!(two.to_json().unwrap().contains("\"displays\": 2"));
+    for bad in [0, 5] {
+        assert_eq!(
+            problem_fields(read_changed(|v| v["displays"] = serde_json::json!(bad))),
+            ["displays"]
+        );
+    }
+    assert!(read_changed(|v| v["displays"] = serde_json::json!(300)).is_err());
 }
 
 #[test]

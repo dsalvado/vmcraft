@@ -15,6 +15,8 @@ pub const MAX_DISKS: usize = 64;
 pub const MAX_CDROMS: usize = 4;
 pub const MAX_NICS: usize = 16;
 pub const MAX_FORWARDS: usize = 64;
+/// The most displays (heads) a VM has.
+pub const MAX_DISPLAYS: u8 = 4;
 const MAX_ID_LEN: usize = 32;
 const MAX_HOST_PATH_LEN: usize = 4096;
 /// Device ids vmcraft gives devices of its own (the SCSI controller).
@@ -106,6 +108,10 @@ pub(crate) fn problems(spec: &VmSpec) -> Vec<Problem> {
             "memory_mib",
             format!("must be {MIN_MEMORY_MIB} to {MAX_MEMORY_MIB} MiB"),
         );
+    }
+
+    if !(1..=MAX_DISPLAYS).contains(&spec.displays) {
+        p.add("displays", format!("must be 1 to {MAX_DISPLAYS}"));
     }
 
     check_devices(&mut p, spec);

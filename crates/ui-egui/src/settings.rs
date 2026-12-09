@@ -1,5 +1,5 @@
 //! VM Settings: the network adapters (which network each adapter is on, and the port
-//! forwards of the VM's own NAT), the clipboard and the sound.
+//! forwards of the VM's own NAT), the displays, the clipboard and the sound.
 //!
 //! The dialog is built from three backend answers ([`NetworkSettings::new`]): `vm.info`
 //! (the adapters and their forwards), `network.list` (this host's networks) and
@@ -61,6 +61,17 @@ pub struct SoundRow {
     pub microphone: bool,
 }
 
+/// The VM's displays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplayRow {
+    /// How many it has.
+    pub heads: u8,
+    /// Whether its display device can have more than one.
+    pub multihead: bool,
+    /// The most it can have.
+    pub max: u8,
+}
+
 /// One choice for an adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
@@ -98,6 +109,10 @@ pub struct NetworkSettings {
     pub sound: Option<SoundRow>,
     /// The microphone checkbox.
     pub microphone_wanted: bool,
+    /// The VM's displays, as `vm.info` reports them.
+    pub display: Option<DisplayRow>,
+    /// The displays picked.
+    pub displays_wanted: u8,
     /// The new forward's fields.
     pub host_port: String,
     pub guest_port: String,
@@ -333,7 +348,23 @@ impl NetworkSettings {
                 microphone: sound.get("microphone")?.as_bool()?,
             })
         });
+        let display = info.get("display").and_then(|display| {
+            let number = |key: &str| {
+                display
+                    .get(key)?
+                    .as_u64()
+                    .and_then(|n| u8::try_from(n).ok())
+            };
+            let max = number("max")?.clamp(1, 16);
+            Some(DisplayRow {
+                heads: number("heads")?.clamp(1, max),
+                multihead: display.get("multihead")?.as_bool()?,
+                max,
+            })
+        });
         Self {
+            displays_wanted: display.map_or(1, |d| d.heads),
+            display,
             microphone_wanted: sound.as_ref().is_some_and(|s| s.microphone),
             sound,
             clipboard,
@@ -435,9 +466,51 @@ impl NetworkSettings {
     /// The sections after the network adapters; what a checkbox there asks, when one
     /// changed.
     fn options(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
+        let display = self.display_section(ui, changeable);
         let clipboard = self.clipboard_section(ui, changeable);
         let sound = self.sound_section(ui, changeable);
-        clipboard.or(sound)
+        display.or(clipboard).or(sound)
+    }
+
+    /// Sets how many displays the VM has, as picked.
+    pub fn set_displays(&self) -> Result<Outcome, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        Ok(run(
+            "vm.displays",
+            json!({"bundle": self.target.bundle, "count": self.displays_wanted}),
+        ))
+    }
+
+    /// The Display section: how many displays the VM has; what the choice asks, when it
+    /// changed.
+    fn display_section(
+        &mut self,
+        ui: &mut Ui,
+        changeable: bool,
+    ) -> Option<Result<Outcome, String>> {
+        let display = self.display?;
+        Text::new("Display").role(TypeRole::Title).show(ui);
+        if !display.multihead {
+            Text::new("This VM has one display: Windows and other guests use the standard VGA until vmcraft's guest tools install virtio-gpu drivers.")
+                .shade(Shade::Faint)
+                .show(ui);
+            return None;
+        }
+        let before = self.displays_wanted;
+        RadioGroup::new("Displays", Bind::bound(&mut self.displays_wanted)).show(ui, |ui, _| {
+            for count in 1..=display.max {
+                Radio::new(count)
+                    .label(count.to_string())
+                    .enabled(changeable)
+                    .show(ui);
+            }
+        });
+        Text::new("Each display past the first opens in a window of its own when the console shows. The guest turns them on in its display settings.")
+            .shade(Shade::Faint)
+            .show(ui);
+        (self.displays_wanted != before).then(|| self.set_displays())
     }
 
     /// Gives the VM the microphone, or takes it away, as the checkbox says.
@@ -868,6 +941,46 @@ mod tests {
         );
         // An answer without it (an older backend) shows no section.
         assert_eq!(with(Value::Null, false).clipboard, None);
+    }
+
+    #[test]
+    fn displays_are_picked_where_the_vm_can_have_several() {
+        let mut info = info();
+        info["display"] = json!({"heads": 2, "multihead": true, "max": 4});
+        let mut dialog = NetworkSettings::new(
+            target(false),
+            Ok(info.clone()),
+            Ok(networks()),
+            Ok(helper(true)),
+            None,
+        );
+        assert_eq!(
+            dialog.display,
+            Some(DisplayRow {
+                heads: 2,
+                multihead: true,
+                max: 4
+            })
+        );
+        assert_eq!(dialog.displays_wanted, 2);
+        dialog.displays_wanted = 3;
+        let Ok(Outcome::Run { id, arguments }) = dialog.set_displays() else {
+            panic!("no command");
+        };
+        assert_eq!(
+            (id.as_str(), &arguments["count"]),
+            ("vm.displays", &json!(3))
+        );
+        // Hostile numbers are kept in bounds.
+        info["display"] = json!({"heads": 200, "multihead": true, "max": 9000});
+        let dialog = NetworkSettings::new(
+            target(false),
+            Ok(info),
+            Ok(networks()),
+            Ok(helper(true)),
+            None,
+        );
+        assert_eq!(dialog.display, None, "a max that isn't a byte is refused");
     }
 
     #[test]

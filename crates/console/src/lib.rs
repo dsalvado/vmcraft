@@ -43,6 +43,9 @@ pub use listener::Console;
 /// The most clipboard text taken from the guest, in bytes; more is refused.
 pub const MAX_CLIPBOARD: usize = 4 << 20;
 
+/// The most consoles (heads) of a display the console lists ([`Screen::consoles`]).
+pub const MAX_CONSOLES: usize = 16;
+
 /// The largest key number QEMU takes (`Q_KEY_CODE` numbers fit in a byte, extended keys
 /// included).
 pub const MAX_QNUM: u32 = 0xff;
@@ -93,6 +96,10 @@ pub struct Screen {
     /// the last reason.
     pub clipboard_errors: u64,
     pub last_clipboard_error: Option<String>,
+    /// The ids of the display's consoles, one per head ([`Console::connect_to`] takes
+    /// one): `[0]` for one display, empty until QEMU says (and over VNC, which shows the
+    /// first only).
+    pub consoles: Vec<u32>,
 }
 
 /// What a front end sends the guest.

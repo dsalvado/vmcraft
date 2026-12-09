@@ -108,6 +108,10 @@ pub enum Polled {
 /// One VM's console.
 pub struct ConsoleView {
     bundle: String,
+    /// The QEMU console shown: the VM's first display, or another head.
+    head: u32,
+    /// The ids of the display's consoles, one per head, as QEMU last said.
+    consoles: Vec<u32>,
     ctx: egui::Context,
     state: State,
     texture: Option<TextureHandle>,
@@ -192,18 +196,34 @@ impl std::fmt::Debug for ConsoleView {
 
 impl ConsoleView {
     /// Opens the console of the VM at `bundle`; `now` is the window's clock.
-    #[cfg(target_os = "linux")]
     pub fn open(
         backend: &mut dyn crate::backend::Backend,
         bundle: &str,
         ctx: &egui::Context,
         now: f64,
     ) -> Self {
-        // QEMU's D-Bus display, or its VNC server where QEMU has no D-Bus display.
+        Self::open_head(backend, bundle, 0, ctx, now)
+    }
+
+    /// Opens the console `head` of the VM at `bundle` (0 for its first display, another
+    /// of [`consoles`](Self::consoles) for the others); `now` is the window's clock.
+    #[cfg(target_os = "linux")]
+    pub fn open_head(
+        backend: &mut dyn crate::backend::Backend,
+        bundle: &str,
+        head: u32,
+        ctx: &egui::Context,
+        now: f64,
+    ) -> Self {
+        // QEMU's D-Bus display, or its VNC server (the first display only) where QEMU
+        // has no D-Bus display.
         let opened = backend
             .open_display(bundle)
-            .map(|stream| (stream, Kind::Dbus))
+            .map(|stream| (stream, Kind::Dbus(head)))
             .or_else(|why| {
+                if head != 0 {
+                    return Err(why);
+                }
                 backend
                     .open_vnc(bundle)
                     .map(|stream| (stream, Kind::Vnc))
@@ -221,14 +241,17 @@ impl ConsoleView {
                 retry: true,
             },
         };
-        Self::with_state(bundle, ctx, state)
+        let mut view = Self::with_state(bundle, ctx, state);
+        view.head = head;
+        view
     }
 
     /// No console on this system: says why.
     #[cfg(not(target_os = "linux"))]
-    pub fn open(
+    pub fn open_head(
         _backend: &mut dyn crate::backend::Backend,
         bundle: &str,
+        _head: u32,
         ctx: &egui::Context,
         now: f64,
     ) -> Self {
@@ -251,6 +274,8 @@ impl ConsoleView {
     fn with_state(bundle: &str, ctx: &egui::Context, state: State) -> Self {
         Self {
             bundle: bundle.to_owned(),
+            head: 0,
+            consoles: Vec::new(),
             ctx: ctx.clone(),
             state,
             texture: None,
@@ -511,6 +536,17 @@ impl ConsoleView {
     }
 
     /// The VM this console shows.
+    /// The QEMU console shown: 0 for the VM's first display.
+    pub fn head(&self) -> u32 {
+        self.head
+    }
+
+    /// The ids of the display's consoles, one per head (empty until QEMU says, and
+    /// over VNC).
+    pub fn consoles(&self) -> &[u32] {
+        &self.consoles
+    }
+
     pub fn bundle(&self) -> &str {
         &self.bundle
     }
@@ -597,6 +633,9 @@ impl ConsoleView {
                 .map(|pointer| (pointer.x, pointer.y, pointer.visible));
             let cursor = (screen.cursor_serial != cursor_serial)
                 .then(|| (screen.cursor_serial, screen.cursor.clone()));
+            if screen.consoles != self.consoles {
+                self.consoles.clone_from(&screen.consoles);
+            }
             // QEMU refuses positions until the guest drives an absolute pointer.
             self.absolute = screen.absolute.unwrap_or(false);
             self.pointer = pointer;
@@ -773,7 +812,8 @@ enum Picture {
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    Dbus,
+    /// The D-Bus display's console with this id.
+    Dbus(u32),
     Vnc,
 }
 
@@ -792,7 +832,7 @@ fn connect(
         .spawn(move || {
             let changed = move || repaint.request_repaint();
             let console = match kind {
-                Kind::Dbus => console::Console::connect(stream, changed),
+                Kind::Dbus(head) => console::Console::connect_to(stream, head, changed),
                 Kind::Vnc => console::Console::connect_vnc(stream, changed),
             }
             .map_err(|e| e.to_string());

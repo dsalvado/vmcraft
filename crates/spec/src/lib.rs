@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 pub use mac::{MacAddress, MacError};
 pub use path::{BundlePath, BundlePathError};
-pub use validate::{MAX_FORWARDS, Problem};
+pub use validate::{MAX_DISPLAYS, MAX_FORWARDS, Problem};
 
 /// The spec version this build writes, and the newest it can read.
 pub const SPEC_VERSION: u32 = 2;
@@ -70,6 +70,11 @@ pub struct VmSpec {
     /// turned on. Written only when set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub microphone: bool,
+    /// How many displays (heads) the guest gets, 1 to [`MAX_DISPLAYS`]. Only a virtio-gpu
+    /// display device has more than one, so other guests get one whatever this says.
+    /// Written only when more than one.
+    #[serde(default = "one_display", skip_serializing_if = "is_one_display")]
+    pub displays: u8,
 }
 
 /// The guest operating system, used for defaults and guest-preparation profiles.
@@ -327,6 +332,16 @@ fn default_true() -> bool {
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn one_display() -> u8 {
+    1
+}
+
+// serde's skip_serializing_if passes a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_one_display(value: &u8) -> bool {
+    *value == 1
 }
 
 /// Why a spec could not be read or written.

@@ -10,8 +10,8 @@ use craft::menu::{ItemState, LayoutOptions, MenuBar, MenuBarUi, Target, apply_st
 use craft::ui::bars::{BarItem, BarItems, ItemDisplay};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
-    BodyCx, Gap, Pad, Props as _, Revision, Show as _, ShowCollection as _, ShowContainer as _,
-    Tracked,
+    BodyCx, Gap, Pad, Props as _, Revision, SaveKey, Show as _, ShowCollection as _,
+    ShowContainer as _, Tracked,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -21,7 +21,7 @@ use craft::ui::runtime::commands::{
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::toast::{self, Toast};
-use craft::ui::shell::{AppShell, Slot, SlotSize};
+use craft::ui::shell::{AppShell, Slot, SlotSize, ViewportWindow, ViewportWindowKind};
 use craft::ui::style::TypeRole;
 use craft::ui::tabs::{Tab, TabStrip};
 use egui::Ui;
@@ -72,6 +72,15 @@ const LIBRARY_WIDTH: f32 = 220.0;
 
 /// How wide the summary page's live copy of the console is, in points.
 const THUMBNAIL_WIDTH: f32 = 320.0;
+
+/// A window showing one of the VM in front's other displays.
+struct HeadWindow {
+    view: ConsoleView,
+    /// The user closed it; Open Console brings it back.
+    closed: bool,
+    /// Its window is full screen (Ctrl+Alt+Enter in it).
+    full_screen: bool,
+}
 
 /// One VM, in the library or in a tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +185,9 @@ pub struct Vmcraft {
     last_copied: Option<String>,
     /// The console of the VM in front, while it runs.
     console: Option<ConsoleView>,
+    /// The VM in front's other displays (heads past the first), each in a window of
+    /// its own while its console page shows.
+    heads: Vec<HeadWindow>,
     /// The VMs whose tabs show their console rather than their summary.
     consoles_shown: std::collections::BTreeMap<String, Page>,
     /// The serial console of the VM in front, once opened, while it runs.
@@ -244,6 +256,7 @@ impl Vmcraft {
             to_copy: Vec::new(),
             last_copied: None,
             console: None,
+            heads: Vec::new(),
             consoles_shown: std::collections::BTreeMap::new(),
             serial: None,
             scale: Scale::Fit,
@@ -322,12 +335,26 @@ impl Vmcraft {
             console_shown: current.is_some_and(|tab| self.shows_console(tab)),
             serial_shown: current.is_some_and(|tab| self.shows_serial(tab)),
             console_fit: self.scale == Scale::Fit,
-            console_captured: self.console.as_ref().is_some_and(ConsoleView::captured)
-                || self.serial.as_ref().is_some_and(SerialView::captured),
+            console_captured: self.captured(),
             full_screen: self.full_screen,
             console_autofit: self.autofit,
             clipboard_shared: self.share_clipboard,
         }
+    }
+
+    /// Whether a console (any display's) or the serial console has the keyboard.
+    fn captured(&self) -> bool {
+        self.console.as_ref().is_some_and(ConsoleView::captured)
+            || self.heads.iter().any(|head| head.view.captured())
+            || self.serial.as_ref().is_some_and(SerialView::captured)
+    }
+
+    /// The windows of the VM in front's other displays, open while they show.
+    pub fn heads(&self) -> impl Iterator<Item = &ConsoleView> {
+        self.heads
+            .iter()
+            .filter(|head| !head.closed)
+            .map(|head| &head.view)
     }
 
     /// Whether `tab` shows its console: asked for, and the VM runs.
@@ -661,9 +688,7 @@ impl Vmcraft {
             self.states_for = Some(context);
         }
         let mut input = CommandInput::new().states(&self.states);
-        if self.console.as_ref().is_some_and(ConsoleView::captured)
-            || self.serial.as_ref().is_some_and(SerialView::captured)
-        {
+        if self.captured() {
             // The guest has the keyboard: no shortcut of the window's fires.
             input = input.gate(CommandGate::new(true, |captured: &bool, _| !*captured));
         }
@@ -783,6 +808,10 @@ impl Vmcraft {
 
     /// Open Console: checks the VM has a display, then shows it in the VM's tab.
     fn open_console(&mut self, context: &Context) {
+        // Open Console brings back the other displays' windows the user closed.
+        for head in &mut self.heads {
+            head.closed = false;
+        }
         self.open_page(context, "vm.console", Page::Console);
     }
 
@@ -968,6 +997,9 @@ impl Vmcraft {
             self.full_screen = false;
             self.shell(ui);
         }
+        let now = ui.input(|input| input.time);
+        self.sync_heads(ui.ctx(), now);
+        self.head_windows(ui);
         if self.full_screen != self.full_screen_applied {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.full_screen));
@@ -1187,6 +1219,98 @@ impl Vmcraft {
             (Some(_), Some(Page::Console)) => self.console_page(ui),
             (Some(_), Some(Page::Serial)) => self.serial_page(ui),
             (Some(tab), None) => self.summary(ui, &tab),
+        }
+    }
+
+    /// Keeps a console open for each of the VM in front's other displays while its
+    /// console page shows, as QEMU lists them, and takes what came in.
+    fn sync_heads(&mut self, ctx: &egui::Context, now: f64) {
+        let shown = self
+            .current()
+            .filter(|tab| self.shows_console(tab))
+            .map(|tab| tab.bundle.clone());
+        let wanted: Vec<u32> = match (&shown, &self.console) {
+            (Some(bundle), Some(view)) if view.bundle() == bundle => view
+                .consoles()
+                .iter()
+                .copied()
+                .filter(|id| *id != view.head())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let bundle = shown.unwrap_or_default();
+        self.heads
+            .retain(|head| head.view.bundle() == bundle && wanted.contains(&head.view.head()));
+        for id in wanted {
+            if !self.heads.iter().any(|head| head.view.head() == id) {
+                let view = ConsoleView::open_head(self.backend.as_mut(), &bundle, id, ctx, now);
+                self.heads.push(HeadWindow {
+                    view,
+                    closed: false,
+                    full_screen: false,
+                });
+            }
+        }
+        for head in &mut self.heads {
+            if head.closed {
+                continue;
+            }
+            if head.view.due_for_retry(now) {
+                let id = head.view.head();
+                head.view = ConsoleView::open_head(self.backend.as_mut(), &bundle, id, ctx, now);
+            }
+            // Only the first display shares the clipboard.
+            head.view.share_clipboard(false);
+            head.view.poll(ctx, now);
+        }
+    }
+
+    /// Draws each of the other displays in a window of its own.
+    fn head_windows(&mut self, ui: &mut Ui) {
+        let Some(name) = self.current().map(|tab| tab.name.clone()) else {
+            return;
+        };
+        let (scale, autofit) = (self.scale, self.autofit);
+        for (at, head) in self.heads.iter_mut().enumerate() {
+            if head.closed {
+                continue;
+            }
+            let title = format!("{name}: Display {}", at + 2);
+            let key = SaveKey::named(format!("console.display.{}", head.view.head()));
+            let full_screen = &mut head.full_screen;
+            let view = &mut head.view;
+            let shown = ViewportWindow::new(title)
+                .kind(ViewportWindowKind::App)
+                .remember(key)
+                .overlay(|overlay| {
+                    overlay
+                        .size(egui::Vec2::new(800.0, 600.0))
+                        .min_size(egui::Vec2::new(320.0, 240.0))
+                })
+                .show(ui, |ui, _| {
+                    Stack::new().pad(Pad::Regular).show(ui, |ui, _| {
+                        if let Some(why) = view.failure() {
+                            Text::new(why.to_owned()).shade(Shade::Muted).show(ui);
+                        } else if view.size().is_none() {
+                            Text::new("The guest hasn't drawn on this display yet.")
+                                .shade(Shade::Muted)
+                                .show(ui);
+                        }
+                        view.show(ui, scale, autofit);
+                    });
+                    // Ctrl+Alt+Enter in this display's window: full screen for this
+                    // window alone (where it is a window of its own).
+                    if view.take_full_screen() && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+                        *full_screen = !*full_screen;
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Fullscreen(*full_screen));
+                    }
+                });
+            if shown.close_requested.is_some() {
+                head.closed = true;
+                head.full_screen = false;
+                head.view.release_input();
+            }
         }
     }
 

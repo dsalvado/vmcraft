@@ -78,6 +78,17 @@ impl Console {
         stream: UnixStream,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Console, ConsoleError> {
+        Self::connect_to(stream, 0, changed)
+    }
+
+    /// Connects to the display on `stream` and listens to its console `id` (a head of
+    /// a VM with several displays; [`Screen::consoles`] lists them). Only the first
+    /// console shares the clipboard: QEMU takes one clipboard peer at a time.
+    pub fn connect_to(
+        stream: UnixStream,
+        id: u32,
+        changed: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Console, ConsoleError> {
         let screen = Arc::new(Mutex::new(Screen::default()));
         let notify: Notify = Arc::new(changed);
         let (started, started_rx) = mpsc::channel();
@@ -90,6 +101,7 @@ impl Console {
                 notify,
                 requests: inputs.clone(),
                 sharing: Arc::clone(&sharing),
+                id,
             };
             std::thread::Builder::new()
                 .name("console".into())
@@ -177,6 +189,7 @@ fn run(
         notify,
         requests,
         sharing,
+        id,
     } = thread;
     let watched = Arc::clone(&screen);
     let handler = Listener {
@@ -196,7 +209,7 @@ fn run(
             .build()
             .await
             .map_err(|e| e.to_string())?;
-        let console = qemu_display::Console::new(&connection, 0)
+        let console = qemu_display::Console::new(&connection, id)
             .await
             .map_err(|e| e.to_string())?;
         console
@@ -205,8 +218,17 @@ fn run(
             .map_err(|e| e.to_string())?;
         Ok::<_, String>((connection, console))
     });
-    // The clipboard is extra: a display without one still shows.
+    // The display's consoles, one per head: extra, as the clipboard is.
+    if let Ok((connection, _)) = &connected {
+        let consoles = futures::executor::block_on(within(START_TIMEOUT, console_ids(connection)));
+        if let Some(Ok(consoles)) = consoles {
+            lock(&screen).consoles = consoles;
+        }
+    }
+    // The clipboard is extra: a display without one still shows. Only the first
+    // console is its peer.
     let clipboard = match &connected {
+        Ok(_) if id != 0 => Err(qemu_display::Error::Failed("not the first console".into())),
         Ok((connection, _)) => futures::executor::block_on(async {
             let clipboard = qemu_display::Clipboard::new(connection).await?;
             within(CLIPBOARD_TIMEOUT, clipboard.register(clip))
@@ -216,7 +238,7 @@ fn run(
         }),
         Err(_) => Err(qemu_display::Error::Failed("no display".into())),
     };
-    {
+    if id == 0 {
         let mut screen = lock(&screen);
         match &clipboard {
             Ok(_) => screen.clipboard = Some(true),
@@ -342,6 +364,21 @@ fn run(
     drop(held);
 }
 
+/// The ids of the display's consoles (`org.qemu.Display1.VM`'s `ConsoleIDs`), at most
+/// [`MAX_CONSOLES`] of them.
+async fn console_ids(connection: &zbus::Connection) -> zbus::Result<Vec<u32>> {
+    let vm = zbus::Proxy::new(
+        connection,
+        "org.qemu",
+        "/org/qemu/Display1/VM",
+        "org.qemu.Display1.VM",
+    )
+    .await?;
+    let mut ids: Vec<u32> = vm.get_property("ConsoleIDs").await?;
+    ids.truncate(crate::MAX_CONSOLES);
+    Ok(ids)
+}
+
 /// What the console's thread is given.
 struct Thread {
     screen: Arc<Mutex<Screen>>,
@@ -349,6 +386,8 @@ struct Thread {
     /// For the clipboard handler, which passes QEMU's calls on to the thread.
     requests: channel::UnboundedSender<Request>,
     sharing: Arc<AtomicBool>,
+    /// The console listened to.
+    id: u32,
 }
 
 /// `future`'s result, or `None` when it takes longer than `limit`.
