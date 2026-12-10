@@ -160,3 +160,116 @@ fn only_good_https_is_accepted() {
     let good = https.get("https://badssl.com/", 0).map(|f| f.status);
     assert_eq!(good, Ok(200));
 }
+
+/// Waits for `os`'s download to finish; returns its path.
+fn downloaded(registry: &Registry, engine: &mut Engine, os: &str) -> String {
+    let started = Instant::now();
+    loop {
+        let all = registry
+            .run(engine, "catalog.downloads", &args(json!({})))
+            .unwrap();
+        let state = all["downloads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["os"] == os)
+            .cloned()
+            .unwrap();
+        if state["state"] == "done" {
+            return state["path"].as_str().unwrap().to_owned();
+        }
+        assert!(state["state"] != "failed", "{state}");
+        assert!(started.elapsed() < Duration::from_secs(30), "{state}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn cached_images_move_to_a_backup_and_back() {
+    let dir = TempDir::new().unwrap();
+    let mut engine = Engine::new(Host::empty(dir.path().join("run")));
+    engine.set_fetch(Arc::new(Debian));
+    let registry = Registry::default();
+    let default = engine.host.image_cache_default.clone();
+    let run = |engine: &mut Engine, id: &str, arguments: Value| {
+        registry.run(engine, id, &args(arguments))
+    };
+    run(&mut engine, "catalog.download", json!({"os": "debian-13"})).unwrap();
+    downloaded(&registry, &mut engine, "debian-13");
+
+    let images = run(&mut engine, "catalog.images", json!({})).unwrap();
+    assert_eq!(images["chosen"], false);
+    assert_eq!(images["available"], true);
+    assert_eq!(images["bytes"], IMAGE.len());
+    assert_eq!(images["images"][0]["os"], "debian-13");
+
+    // Choosing another folder moves the image there and is saved in the settings.
+    let big = dir.path().join("big-disk/images");
+    let set = run(
+        &mut engine,
+        "catalog.set-image-cache",
+        json!({"folder": big}),
+    )
+    .unwrap();
+    assert_eq!(set["moved"], json!(["debian-13"]));
+    assert_eq!(set["chosen"], true);
+    assert_eq!(engine.host.image_cache, big);
+    let settings = std::fs::read_to_string(&engine.host.settings).unwrap();
+    assert!(settings.contains("big-disk"), "{settings}");
+    let images = run(&mut engine, "catalog.images", json!({})).unwrap();
+    assert!(
+        images["images"][0]["path"]
+            .as_str()
+            .unwrap()
+            .starts_with(big.to_str().unwrap())
+    );
+
+    // Out to a backup and back.
+    let backup = dir.path().join("backup");
+    std::fs::create_dir(&backup).unwrap();
+    let both = json!({"os": "debian-13", "folder": backup});
+    run(&mut engine, "catalog.archive-image", both.clone()).unwrap();
+    let images = run(&mut engine, "catalog.images", json!({})).unwrap();
+    assert_eq!(images["bytes"], 0);
+    run(&mut engine, "catalog.restore-image", both).unwrap();
+    let images = run(&mut engine, "catalog.images", json!({})).unwrap();
+    assert_eq!(images["bytes"], IMAGE.len());
+
+    // A chosen folder that goes missing (its drive unplugged) stops downloads.
+    std::fs::rename(&big, dir.path().join("unplugged")).unwrap();
+    let missing = run(&mut engine, "catalog.download", json!({"os": "debian-13"})).unwrap_err();
+    assert!(
+        matches!(&missing, CommandError::Failed(why) if why.contains("drive connected")),
+        "{missing:?}"
+    );
+    let images = run(&mut engine, "catalog.images", json!({})).unwrap();
+    assert_eq!(images["available"], false);
+    std::fs::rename(dir.path().join("unplugged"), &big).unwrap();
+
+    // Back to the default folder, moving the image with it; then deleted.
+    let set = run(&mut engine, "catalog.set-image-cache", json!({})).unwrap();
+    assert_eq!(set["moved"], json!(["debian-13"]));
+    assert_eq!(set["chosen"], false);
+    assert_eq!(engine.host.image_cache, default);
+    let freed = run(
+        &mut engine,
+        "catalog.remove-image",
+        json!({"os": "debian-13"}),
+    )
+    .unwrap();
+    assert_eq!(freed["freed"], IMAGE.len());
+    let images = run(&mut engine, "catalog.images", json!({})).unwrap();
+    assert_eq!(images["images"], json!([]));
+
+    // Relative folders are refused.
+    let relative = run(
+        &mut engine,
+        "catalog.set-image-cache",
+        json!({"folder": "images"}),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(relative, CommandError::BadArguments(_)),
+        "{relative:?}"
+    );
+}

@@ -148,11 +148,11 @@ fn host_of(url: &str) -> &str {
     rest.get(..end).unwrap_or(rest)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
@@ -348,7 +348,7 @@ impl Downloads {
 }
 
 /// The image's name in the cache: the published name, without `.xz`.
-fn image_name(image: &CloudImage) -> &'static str {
+pub(crate) fn image_name(image: &CloudImage) -> &'static str {
     let name = image.file_name();
     match image.compression {
         Compression::Xz => name.strip_suffix(".xz").unwrap_or(name),
@@ -364,12 +364,12 @@ pub fn cached(os: &Os, cache: &Path) -> Option<PathBuf> {
     (path.is_file() && record_path(&folder, &image).is_file()).then_some(path)
 }
 
-fn record_path(folder: &Path, image: &CloudImage) -> PathBuf {
+pub(crate) fn record_path(folder: &Path, image: &CloudImage) -> PathBuf {
     folder.join(format!("{}.verified", image_name(image)))
 }
 
 /// What the record of a verified image says: `sha256:<hex>`.
-fn record_text(image: &CloudImage, hash: &[u8]) -> String {
+pub(crate) fn record_text(image: &CloudImage, hash: &[u8]) -> String {
     format!("{}:{}\n", image.checksum.as_str(), hex(hash))
 }
 
@@ -593,7 +593,7 @@ fn too_large() -> String {
     )
 }
 
-fn hash_file(path: &Path, checksum: Checksum) -> io::Result<Vec<u8>> {
+pub(crate) fn hash_file(path: &Path, checksum: Checksum) -> io::Result<Vec<u8>> {
     fn digest<D: sha2::Digest>(mut file: File) -> io::Result<Vec<u8>> {
         let mut hasher = D::new();
         let mut buffer = vec![0_u8; CHUNK];

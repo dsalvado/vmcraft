@@ -29,6 +29,7 @@ pub mod download;
 pub mod firmware;
 pub mod guest_tools;
 pub mod host;
+pub mod image_cache;
 #[cfg(unix)]
 pub mod launcher;
 pub mod library;

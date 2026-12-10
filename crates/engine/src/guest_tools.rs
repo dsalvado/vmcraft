@@ -137,6 +137,9 @@ pub struct HostSettings {
     /// The virtio-win ISO the user chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtio_win: Option<PathBuf>,
+    /// The folder downloaded OS images are kept in, when not the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_cache: Option<PathBuf>,
 }
 
 impl HostSettings {
@@ -158,15 +161,16 @@ impl HostSettings {
         }
         let settings: Self = serde_json::from_slice(&text)
             .map_err(|e| format!("{} can't be read: {e}", path.display()))?;
-        if settings
-            .virtio_win
-            .as_ref()
-            .is_some_and(|path| !path.is_absolute())
-        {
-            return Err(format!(
-                "{}: the virtio-win path isn't absolute",
-                path.display()
-            ));
+        for (what, chosen) in [
+            ("virtio-win", &settings.virtio_win),
+            ("image cache", &settings.image_cache),
+        ] {
+            if chosen.as_ref().is_some_and(|path| !path.is_absolute()) {
+                return Err(format!(
+                    "{}: the {what} path isn't absolute",
+                    path.display()
+                ));
+            }
         }
         Ok(settings)
     }

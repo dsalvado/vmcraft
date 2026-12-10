@@ -36,9 +36,14 @@ pub struct Host {
     pub library: PathBuf,
     /// Where the New VM form puts VMs unless told otherwise: `~/vmcraft`.
     pub vm_folder: PathBuf,
-    /// Where downloaded catalog images are kept ([`crate::download`]):
-    /// `~/.cache/vmcraft/images`.
+    /// Where downloaded catalog images are kept ([`crate::download`]): the folder the
+    /// user chose ([`Host::find_image_cache`]), else `~/.cache/vmcraft/images`.
     pub image_cache: PathBuf,
+    /// Whether the user chose [`Host::image_cache`]. A chosen folder is never made:
+    /// when it is missing (a drive not connected), downloads say so.
+    pub image_cache_chosen: bool,
+    /// The image cache folder when the user chose none.
+    pub image_cache_default: PathBuf,
     /// The host's network registry ([`net::Networks`]).
     pub networks: PathBuf,
     /// The network helper's socket, while its service runs.
@@ -131,6 +136,8 @@ impl Host {
                     |home| home.join(vm_core::branding::DIR_NAME),
                 ),
             image_cache: default_image_cache(),
+            image_cache_chosen: false,
+            image_cache_default: default_image_cache(),
             networks: net::default_path(vm_core::branding::DIR_NAME)
                 .unwrap_or_else(|| default_runtime_root().join(net::NETWORKS_FILE)),
             netd_socket: default_netd_socket(),
@@ -157,8 +164,18 @@ impl Host {
             });
     }
 
+    /// Reads which image cache folder the user chose, if any, from the settings.
+    pub fn find_image_cache(&mut self) {
+        let chosen = crate::guest_tools::HostSettings::load(&self.settings)
+            .ok()
+            .and_then(|settings| settings.image_cache);
+        self.image_cache_chosen = chosen.is_some();
+        self.image_cache = chosen.unwrap_or_else(|| self.image_cache_default.clone());
+    }
+
     fn with_virtio_win(mut self) -> Self {
         self.find_virtio_win();
+        self.find_image_cache();
         self
     }
 
@@ -179,6 +196,8 @@ impl Host {
             library: runtime_root.join("library.json"),
             vm_folder: runtime_root.join("vms"),
             image_cache: runtime_root.join("images"),
+            image_cache_chosen: false,
+            image_cache_default: runtime_root.join("images"),
             networks: runtime_root.join(net::NETWORKS_FILE),
             netd_socket: runtime_root.join("no-netd.sock"),
             netd_program: None,
@@ -233,7 +252,7 @@ impl Host {
 
 /// `$XDG_CACHE_HOME/vmcraft/images`, else `~/.cache/vmcraft/images`, else a folder in
 /// the runtime folder.
-fn default_image_cache() -> PathBuf {
+pub fn default_image_cache() -> PathBuf {
     let absolute = |var: &str| {
         std::env::var_os(var)
             .map(PathBuf::from)

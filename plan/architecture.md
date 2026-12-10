@@ -1181,3 +1181,16 @@ come from any mirror, since nothing is kept unless its hash matches. Partial dow
 resume; xz images are unpacked after verifying; a `.verified` record beside each image
 holds the hash it was checked against, so a newer published image is noticed and an
 offline start can use the one verified before.
+
+`engine::image_cache` (M5.2c) looks after the cached images: `list`, `move_all` (when
+the user chooses another image folder, `HostSettings::image_cache`, read by
+`Host::find_image_cache`; `Host::image_cache_default` is the folder used otherwise, kept
+in the runtime folder by `Host::empty` so tests never touch `~/.cache`), `archive` and
+`restore` (to and from a backup folder) and `remove`. An image always travels with its
+`.verified` record, which goes in last and comes out first, so a half-done move never
+looks like a verified image. A rename where possible; across file systems a copy to
+`<name>.copying`, checked against the record, renamed into place, and only then is the
+original deleted. `restore` checks the image before moving it, since a backup may have
+changed. A chosen folder that is missing (`Host::image_cache_chosen` and not a folder)
+makes `catalog.download` and `catalog.restore-image` fail with a message rather than
+fill the home folder. VMs copy their image at creation, so none of this touches a VM.
