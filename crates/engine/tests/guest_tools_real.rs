@@ -1,0 +1,320 @@
+//! The guest tools in a real guest (M4.9): a Debian cloud image gets the Linux tools disk,
+//! its `install.sh` is run as the by-hand instructions say, and then:
+//!
+//! - the tools are seen `installed` at vmcraft's version;
+//! - Install Guest Tools runs the installer again through the guest agent;
+//! - a file dropped on the VM arrives whole through the agent (M3.9's real copy);
+//! - after a suspend, the guest's clock is the host's again (M4.8).
+//!
+//! The clipboard isn't tested here: it needs spice-vdagent in a desktop session, and a
+//! cloud image has none.
+//!
+//! Needs QEMU, ssh, the image in `VMCRAFT_TEST_CLOUD_IMAGE`, and the internet through the
+//! VM's NAT (the script installs qemu-guest-agent with apt); without it, it is skipped.
+//! Everything is installed in the throwaway guest, never on this computer.
+
+// This whole file is test code; clippy.toml's test exemptions only cover #[test] fns.
+#![cfg(target_os = "linux")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bundle::Bundle;
+use engine::Engine;
+use engine::cloud_init;
+use engine::commands::{CommandError, Registry};
+use engine::host::{Host, Secrets};
+use serde_json::{Map, Value, json};
+use tempfile::TempDir;
+
+fn args(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+struct Lab {
+    dir: TempDir,
+    registry: Registry,
+    engine: Engine,
+    root: PathBuf,
+    port: u16,
+}
+
+impl Lab {
+    fn run(&mut self, id: &str, extra: Value) -> Result<Value, CommandError> {
+        let mut arguments = args(json!({"bundle": self.root}));
+        arguments.extend(args(extra));
+        self.registry.run(&mut self.engine, id, &arguments)
+    }
+
+    /// Runs `command` in the guest over SSH, checking the host key vmcraft made.
+    fn ssh(&self, command: &str) -> Output {
+        Command::new("ssh")
+            .arg("-F")
+            .arg("/dev/null")
+            .arg("-i")
+            .arg(self.dir.path().join("secrets").join(cloud_init::USER_KEY))
+            .args(["-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes"])
+            .args(["-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5"])
+            .arg("-o")
+            .arg(format!(
+                "UserKnownHostsFile={}",
+                self.dir.path().join("known_hosts").display()
+            ))
+            .args(["-p", &self.port.to_string(), "tester@127.0.0.1", command])
+            .output()
+            .unwrap()
+    }
+
+    /// `command`'s output, which must succeed.
+    fn ssh_ok(&self, command: &str) -> String {
+        let output = self.ssh(command);
+        assert!(
+            output.status.success(),
+            "{command}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// Asks `id` until `done` says its reply is the one awaited, for up to `limit`.
+    fn until(
+        &mut self,
+        id: &str,
+        limit: Duration,
+        done: impl Fn(&Value) -> bool,
+    ) -> Result<Value, Value> {
+        let end = Instant::now() + limit;
+        loop {
+            let said = self.run(id, json!({})).unwrap();
+            if done(&said) {
+                return Ok(said);
+            }
+            if Instant::now() > end {
+                return Err(said);
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = self.run("vm.power-off", json!({}));
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A running Debian cloud image with an SSH forward, logged in to once; `None` when
+/// the image isn't given.
+fn boot() -> Option<Lab> {
+    let image = std::env::var_os("VMCRAFT_TEST_CLOUD_IMAGE")?;
+    let dir = TempDir::new().unwrap();
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    host.secrets = Secrets::Folder(dir.path().join("secrets"));
+    let mut engine = Engine::new(host);
+    let registry = Registry::default();
+    let created = registry
+        .run(
+            &mut engine,
+            "vm.create",
+            &args(json!({"folder": dir.path(), "name": "Tools Test",
+                         "disk-image": PathBuf::from(image), "disk-gib": 4,
+                         "memory-mib": 1024, "cpus": 2, "cpu-model": "host",
+                         "firmware": "bios", "cloud-init": true, "guest-user": "tester"})),
+        )
+        .unwrap();
+    let root = PathBuf::from(created["bundle"].as_str().unwrap());
+    let port = free_port();
+    let mut lab = Lab {
+        dir,
+        registry,
+        engine,
+        root,
+        port,
+    };
+    lab.run(
+        "vm.forward-add",
+        json!({"host-port": port, "guest-port": 22}),
+    )
+    .unwrap();
+    let config = cloud_init::config_of(&Bundle::open(&lab.root).unwrap())
+        .unwrap()
+        .unwrap();
+    fs::write(
+        lab.dir.path().join("known_hosts"),
+        format!("[127.0.0.1]:{port} {}\n", config.host_key),
+    )
+    .unwrap();
+    lab.run("vm.power-on", json!({})).unwrap();
+    let end = Instant::now() + Duration::from_secs(300);
+    loop {
+        let output = lab.ssh("true");
+        if output.status.success() {
+            break;
+        }
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            !said.contains("Host key verification failed"),
+            "the guest's host key must be the one vmcraft made: {said}"
+        );
+        assert!(Instant::now() < end, "no SSH login in 5 minutes: {said}");
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    Some(lab)
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
+#[test]
+#[ignore = "needs QEMU, ssh, a cloud image in VMCRAFT_TEST_CLOUD_IMAGE and the internet; run with --ignored"]
+fn the_linux_tools_install_and_work_in_a_real_guest() {
+    let Some(mut lab) = boot() else {
+        eprintln!("VMCRAFT_TEST_CLOUD_IMAGE is not set: skipped");
+        return;
+    };
+    // The cloud image has no guest agent: the tools are missing.
+    let said = lab.run("vm.tools", json!({})).unwrap();
+    assert_eq!(said["state"], "missing", "{said}");
+    if !lab
+        .ssh("getent hosts deb.debian.org >/dev/null")
+        .status
+        .success()
+    {
+        eprintln!("the guest can't reach deb.debian.org through its NAT: skipped");
+        return;
+    }
+
+    // Install Guest Tools without an agent: the disk goes in, and the instructions,
+    // run as they are given, install the tools.
+    let said = lab.run("vm.install-tools", json!({})).unwrap();
+    assert_eq!(said["install"], "by-hand", "{said}");
+    let instructions = said["instructions"].as_str().unwrap();
+    let command = instructions
+        .split_once("as root: ")
+        .map(|(_, command)| command)
+        .unwrap_or_else(|| panic!("{instructions}"));
+    // As a person would be, a few seconds after the disk goes in: udev names it.
+    lab.ssh_ok(&format!(
+        "for i in $(seq 15); do [ -e /dev/disk/by-label/{} ] && break; sleep 1; done",
+        engine::guest_tools::unix_tools_label()
+    ));
+    lab.ssh_ok(&format!("sudo -n sh -c '{command}'"));
+
+    let tools = lab
+        .until("vm.tools", Duration::from_secs(120), |said| {
+            said["state"] == "installed"
+        })
+        .unwrap_or_else(|said| panic!("never installed: {said}"));
+    assert_eq!(
+        tools["tools_version"],
+        engine::guest_tools::TOOLS_VERSION,
+        "{tools}"
+    );
+    assert!(tools["agent_version"].is_string(), "{tools}");
+    let status = lab.run("vm.status", json!({})).unwrap();
+    assert_eq!(
+        (&status["guest_agent"], &status["tools"]),
+        (&json!(true), &json!("installed"))
+    );
+
+    // With the agent: Install Guest Tools runs the installer itself, and follows it
+    // through the agent's restart. The drive is emptied first, so the installer waits
+    // for the disk going back in to be named.
+    lab.run("vm.tools-disk", json!({"disk": "none"})).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let said = lab.run("vm.install-tools", json!({})).unwrap();
+    assert_eq!(said["install"], "started", "{said}");
+    let followed = lab
+        .until("vm.tools", Duration::from_secs(600), |said| {
+            !matches!(said["install"]["state"].as_str(), Some("running"))
+        })
+        .unwrap_or_else(|said| panic!("never finished: {said}"));
+    assert!(
+        matches!(
+            followed["install"]["state"].as_str(),
+            Some("done" | "agent-restarted")
+        ),
+        "{followed}"
+    );
+    lab.until("vm.tools", Duration::from_secs(60), |said| {
+        said["state"] == "installed"
+    })
+    .unwrap_or_else(|said| panic!("not installed after the second run: {said}"));
+
+    // A file dropped on the VM arrives whole through the agent.
+    let file = lab.dir.path().join("dropped.bin");
+    let bytes: Vec<u8> = (0..300_000u32).map(|n| (n * 7 % 251) as u8).collect();
+    fs::write(&file, &bytes).unwrap();
+    let said = lab.run("vm.drop-file", json!({"file": file})).unwrap();
+    assert!(said.get("id").is_some(), "{said}");
+    let copied = lab
+        .until("vm.transfers", Duration::from_secs(120), |said| {
+            said["transfers"].as_array().is_some_and(|copies| {
+                copies
+                    .iter()
+                    .any(|c| c["state"] != "waiting" && c["state"] != "copying")
+            })
+        })
+        .unwrap_or_else(|said| panic!("the copy never finished: {said}"));
+    let copy = &copied["transfers"][0];
+    assert_eq!(copy["state"], "done", "{copied}");
+    let guest_path = copy["guest_path"].as_str().unwrap();
+    let sum = lab.ssh_ok(&format!("sudo -n sha256sum '{guest_path}'"));
+    let ours = Command::new("sha256sum").arg(&file).output().unwrap();
+    assert_eq!(
+        sum.split_whitespace().next(),
+        String::from_utf8_lossy(&ours.stdout)
+            .split_whitespace()
+            .next()
+    );
+
+    // Suspended for a while and resumed: the guest wakes with its old time, and the
+    // engine sets it to the host's.
+    lab.run("vm.suspend", json!({})).unwrap();
+    std::thread::sleep(Duration::from_secs(20));
+    let resumed = lab.run("vm.power-on", json!({})).unwrap();
+    assert_eq!(resumed["resumed"], true);
+    lab.until("vm.status", Duration::from_secs(70), |said| {
+        said["clock"]["state"] != "setting"
+    })
+    .and_then(|said| {
+        if said["clock"]["state"] == "set" {
+            Ok(said)
+        } else {
+            Err(said)
+        }
+    })
+    .unwrap_or_else(|said| panic!("the clock wasn't set: {said}"));
+    let before = now_secs();
+    let guest: f64 = lab.ssh_ok("date +%s.%N").parse().unwrap();
+    let after = now_secs();
+    assert!(
+        guest > before - 3.0 && guest < after + 3.0,
+        "the guest's clock is {:.1} s off",
+        guest - (before + after) / 2.0
+    );
+}

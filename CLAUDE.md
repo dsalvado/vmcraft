@@ -2,7 +2,7 @@
 
 vmcraft is a planned virtual machine manager written in Rust, built on QEMU (KVM on Linux). The goal is to propose it to the ArtCraft team as `storytold/vmcraft`, a "Craft" suite app alongside [wordcraft](https://github.com/storytold/wordcraft) and [gridcraft](https://github.com/storytold/gridcraft), installed through [craft-launcher](https://github.com/storytold/craft-launcher).
 
-**Status (9 Dec 2026): step 0, M0, M1, M2 and M3 are done; M4 (guest tools) is next.** Progress is tracked in `plan/status.md`, tasks in `plan/execution-plan.md`, layout in `plan/architecture.md`.
+**Status (10 Dec 2026): step 0, M0, M1, M2, M3 and M4 are done; M5 (unattended installs) is next.** Progress is tracked in `plan/status.md`, tasks in `plan/execution-plan.md`, layout in `plan/architecture.md`.
 
 ## Reference files
 

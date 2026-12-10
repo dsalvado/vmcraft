@@ -90,11 +90,20 @@ pub fn windows_plan() -> Plan {
 /// `/dev/disk/by-label`, FreeBSD's `/dev/iso9660`), copy `install.sh` out so the disk
 /// can be let go, and run it.
 pub fn unix_plan() -> Plan {
+    unix_plan_waiting(DISK_WAIT)
+}
+
+/// How long the wrapper waits, in seconds, for the guest to name the disk just put in:
+/// udev makes the label's link a few seconds after the medium appears.
+const DISK_WAIT: u32 = 15;
+
+/// [`unix_plan`], waiting `wait` seconds at most for the disk.
+fn unix_plan_waiting(wait: u32) -> Plan {
     let label = crate::guest_tools::unix_tools_label();
     let name = vm_core::branding::DIR_NAME;
     let script = format!(
-        "dev=/dev/disk/by-label/{label}; [ -e \"$dev\" ] || dev=/dev/iso9660/{label}; \
-         [ -e \"$dev\" ] || exit {NO_DISK}; \
+        "n=0; while :; do dev=/dev/disk/by-label/{label}; [ -e \"$dev\" ] || dev=/dev/iso9660/{label}; \
+         [ -e \"$dev\" ] && break; [ $n -ge {wait} ] && exit {NO_DISK}; n=$((n+1)); sleep 1; done; \
          d=$(mktemp -d) || exit {NO_MOUNT}; \
          mount -o ro \"$dev\" \"$d\" 2>/dev/null || mount -t cd9660 -o ro \"$dev\" \"$d\" || {{ rmdir \"$d\"; exit {NO_MOUNT}; }}; \
          cp \"$d/install.sh\" /var/tmp/{name}-tools-install.sh; s=$?; umount \"$d\"; rmdir \"$d\"; \

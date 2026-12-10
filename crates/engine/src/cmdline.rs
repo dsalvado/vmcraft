@@ -108,21 +108,31 @@ pub enum CmdlineError {
 /// - 6: M3.7 adds the sound card (an HDA controller and codec).
 /// - 7: M4.2 adds the empty tools CD/DVD drive ([`TOOLS_DRIVE`]), and on Arm the SCSI
 ///   controller it is on.
+/// - 8: M4.9 moves Linux and BSD guests' tools drive to the SCSI controller (added for
+///   it when their disks don't need it): minimal kernels such as Debian's cloud one have
+///   no SATA (AHCI) driver, and so never saw it.
 ///
 /// Devices that follow the spec (the clipboard port, the microphone) need no number of
 /// their own: a saved state keeps the spec it was saved with.
-pub const DEVICE_LAYOUT: u32 = 7;
+pub const DEVICE_LAYOUT: u32 = 8;
 
 /// The tools CD/DVD drive's device id: empty at start, guest tools go in while the VM
 /// runs (`vm.tools-disk`). Spec ids can't hold `_`, so it never clashes with a drive of
 /// the spec's.
 pub const TOOLS_DRIVE: &str = "tools_cd";
 
-/// Where the VM's tools drive goes: on x86 the first SATA port the spec leaves free
-/// (Windows Setup reads SATA without drivers), on Arm the SCSI controller; or why the
-/// VM has none.
+/// Whether the tools drive is on the virtio-scsi controller: on Arm, which has no SATA,
+/// and for Linux and BSD guests, whose kernels all have virtio-scsi but not always a
+/// SATA driver (Debian's cloud kernel has none).
+fn tools_on_scsi(spec: &VmSpec) -> bool {
+    spec.arch == Arch::Aarch64 || matches!(spec.guest.family, GuestFamily::Linux | GuestFamily::Bsd)
+}
+
+/// Where the VM's tools drive goes: the SCSI controller ([`tools_on_scsi`]), else the
+/// first SATA port the spec leaves free (Windows Setup reads SATA without drivers); or
+/// why the VM has none.
 pub fn tools_drive(spec: &VmSpec) -> Result<String, String> {
-    if spec.arch == Arch::Aarch64 {
+    if tools_on_scsi(spec) {
         return Ok("scsi0.0".into());
     }
     let used = spec.disks.iter().filter(|d| d.bus == DiskBus::Sata).count() + spec.cdroms.len();
@@ -546,8 +556,9 @@ pub fn qemu_cpu_model(model: &str) -> &str {
 fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
     let spec = launch.spec;
     let arm = spec.arch == Arch::Aarch64;
-    // On Arm the CD/DVD drives, the tools drive among them, are SCSI.
-    let needs_scsi = spec.disks.iter().any(|d| d.bus == DiskBus::VirtioScsi) || arm;
+    // On Arm the CD/DVD drives, the tools drive among them, are SCSI; so is the tools
+    // drive of Linux and BSD guests.
+    let needs_scsi = spec.disks.iter().any(|d| d.bus == DiskBus::VirtioScsi) || tools_on_scsi(spec);
     if needs_scsi {
         args.json(
             "-device",
@@ -668,7 +679,11 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
 
     // The tools drive, empty, after the spec's own drives.
     if let Ok(bus) = tools_drive(spec) {
-        let driver = if arm { "scsi-cd" } else { "ide-cd" };
+        let driver = if tools_on_scsi(spec) {
+            "scsi-cd"
+        } else {
+            "ide-cd"
+        };
         args.json(
             "-device",
             &json!({"driver": driver, "bus": bus, "id": TOOLS_DRIVE}),
@@ -904,6 +919,30 @@ mod tests {
         });
         assert_eq!(tools(&spec), None);
         assert!(tools_drive(&spec).unwrap_err().contains("SATA ports"));
+
+        // Linux and BSD guests: on the SCSI controller, which they always get, even
+        // with every SATA port taken.
+        for family in ["linux", "bsd"] {
+            let spec = spec_with(|v| {
+                v["guest"]["family"] = json!(family);
+                v["disks"] = json!([
+                    {"id": "disk0", "file": "disks/disk0.qcow2", "bus": "sata"},
+                    {"id": "disk1", "file": "disks/disk1.qcow2", "bus": "sata"}
+                ]);
+                v["cdroms"] = json!([{"id": "cd0"}, {"id": "cd1"}, {"id": "cd2"},
+                                     {"id": "cd3"}]);
+            });
+            assert_eq!(
+                tools(&spec),
+                Some(json!({"driver": "scsi-cd", "bus": "scsi0.0", "id": TOOLS_DRIVE}))
+            );
+            let args = args_for(&spec, &firmware(true), Accel::Kvm).unwrap();
+            assert!(
+                json_values(&args, "-device")
+                    .iter()
+                    .any(|d| d["driver"] == "virtio-scsi-pci")
+            );
+        }
     }
 
     #[test]

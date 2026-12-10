@@ -273,10 +273,12 @@ fn the_plans_name_the_disk_and_installer() {
     assert!(script.contains(&format!("/dev/disk/by-label/{label}")));
     assert!(script.contains(&format!("/dev/iso9660/{label}")));
     assert!(script.contains("systemd-run --wait"));
+    assert!(script.contains("sleep 1"), "waits for the disk's label");
     // On this host there is no tools disk: the wrapper stops before mounting anything.
     if !std::path::Path::new(&format!("/dev/disk/by-label/{label}")).exists() {
+        let quick = unix_plan_waiting(0);
         let status = std::process::Command::new("/bin/sh")
-            .args(["-c", script])
+            .args(["-c", &quick.args[1]])
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(NO_DISK as i32));
