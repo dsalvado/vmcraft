@@ -972,8 +972,14 @@ impl Vmcraft {
             Ok(done) => {
                 let label = self.commands.get(id).map_or(id, |info| info.label.as_str());
                 self.notes.push(format!("{label}: done."));
-                for key in ["warning", "memory_skipped"] {
+                for key in ["warning", "memory_skipped", "note"] {
                     if let Some(text) = done.get(key).and_then(Value::as_str) {
+                        self.notes.push(text.chars().take(500).collect());
+                    }
+                }
+                let warnings = done.get("warnings").and_then(Value::as_array);
+                for text in warnings.into_iter().flatten().take(8) {
+                    if let Some(text) = text.as_str() {
                         self.notes.push(text.chars().take(500).collect());
                     }
                 }

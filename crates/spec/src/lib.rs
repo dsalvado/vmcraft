@@ -75,6 +75,12 @@ pub struct VmSpec {
     /// Written only when more than one.
     #[serde(default = "one_display", skip_serializing_if = "is_one_display")]
     pub displays: u8,
+    /// Start with the guest tools disk in the tools drive (virtio-win for Windows
+    /// guests), so Setup finds the storage and network drivers. Set when a Windows VM is
+    /// made on a host with virtio-win; cleared once the guest tools are seen installed.
+    /// Written only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tools_at_start: bool,
 }
 
 /// The guest operating system, used for defaults and guest-preparation profiles.

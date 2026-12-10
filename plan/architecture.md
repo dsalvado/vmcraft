@@ -717,6 +717,16 @@ a guest's tray lock), empties it (`eject`, forced), or says what is in it, read 
 `query-block` (only the drive's own entry; its file name bounded). A VM started before
 layout 7 has no such drive, and the command says to restart it.
 
+A Windows VM made on a host with virtio-win (M4.6) gets virtio devices (a virtio-scsi
+disk, a virtio-net adapter) and `VmSpec::tools_at_start`: each fresh start (not a
+resume, whose drive keeps what it had) puts the host's virtio-win in the tools drive
+right after QEMU starts, well before Setup asks for a driver, or warns when the host
+has none. `vm.tools` clears the flag once the tools are seen installed or out of date.
+The spec names no path, so a VM moved to another host gets that host's virtio-win.
+Without virtio-win, `vm.create` gives a Windows VM a SATA disk and an e1000e adapter,
+which Windows has drivers for, and says why (`note`; the New VM form says it before
+Create).
+
 Linux and BSD guests get vmcraft's own tools disk (`vm.tools-disk` with `linux`, M4.3).
 `guest_tools::unix_tools_image` builds it with the seed crate's ISO writer: label
 `<name>-tools`, holding `INSTALL.SH`, `README.TXT` and `VERSION` (plain ISO 9660 names,

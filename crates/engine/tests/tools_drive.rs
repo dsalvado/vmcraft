@@ -1,6 +1,6 @@
-//! The tools drive on real QEMU: every VM starts with it empty, and `vm.tools-disk`
-//! puts guest tools (virtio-win, or the Linux and BSD disk) in and takes them out while
-//! the VM runs. Needs QEMU, so the test is ignored by default; CI's `qemu` job runs it.
+//! The tools drive on real QEMU: VMs start with it empty (Windows VMs made with
+//! virtio-win start with it in), and `vm.tools-disk` puts guest tools (virtio-win, or
+//! the Linux and BSD disk) in and takes them out while the VM runs. Needs QEMU, so the test is ignored by default; CI's `qemu` job runs it.
 
 // This whole file is test code; clippy.toml's test exemptions only cover #[test] fns.
 #![cfg(target_os = "linux")]
@@ -121,6 +121,34 @@ fn guest_tools_go_in_and_out_of_a_running_vm() {
         .to_string();
     assert!(refused.contains("No virtio-win"), "{refused}");
     run(&mut engine, "vm.power-off", vm.clone()).unwrap();
-    let said = run(&mut engine, "vm.tools", vm).unwrap();
+    let said = run(&mut engine, "vm.tools", vm.clone()).unwrap();
     assert_eq!(said["state"], "unknown", "{said}");
+
+    // A Windows VM made with virtio-win on the host starts with it in the tools drive.
+    let mut reopened = Bundle::open(bundle.root()).unwrap();
+    let mut spec = reopened.spec().clone();
+    spec.tools_at_start = true;
+    reopened.save_spec(spec).unwrap();
+    // Without virtio-win here, it starts anyway and says why.
+    let started = run(&mut engine, "vm.power-on", vm.clone()).unwrap();
+    let warnings = started["warnings"].to_string();
+    assert!(warnings.contains("isn't in the tools drive"), "{started}");
+    let said = run(&mut engine, "vm.tools-disk", vm.clone()).unwrap();
+    assert_eq!(said, json!({"tools_disk": null}));
+    run(&mut engine, "vm.power-off", vm.clone()).unwrap();
+
+    engine.host.virtio_win = Ok(VirtioWin {
+        path: iso.clone(),
+        version: [0, 1, 285],
+        installer: true,
+    });
+    let started = run(&mut engine, "vm.power-on", vm.clone()).unwrap();
+    assert_eq!(started.get("warnings"), None, "{started}");
+    let said = run(&mut engine, "vm.tools-disk", vm.clone()).unwrap();
+    assert_eq!(said, json!({"tools_disk": iso}), "in from the start");
+    // No guest agent, so the tools aren't seen and the VM keeps starting with them.
+    let said = run(&mut engine, "vm.tools", vm.clone()).unwrap();
+    assert_eq!(said["state"], "missing", "{said}");
+    assert!(Bundle::open(bundle.root()).unwrap().spec().tools_at_start);
+    run(&mut engine, "vm.power-off", vm).unwrap();
 }

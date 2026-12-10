@@ -6,6 +6,10 @@
 //! cloud-init offered, and it is off until the user turns it on; the account name is
 //! then the user's own unless changed. The defaults (the folder, the account name) come
 //! from the backend's `host.info`, since a web build can't see the host's.
+//!
+//! For a Windows guest the form says which devices the VM gets: with virtio-win on the
+//! host, virtio ones, their drivers in the tools drive for Setup's "Load driver";
+//! without it, a SATA disk and an e1000e adapter, and why.
 
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
@@ -61,6 +65,8 @@ pub struct NewVmForm {
     pub guest_user: String,
     /// The account name when none is given, as the backend reports it.
     pub default_user: String,
+    /// The host's virtio-win version, if it has one.
+    pub virtio_win: Option<String>,
     open: bool,
 }
 
@@ -89,6 +95,11 @@ impl NewVmForm {
             cloud_init: false,
             guest_user: String::new(),
             default_user: text("guest_user"),
+            virtio_win: info
+                .get("virtio_win")
+                .and_then(|found| found.get("version"))
+                .and_then(Value::as_str)
+                .map(|version| version.chars().take(MAX_TEXT).collect()),
             open: true,
         }
     }
@@ -108,6 +119,19 @@ impl NewVmForm {
         } else {
             None
         }
+    }
+
+    /// For a Windows guest, the devices it gets and why.
+    pub fn windows_note(&self) -> Option<String> {
+        if self.guest != "windows" {
+            return None;
+        }
+        Some(match &self.virtio_win {
+            Some(version) => format!(
+                "The VM gets a virtio disk and network adapter, with virtio-win {version} in its tools drive: in Windows Setup, choose Load driver and pick the vioscsi folder to see the disk, then NetKVM for the network."
+            ),
+            None => "This computer has no virtio-win ISO, so the VM gets a SATA disk and an e1000e network adapter, which Windows has drivers for. Install virtio-win with craft-launcher for the faster virtio devices.".into(),
+        })
     }
 
     /// What Create runs, or why it can't run yet.
@@ -196,6 +220,9 @@ impl NewVmForm {
                             }
                         },
                     );
+                    if let Some(note) = self.windows_note() {
+                        Text::new(note).shade(Shade::Faint).show(ui);
+                    }
                     TextField::new("Memory (MiB)", Bind::bound(&mut self.memory_mib)).show(ui);
                     TextField::new("Processors", Bind::bound(&mut self.cpus)).show(ui);
                     TextField::new("Disk size (GiB)", Bind::bound(&mut self.disk_gib)).show(ui);
@@ -297,6 +324,27 @@ mod tests {
         assert_eq!(arguments(&form)["iso"], "/isos/debian.iso");
         form.memory_mib = "lots".into();
         assert!(form.accept().unwrap_err().contains("memory"));
+    }
+
+    #[test]
+    fn windows_guests_are_told_which_devices_they_get() {
+        let mut form = form();
+        assert_eq!(form.windows_note(), None);
+        form.guest = "windows".into();
+        assert!(
+            form.windows_note()
+                .unwrap()
+                .contains("SATA disk and an e1000e")
+        );
+        let mut form = NewVmForm::new(Ok(json!({"virtio_win": {"version": "0.1.285"}})));
+        form.guest = "windows".into();
+        let note = form.windows_note().unwrap();
+        assert!(
+            note.contains("virtio-win 0.1.285") && note.contains("Load driver"),
+            "{note}"
+        );
+        let missing = NewVmForm::new(Ok(json!({"virtio_win": {"missing": "None."}})));
+        assert_eq!(missing.virtio_win, None);
     }
 
     #[test]

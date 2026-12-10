@@ -86,6 +86,80 @@ fn create_writes_a_bundle_with_sensible_defaults() {
 }
 
 #[test]
+fn windows_vms_get_virtio_devices_only_with_virtio_win() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    // A stand-in qemu-img that makes the file it is asked for.
+    let qemu_img = dir.path().join("qemu-img");
+    std::fs::write(
+        &qemu_img,
+        "#!/bin/sh\nfor a; do file=$prev; prev=$a; done\n: > \"$file\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&qemu_img, std::fs::Permissions::from_mode(0o755)).unwrap();
+    engine.host.qemu_img = Some(qemu_img);
+    let spec_of = |engine: &mut Engine, name: &str| {
+        let made = registry
+            .run(
+                engine,
+                "vm.create",
+                &args(json!({"folder": dir.path().to_str().unwrap(), "name": name,
+                             "guest": "windows", "disk-gib": 64})),
+            )
+            .unwrap();
+        let info = registry
+            .run(engine, "vm.info", &args(json!({"bundle": made["bundle"]})))
+            .unwrap();
+        (made, info["spec"].clone())
+    };
+
+    // Without virtio-win: devices Windows has drivers for, and why.
+    let (made, spec) = spec_of(&mut engine, "Plain");
+    assert_eq!(spec["disks"][0]["bus"], "sata", "{spec}");
+    assert_eq!(spec["nics"][0]["model"], "e1000e");
+    assert_eq!(spec.get("tools_at_start"), None, "written only when set");
+    assert!(
+        made["note"].as_str().unwrap().contains("no virtio-win"),
+        "{made}"
+    );
+
+    // With it: virtio devices, and virtio-win in the tools drive at start.
+    engine.host.virtio_win = Ok(engine::guest_tools::VirtioWin {
+        path: dir.path().join("virtio-win.iso"),
+        version: [0, 1, 285],
+        installer: true,
+    });
+    let (made, spec) = spec_of(&mut engine, "Virtio");
+    assert_eq!(spec["disks"][0]["bus"], "virtio-scsi", "{spec}");
+    assert_eq!(spec["nics"][0]["model"], "virtio-net");
+    assert_eq!(spec["tools_at_start"], true);
+    assert_eq!(made.get("note"), None);
+
+    // Other guests are as before, whatever the host has.
+    let made = registry
+        .run(
+            &mut engine,
+            "vm.create",
+            &args(
+                json!({"folder": dir.path().to_str().unwrap(), "name": "Linux",
+                         "guest": "linux", "disk-gib": 8}),
+            ),
+        )
+        .unwrap();
+    let info = registry
+        .run(
+            &mut engine,
+            "vm.info",
+            &args(json!({"bundle": made["bundle"]})),
+        )
+        .unwrap();
+    assert_eq!(info["spec"]["disks"][0]["bus"], "virtio-scsi");
+    assert_eq!(info["spec"].get("tools_at_start"), None);
+}
+
+#[test]
 fn two_vms_get_different_ids_and_macs() {
     let dir = TempDir::new().unwrap();
     let registry = Registry::default();

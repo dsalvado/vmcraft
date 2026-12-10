@@ -111,7 +111,7 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         "guest",
         ParamKind::Choice(GUESTS),
         "linux",
-        "The guest operating system family.",
+        "The guest operating system family. A Windows VM gets virtio devices, with virtio-win in its tools drive at start, when this host has virtio-win; else a SATA disk and an e1000e adapter.",
     ),
     ParamSpec::with_default(
         "memory-mib",
@@ -685,13 +685,22 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         image_format(image).map_err(CommandError::failed)?;
     }
     let id = Uuid::new_v4();
+    // Windows has no virtio drivers of its own: with virtio-win on the host it goes in
+    // the tools drive at start, where Setup's "Load driver" finds them; without it the
+    // VM gets devices Windows has drivers for.
+    let windows_virtio = guest == GuestFamily::Windows && engine.host.virtio_win.is_ok();
+    let plain = guest == GuestFamily::Windows && !windows_virtio;
 
     let mut disks = Vec::new();
     if disk_gib > 0 || disk_image.is_some() {
         disks.push(Disk {
             id: "disk0".into(),
             file: spec::BundlePath::new("disks/disk0.qcow2").map_err(CommandError::failed)?,
-            bus: DiskBus::VirtioScsi,
+            bus: if plain {
+                DiskBus::Sata
+            } else {
+                DiskBus::VirtioScsi
+            },
             report_ssd: SsdReport::Automatic,
             discard: true,
             boot_order: Some(1),
@@ -727,8 +736,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         }],
         nics: vec![Nic {
             id: "net0".into(),
-            // Windows has no virtio drivers until the guest tools are installed.
-            model: if guest == GuestFamily::Windows {
+            model: if plain {
                 NicModel::E1000e
             } else {
                 NicModel::VirtioNet
@@ -743,6 +751,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         microphone: false,
         template: false,
         displays: 1,
+        tools_at_start: windows_virtio,
     };
 
     // The folder is made when missing, such as the New VM form's default (~/vmcraft).
@@ -771,8 +780,15 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         let _ = std::fs::remove_dir_all(&root);
         return Err(CommandError::failed(e));
     }
-    Ok(library::add_made(engine, &bundle, made(&root, id)))
+    let mut result = made(&root, id);
+    if plain {
+        result.insert("note".into(), json!(STANDARD_DEVICES));
+    }
+    Ok(library::add_made(engine, &bundle, result))
 }
+
+/// Why a Windows VM made without virtio-win has a SATA disk and an e1000e adapter.
+pub const STANDARD_DEVICES: &str = "This computer has no virtio-win ISO, so the VM gets a SATA disk and an e1000e network adapter, which Windows has drivers for. With virtio-win (installed with craft-launcher), new Windows VMs get the faster virtio disk and adapter, with their drivers in the tools drive for Setup.";
 
 /// A locally administered MAC in QEMU's 52:54:00 range, from the VM's random id.
 fn new_mac(id: &Uuid) -> Result<MacAddress, CommandError> {
@@ -974,10 +990,49 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
             json!({"id": id, "pid": pid, "resumed": true}),
         ));
     }
-    let vm = launcher::start_with(&bundle, &engine.host, devices).map_err(CommandError::failed)?;
+    let mut vm =
+        launcher::start_with(&bundle, &engine.host, devices).map_err(CommandError::failed)?;
     let pid = vm.pid();
+    let tools = tools_at_start(&engine.host, bundle.spec(), &mut vm);
     engine.insert_running(id, vm);
-    Ok(with_warnings(json!({"id": id, "pid": pid})))
+    let mut result = with_warnings(json!({"id": id, "pid": pid}));
+    if let (Some(why), Some(object)) = (tools, result.as_object_mut()) {
+        let warnings = object.entry("warnings").or_insert_with(|| json!([]));
+        if let Some(list) = warnings.as_array_mut() {
+            list.push(json!(why));
+        }
+    }
+    Ok(result)
+}
+
+/// The tools disk for a guest: the host's virtio-win ISO for Windows, the Linux and BSD
+/// tools disk for others.
+fn tools_iso(host: &crate::host::Host, windows: bool) -> Result<std::path::PathBuf, String> {
+    if windows {
+        host.virtio_win
+            .as_ref()
+            .map(|iso| iso.path.clone())
+            .map_err(Clone::clone)
+    } else {
+        crate::guest_tools::write_unix_tools(&host.runtime_root)
+    }
+}
+
+/// Puts the tools disk in a VM that starts with it ([`spec::VmSpec::tools_at_start`]);
+/// says why not when it can't. The VM runs either way.
+fn tools_at_start(
+    host: &crate::host::Host,
+    spec: &spec::VmSpec,
+    vm: &mut launcher::RunningVm,
+) -> Option<String> {
+    if !spec.tools_at_start || crate::cmdline::tools_drive(spec).is_err() {
+        return None;
+    }
+    let windows = spec.guest.family == GuestFamily::Windows;
+    tools_iso(host, windows)
+        .and_then(|iso| vm.insert_tools(&iso).map_err(|e| e.to_string()))
+        .err()
+        .map(|why| format!("The guest tools disk isn't in the tools drive: {why}"))
 }
 
 fn shut_down(engine: &mut Engine, params: &Params) -> Output {
@@ -1444,6 +1499,18 @@ fn tools(engine: &mut Engine, params: &Params) -> Output {
         .tools_seen()
         .map(|seen| assess(seen, windows, virtio_win))
         .unwrap_or_else(|| Report::new(ToolsState::Unknown, "The guest agent said nothing."));
+    if matches!(report.state, ToolsState::Installed | ToolsState::Outdated)
+        && bundle.spec().tools_at_start
+    {
+        // The drivers are in: later starts need no tools disk. Best effort; it is
+        // tried again at the next report.
+        let mut bundle = bundle;
+        if let Ok(_lock) = bundle.lock() {
+            let mut spec = bundle.spec().clone();
+            spec.tools_at_start = false;
+            let _ = bundle.save_spec(spec);
+        }
+    }
     Ok(with_install(report.to_json()))
 }
 
