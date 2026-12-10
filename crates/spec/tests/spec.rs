@@ -384,3 +384,28 @@ fn port_forwards_are_checked() {
         .is_ok()
     );
 }
+
+#[test]
+fn virtio_devices_replace_plain_ones_when_chosen() {
+    let mut spec = VmSpec::from_json(V1_WINDOWS_11).unwrap();
+    assert!(spec.has_plain_devices(), "VGA and an e1000e adapter");
+    let mac = spec.nics[0].mac;
+    spec.virtio_at_next_start = true;
+    let text = spec.to_json().unwrap();
+    assert!(text.contains("virtio_at_next_start"));
+    assert!(!text.contains("\"virtio_gpu\""), "written only when set");
+    spec.switch_to_virtio();
+    assert!(spec.virtio_gpu && !spec.virtio_at_next_start);
+    assert_eq!(spec.nics[0].model, NicModel::VirtioNet);
+    assert_eq!(spec.nics[0].mac, mac);
+    assert!(!spec.has_plain_devices());
+    let back = VmSpec::from_json(&spec.to_json().unwrap()).unwrap();
+    assert_eq!(back, spec);
+
+    // Linux guests have virtio-vga already: only the e1000e adapter is plain.
+    let mut linux = VmSpec::from_json(V2_LINUX_SERVER).unwrap();
+    assert!(linux.has_plain_devices());
+    linux.switch_to_virtio();
+    assert!(!linux.virtio_gpu, "virtio-vga already");
+    assert!(!linux.has_plain_devices());
+}

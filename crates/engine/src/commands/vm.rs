@@ -66,6 +66,15 @@ const TOOLS_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const VIRTIO_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::optional(
+        "on",
+        ParamKind::Bool,
+        "Choose virtio devices (true, the default), or take the choice back (false).",
+    ),
+];
+
 const TOOLS_DISK_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::optional(
@@ -469,6 +478,15 @@ pub fn commands() -> Vec<Command> {
             enabled: when_running,
             implementation: Implementation::Ready(install_tools),
         },
+        Command {
+            id: "vm.use-virtio-devices",
+            label: "Use Virtio Devices",
+            description: "Gives the VM virtio devices from its next start (not a resume): a virtio-gpu display, which resizes with the window, in place of the standard VGA, and virtio-net in place of each e1000e adapter (same MAC and network). For guests whose virtio drivers are in, as vm.tools says (virtio_devices: offered). With on false, takes the choice back.",
+            shortcut: None,
+            params: VIRTIO_PARAMS,
+            enabled: when_not_template,
+            implementation: Implementation::Ready(use_virtio_devices),
+        },
     ]
 }
 
@@ -511,6 +529,12 @@ pub(super) fn not_template(arguments: &Map<String, Value>) -> Result<(), String>
     } else {
         Ok(())
     }
+}
+
+/// Not a template: running or not, since a choice for the next start can be made any
+/// time.
+fn when_not_template(_: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+    not_template(arguments)
 }
 
 /// Stopped, and not a template.
@@ -752,6 +776,8 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         template: false,
         displays: 1,
         tools_at_start: windows_virtio,
+        virtio_gpu: false,
+        virtio_at_next_start: false,
     };
 
     // The folder is made when missing, such as the New VM form's default (~/vmcraft).
@@ -873,7 +899,7 @@ fn set_displays(engine: &mut Engine, params: &Params) -> Output {
     let mut spec = bundle.spec().clone();
     if count > 1 && !crate::cmdline::multihead(&spec) {
         return Err(CommandError::Disabled(
-            "This VM's display is the standard VGA, which has one head: Windows and other guests get virtio-gpu, and so more displays, with vmcraft's guest tools.".into(),
+            "This VM's display has one head: the standard VGA has one, and Windows' virtio-gpu driver shows one display.".into(),
         ));
     }
     spec.displays = count;
@@ -960,7 +986,7 @@ fn verify(engine: &mut Engine, params: &Params) -> Output {
 }
 
 fn power_on(engine: &mut Engine, params: &Params) -> Output {
-    let (bundle, _) = open_repaired(engine, params)?;
+    let (mut bundle, _) = open_repaired(engine, params)?;
     let id = bundle.spec().id;
     if engine.is_running(&id) {
         return Err(CommandError::Disabled("The VM is already running.".into()));
@@ -989,6 +1015,13 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
         return Ok(with_warnings(
             json!({"id": id, "pid": pid, "resumed": true}),
         ));
+    }
+    if bundle.spec().virtio_at_next_start {
+        // A fresh start: the virtio devices the user chose take over now.
+        let _lock = bundle.lock().map_err(CommandError::failed)?;
+        let mut spec = bundle.spec().clone();
+        spec.switch_to_virtio();
+        bundle.save_spec(spec).map_err(CommandError::failed)?;
     }
     let mut vm =
         launcher::start_with(&bundle, &engine.host, devices).map_err(CommandError::failed)?;
@@ -1499,6 +1532,12 @@ fn tools(engine: &mut Engine, params: &Params) -> Output {
         .tools_seen()
         .map(|seen| assess(seen, windows, virtio_win))
         .unwrap_or_else(|| Report::new(ToolsState::Unknown, "The guest agent said nothing."));
+    let mut value = report.to_json();
+    if let (Some(offer), Some(fields)) =
+        (virtio_offer(bundle.spec(), &report), value.as_object_mut())
+    {
+        fields.insert("virtio_devices".into(), json!(offer));
+    }
     if matches!(report.state, ToolsState::Installed | ToolsState::Outdated)
         && bundle.spec().tools_at_start
     {
@@ -1511,7 +1550,40 @@ fn tools(engine: &mut Engine, params: &Params) -> Output {
             let _ = bundle.save_spec(spec);
         }
     }
-    Ok(with_install(report.to_json()))
+    Ok(with_install(value))
+}
+
+/// Whether to offer virtio devices (`offered`), or say they come at the next start
+/// (`pending`): only to a guest whose virtio drivers were seen, while it still has
+/// devices chosen for guests without them.
+fn virtio_offer(spec: &spec::VmSpec, report: &crate::tools_status::Report) -> Option<&'static str> {
+    use crate::tools_status::ToolsState;
+    let drivers_in = spec.guest.family == GuestFamily::Windows
+        && matches!(report.state, ToolsState::Installed | ToolsState::Outdated)
+        && !report.drivers.is_empty();
+    if !drivers_in || !spec.has_plain_devices() {
+        None
+    } else if spec.virtio_at_next_start {
+        Some("pending")
+    } else {
+        Some("offered")
+    }
+}
+
+/// Chooses virtio devices for the VM's next start, or takes the choice back.
+fn use_virtio_devices(engine: &mut Engine, params: &Params) -> Output {
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let mut spec = bundle.spec().clone();
+    let on = params.flag("on").unwrap_or(true);
+    if on && !spec.has_plain_devices() {
+        return Err(CommandError::Disabled(
+            "The VM already has a virtio display and network adapters.".into(),
+        ));
+    }
+    spec.virtio_at_next_start = on;
+    bundle.save_spec(spec).map_err(CommandError::failed)?;
+    Ok(json!({"virtio_at_next_start": on}))
 }
 
 /// Puts the right tools disk in and, with a guest agent answering, runs its installer.
@@ -1739,6 +1811,35 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
+
+    #[test]
+    fn virtio_devices_are_offered_once_the_drivers_are_seen() {
+        use crate::tools_status::{Driver, Report, ToolsState};
+        let mut spec =
+            spec::VmSpec::from_json(include_str!("../../../spec/tests/data/v1-windows-11.json"))
+                .unwrap();
+        let mut report = Report::new(ToolsState::Installed, "");
+        assert_eq!(virtio_offer(&spec, &report), None, "no drivers seen");
+        report.drivers.push(Driver {
+            name: "VirtIO Serial Driver".into(),
+            version: "100.101.104.28500".into(),
+            build: Some(285),
+        });
+        assert_eq!(virtio_offer(&spec, &report), Some("offered"));
+        report.state = ToolsState::Outdated;
+        assert_eq!(virtio_offer(&spec, &report), Some("offered"));
+        spec.virtio_at_next_start = true;
+        assert_eq!(virtio_offer(&spec, &report), Some("pending"));
+        spec.switch_to_virtio();
+        assert_eq!(virtio_offer(&spec, &report), None, "switched");
+        let mut plain = spec.clone();
+        plain.virtio_gpu = false;
+        report.state = ToolsState::Missing;
+        assert_eq!(virtio_offer(&plain, &report), None, "tools missing");
+        report.state = ToolsState::Installed;
+        plain.guest.family = GuestFamily::Other;
+        assert_eq!(virtio_offer(&plain, &report), None, "Windows only");
+    }
 
     fn nic(network: NetworkAttachment) -> Nic {
         Nic {

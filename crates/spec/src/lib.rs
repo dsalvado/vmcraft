@@ -81,6 +81,16 @@ pub struct VmSpec {
     /// Written only when set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub tools_at_start: bool,
+    /// The display is virtio-gpu (virtio-vga, so firmware shows too) where the guest
+    /// would otherwise get the standard VGA: chosen for Windows guests once the virtio
+    /// drivers are in. Written only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub virtio_gpu: bool,
+    /// The user chose virtio devices ([`VmSpec::switch_to_virtio`]); the next fresh start
+    /// (not a resume, whose saved state needs the devices it was saved with) switches
+    /// them and clears this. Written only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub virtio_at_next_start: bool,
 }
 
 /// The guest operating system, used for defaults and guest-preparation profiles.
@@ -376,6 +386,32 @@ pub enum SpecError {
 }
 
 impl VmSpec {
+    /// Whether any device is one chosen for guests without virtio drivers: the
+    /// standard VGA on x86 (Linux and BSD guests already get virtio-vga) or an e1000e
+    /// adapter.
+    pub fn has_plain_devices(&self) -> bool {
+        let plain_display = self.arch == Arch::X86_64
+            && !self.virtio_gpu
+            && !matches!(self.guest.family, GuestFamily::Linux | GuestFamily::Bsd);
+        plain_display || self.nics.iter().any(|nic| nic.model == NicModel::E1000e)
+    }
+
+    /// Switches those devices to virtio ones: virtio-gpu, and virtio-net for every
+    /// e1000e adapter (keeping its MAC and network). Clears the pending choice.
+    pub fn switch_to_virtio(&mut self) {
+        if self.arch == Arch::X86_64
+            && !matches!(self.guest.family, GuestFamily::Linux | GuestFamily::Bsd)
+        {
+            self.virtio_gpu = true;
+        }
+        for nic in &mut self.nics {
+            if nic.model == NicModel::E1000e {
+                nic.model = NicModel::VirtioNet;
+            }
+        }
+        self.virtio_at_next_start = false;
+    }
+
     /// Reads a spec from JSON, upgrading an older version and validating every value.
     pub fn from_json(text: &str) -> Result<Self, SpecError> {
         if text.len() > MAX_SPEC_LEN {

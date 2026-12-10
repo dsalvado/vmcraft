@@ -889,6 +889,10 @@ impl Vmcraft {
             "vm.addresses" => self.refresh_network(),
             "vm.tools" => self.refresh_tools(),
             "vm.install-tools" => self.install_tools(&context),
+            "vm.use-virtio-devices" => {
+                self.run_backend(id, &context);
+                self.refresh_tools();
+            }
             "edit.copy-ip" => self.copy_ip(),
             _ if self.commands.get(id).is_some_and(|info| !info.local) => {
                 self.run_backend(id, &context)
@@ -1649,7 +1653,7 @@ impl Vmcraft {
             (_, _, None) => "State unknown",
         };
         let mut open_console = false;
-        let mut install = false;
+        let mut tools_action = None;
         Stack::new()
             .pad(Pad::Page)
             .gap(Gap::Stack)
@@ -1674,8 +1678,10 @@ impl Vmcraft {
                 if let Some(copy) = self.network_panel(ui) {
                     self.to_copy.push(copy);
                 }
-                if tab.running == Some(true) && self.tools_panel(ui) {
-                    install = true;
+                if tab.running == Some(true)
+                    && let Some(id) = self.tools_panel(ui)
+                {
+                    tools_action = Some(id);
                 }
                 Text::new("Devices").role(TypeRole::Title).show(ui);
                 Text::new("The device list comes with VM settings (M1).")
@@ -1687,8 +1693,8 @@ impl Vmcraft {
         if open_console {
             self.fire("vm.console");
         }
-        if install {
-            self.fire("vm.install-tools");
+        if let Some(id) = tools_action {
+            self.fire(id);
         }
     }
 }
@@ -1696,17 +1702,16 @@ impl Vmcraft {
 impl Vmcraft {
     /// The Guest tools panel: the badge, why, an install's progress, and Install or
     /// Update Guest Tools when that is what the VM needs. While the tools aren't seen
-    /// yet or an install runs, it looks again every few seconds. Returns whether the
-    /// button was pressed.
-    fn tools_panel(&mut self, ui: &mut Ui) -> bool {
+    /// yet or an install runs, it looks again every few seconds. Once the virtio drivers
+    /// are in, it offers Use Virtio Devices, or says they come at the next start.
+    /// Returns the command a button asked for.
+    fn tools_panel(&mut self, ui: &mut Ui) -> Option<&'static str> {
         let now = ui.input(|input| input.time);
         let bundle = self.current().map(|tab| tab.bundle.clone());
         if self.tools.as_ref().map(|panel| &panel.bundle) != bundle.as_ref() {
             self.refresh_tools();
         }
-        let Some(panel) = self.tools.as_mut() else {
-            return false;
-        };
+        let panel = self.tools.as_mut()?;
         let read_at = *panel.read_at.get_or_insert(now);
         let watch = panel.report.as_ref().is_ok_and(crate::tools::Report::watch);
         if watch {
@@ -1719,10 +1724,8 @@ impl Vmcraft {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(NETWORK_REFRESH));
         }
-        let Some(panel) = self.tools.as_ref() else {
-            return false;
-        };
-        let mut pressed = false;
+        let panel = self.tools.as_ref()?;
+        let mut pressed = None;
         Text::new("Guest tools").role(TypeRole::Title).show(ui);
         match &panel.report {
             Err(error) => {
@@ -1742,7 +1745,25 @@ impl Vmcraft {
                     && menus::shown(&self.commands, "vm.install-tools", self.preview)
                     && Button::new(label).show(ui).clicked()
                 {
-                    pressed = true;
+                    pressed = Some("vm.install-tools");
+                }
+                match report.virtio.as_deref() {
+                    Some("offered")
+                        if menus::shown(&self.commands, "vm.use-virtio-devices", self.preview) =>
+                    {
+                        Text::new(crate::tools::VIRTIO_OFFER)
+                            .shade(Shade::Muted)
+                            .show(ui);
+                        if Button::new("Use Virtio Devices").show(ui).clicked() {
+                            pressed = Some("vm.use-virtio-devices");
+                        }
+                    }
+                    Some("pending") => {
+                        Text::new(crate::tools::VIRTIO_PENDING)
+                            .shade(Shade::Muted)
+                            .show(ui);
+                    }
+                    _ => {}
                 }
             }
         }

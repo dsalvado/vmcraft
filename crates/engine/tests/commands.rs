@@ -160,6 +160,45 @@ fn windows_vms_get_virtio_devices_only_with_virtio_win() {
 }
 
 #[test]
+fn virtio_devices_are_chosen_for_the_next_start() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let windows = create(&registry, &mut engine, &dir, json!({"guest": "windows"}));
+    let vm = json!({"bundle": windows.to_str().unwrap()});
+    let run = |engine: &mut Engine, arguments: Value| {
+        registry.run(engine, "vm.use-virtio-devices", &args(arguments))
+    };
+    let spec = |engine: &mut Engine| {
+        registry.run(engine, "vm.info", &args(vm.clone())).unwrap()["spec"].clone()
+    };
+    assert_eq!(
+        run(&mut engine, vm.clone()).unwrap(),
+        json!({"virtio_at_next_start": true})
+    );
+    let chosen = spec(&mut engine);
+    assert_eq!(chosen["virtio_at_next_start"], true);
+    assert_eq!(
+        chosen["nics"][0]["model"], "e1000e",
+        "not until the next start"
+    );
+    let mut back = vm.clone();
+    back["on"] = json!(false);
+    run(&mut engine, back).unwrap();
+    assert_eq!(spec(&mut engine).get("virtio_at_next_start"), None);
+
+    // A Linux VM has virtio devices already.
+    let linux = create(
+        &registry,
+        &mut engine,
+        &dir,
+        json!({"guest": "linux", "name": "Linux"}),
+    );
+    let refused = run(&mut engine, json!({"bundle": linux.to_str().unwrap()})).unwrap_err();
+    assert!(matches!(refused, CommandError::Disabled(_)), "{refused}");
+}
+
+#[test]
 fn two_vms_get_different_ids_and_macs() {
     let dir = TempDir::new().unwrap();
     let registry = Registry::default();

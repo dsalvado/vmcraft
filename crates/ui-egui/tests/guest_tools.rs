@@ -1,6 +1,6 @@
 //! The summary page's Guest tools panel: the badge, Install Guest Tools while the tools
 //! are missing, the install's progress read again every few seconds, and Update Guest
-//! Tools when they are out of date.
+//! Tools when they are out of date; Use Virtio Devices once the drivers are in.
 
 // This whole file is test code; clippy.toml's test exemptions only cover #[test] fns.
 #![allow(
@@ -28,6 +28,7 @@ struct Guest {
     install: Result<Value, String>,
     installs: usize,
     reads: usize,
+    chosen: usize,
 }
 
 struct Canned {
@@ -55,6 +56,12 @@ impl Backend for Canned {
             "vm.install-tools" => {
                 guest.installs += 1;
                 guest.install.clone()
+            }
+            "vm.use-virtio-devices" => {
+                assert_eq!(arguments["bundle"], BUNDLE);
+                guest.chosen += 1;
+                guest.tools["virtio_devices"] = json!("pending");
+                Ok(json!({"virtio_at_next_start": true}))
             }
             other => Err(format!("{other} isn't canned")),
         }
@@ -90,6 +97,7 @@ fn missing_tools_are_installed_and_followed() {
         install: Ok(json!({"install": "started", "tools_disk": "/run/tools.iso"})),
         installs: 0,
         reads: 0,
+        chosen: 0,
     }));
     let (app, mut fixture) = window(&guest);
     assert!(fixture.by_label("Guest tools: not installed").is_some());
@@ -139,6 +147,7 @@ fn out_of_date_tools_offer_an_update_and_failures_are_said() {
         install: Err("No virtio-win ISO was found.".into()),
         installs: 0,
         reads: 0,
+        chosen: 0,
     }));
     let (app, mut fixture) = window(&guest);
     assert!(fixture.by_label("Guest tools: out of date").is_some());
@@ -164,4 +173,22 @@ fn out_of_date_tools_offer_an_update_and_failures_are_said() {
             .is_some();
     assert!(said, "{notes:?}");
     assert!(app.borrow().tools_report().is_some());
+}
+
+#[test]
+fn virtio_devices_are_offered_once_the_drivers_are_in() {
+    let guest = Rc::new(RefCell::new(Guest {
+        tools: json!({"state": "installed", "virtio_devices": "offered"}),
+        install: Err("unused".into()),
+        installs: 0,
+        reads: 0,
+        chosen: 0,
+    }));
+    let (_app, mut fixture) = window(&guest);
+    assert!(fixture.by_label("Install Guest Tools").is_none());
+    let choose = fixture.by_label("Use Virtio Devices").unwrap();
+    fixture.click(&choose).idle(2);
+    assert_eq!(guest.borrow().chosen, 1);
+    assert!(fixture.by_label("Use Virtio Devices").is_none(), "chosen");
+    assert!(fixture.by_label(ui_egui::tools::VIRTIO_PENDING).is_some());
 }

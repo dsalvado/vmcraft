@@ -727,6 +727,14 @@ Without virtio-win, `vm.create` gives a Windows VM a SATA disk and an e1000e ada
 which Windows has drivers for, and says why (`note`; the New VM form says it before
 Create).
 
+Once the virtio drivers are in (M4.7), `vm.tools` offers better devices to a Windows
+VM that still has the standard VGA or an e1000e adapter (`virtio_devices: offered`).
+`vm.use-virtio-devices` only records the choice (`VmSpec::virtio_at_next_start`). The
+next fresh start applies it before launching (`VmSpec::switch_to_virtio`: `virtio_gpu`,
+shown as virtio-vga with one head, and virtio-net in place of e1000e, keeping each MAC
+and network). A resume never does: a saved state loads only into the devices it was
+saved with, and a suspended VM's spec isn't changed under it.
+
 Linux and BSD guests get vmcraft's own tools disk (`vm.tools-disk` with `linux`, M4.3).
 `guest_tools::unix_tools_image` builds it with the seed crate's ISO writer: label
 `<name>-tools`, holding `INSTALL.SH`, `README.TXT` and `VERSION` (plain ISO 9660 names,

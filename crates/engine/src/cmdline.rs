@@ -385,7 +385,9 @@ pub fn display_heads(spec: &VmSpec) -> u8 {
 
 /// The display device and pointing devices. virtio-vga (VGA-compatible, so firmware
 /// and installers show too) for Linux and BSD guests; the standard VGA for Windows and
-/// others until M4 installs virtio-gpu drivers; virtio-gpu on Arm, which has no VGA. A
+/// others until the user chooses virtio-gpu once the drivers are in
+/// ([`VmSpec::virtio_gpu`], M4.7), when they get virtio-vga too (with one head: the
+/// Windows driver shows one display); virtio-gpu on Arm, which has no VGA. A
 /// USB tablet gives absolute pointing, so the guest's pointer follows the host's; Arm
 /// gets a USB keyboard too, having no PS/2.
 ///
@@ -399,6 +401,7 @@ fn display(args: &mut Args, launch: &Launch<'_>) {
     let device = match (spec.arch, &spec.guest.family) {
         (Arch::Aarch64, _) => "virtio-gpu-pci",
         (Arch::X86_64, GuestFamily::Linux | GuestFamily::Bsd) => "virtio-vga",
+        (Arch::X86_64, _) if spec.virtio_gpu => "virtio-vga",
         (Arch::X86_64, _) => "VGA",
     };
     let heads = display_heads(spec);
@@ -1166,6 +1169,16 @@ mod tests {
         );
         assert_eq!(display("bsd", true).1.as_deref(), Some("virtio-vga"));
         assert_eq!(display("windows", true).1.as_deref(), Some("VGA"));
+        // Windows with virtio-gpu chosen: virtio-vga, one head whatever the spec asks.
+        let mut spec = spec_with(|v| v["guest"]["family"] = json!("windows"));
+        spec.virtio_gpu = true;
+        spec.displays = 3;
+        let args = args_for(&spec, &firmware(true), Accel::Kvm).unwrap();
+        let devices = json_values(&args, "-device");
+        let gpu = devices.iter().find(|d| d["id"] == DISPLAY_DEVICE).unwrap();
+        assert_eq!(gpu["driver"], "virtio-vga");
+        assert!(gpu.get("max_outputs").is_none());
+        assert_eq!(display_heads(&spec), 1);
         // Without the D-Bus display: headless, with the same devices, so a saved state
         // still loads once it is installed.
         assert_eq!(

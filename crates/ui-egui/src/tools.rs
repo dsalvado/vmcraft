@@ -22,7 +22,14 @@ pub struct Report {
     pub state: String,
     pub why: Option<String>,
     pub install: Option<Install>,
+    /// Virtio devices: `offered` once the drivers are in, `pending` once chosen.
+    pub virtio: Option<String>,
 }
+
+/// What the panel says when it offers virtio devices.
+pub const VIRTIO_OFFER: &str = "The virtio drivers are in: the VM can have a virtio display, which resizes with the window, and a faster virtio network adapter, from its next start.";
+/// What it says once they are chosen.
+pub const VIRTIO_PENDING: &str = "Virtio devices from the next start: shut the VM down and start it again (a suspended VM resumes with the devices it has).";
 
 fn text(value: &Value, key: &str) -> Option<String> {
     value
@@ -50,6 +57,7 @@ pub fn read(value: &Value) -> Report {
         state: text(value, "state").unwrap_or_else(|| "unknown".into()),
         why: text(value, "why"),
         install,
+        virtio: text(value, "virtio_devices"),
     }
 }
 
@@ -142,6 +150,13 @@ mod tests {
         let odd = read(&json!({"state": 7, "why": "x".repeat(5000)}));
         assert_eq!(odd.badge(), "Guest tools: unknown");
         assert_eq!(odd.why.unwrap().len(), MAX_TEXT);
+    }
+
+    #[test]
+    fn virtio_devices_are_read() {
+        let offered = read(&json!({"state": "installed", "virtio_devices": "offered"}));
+        assert_eq!(offered.virtio.as_deref(), Some("offered"));
+        assert_eq!(read(&json!({"state": "installed"})).virtio, None);
     }
 
     #[test]

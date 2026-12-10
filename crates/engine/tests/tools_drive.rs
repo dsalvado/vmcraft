@@ -150,5 +150,19 @@ fn guest_tools_go_in_and_out_of_a_running_vm() {
     let said = run(&mut engine, "vm.tools", vm.clone()).unwrap();
     assert_eq!(said["state"], "missing", "{said}");
     assert!(Bundle::open(bundle.root()).unwrap().spec().tools_at_start);
+
+    // Virtio devices chosen while it runs take over at the next start, not before.
+    let mut choose = vm.clone();
+    choose["on"] = json!(true);
+    run(&mut engine, "vm.use-virtio-devices", choose).unwrap();
+    let spec = Bundle::open(bundle.root()).unwrap().spec().clone();
+    assert!(spec.virtio_at_next_start && !spec.virtio_gpu);
+    run(&mut engine, "vm.power-off", vm.clone()).unwrap();
+    run(&mut engine, "vm.power-on", vm.clone()).unwrap();
+    let spec = Bundle::open(bundle.root()).unwrap().spec().clone();
+    assert!(spec.virtio_gpu && !spec.virtio_at_next_start);
+    assert_eq!(spec.nics[0].model, spec::NicModel::VirtioNet);
+    let status = run(&mut engine, "vm.status", vm.clone()).unwrap();
+    assert_eq!(status["running"], true, "{status}");
     run(&mut engine, "vm.power-off", vm).unwrap();
 }
