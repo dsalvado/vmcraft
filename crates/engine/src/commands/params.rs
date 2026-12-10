@@ -145,6 +145,8 @@ impl ParamKind {
 #[derive(Debug, Clone)]
 pub struct Params {
     values: Map<String, Value>,
+    /// The arguments the caller gave, as opposed to defaults filled in.
+    given: Vec<String>,
 }
 
 impl Params {
@@ -160,10 +162,12 @@ impl Params {
             }
         }
         let mut values = Map::new();
+        let mut given = Vec::new();
         for spec in specs {
             match arguments.get(spec.name) {
                 Some(value) => match spec.kind.check(spec.name, value) {
                     Ok(()) => {
+                        given.push(spec.name.to_owned());
                         values.insert(spec.name.into(), value.clone());
                     }
                     Err(problem) => problems.push(problem),
@@ -177,10 +181,15 @@ impl Params {
             }
         }
         if problems.is_empty() {
-            Ok(Self { values })
+            Ok(Self { values, given })
         } else {
             Err(problems)
         }
+    }
+
+    /// Whether the caller gave `name`, rather than it taking its default.
+    pub fn given(&self, name: &str) -> bool {
+        self.given.iter().any(|given| given == name)
     }
 
     /// The checked values, with defaults filled in.

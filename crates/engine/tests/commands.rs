@@ -199,6 +199,73 @@ fn virtio_devices_are_chosen_for_the_next_start() {
 }
 
 #[test]
+fn an_os_from_the_catalog_fills_what_isnt_given() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let listed = registry
+        .run(&mut engine, "catalog.list", &Map::new())
+        .unwrap();
+    let oses = listed["oses"].as_array().unwrap();
+    assert!(oses.iter().any(|os| os["id"] == "windows-11"));
+
+    let spec_of = |engine: &mut Engine, bundle: &PathBuf| {
+        registry
+            .run(engine, "vm.info", &args(json!({"bundle": bundle})))
+            .unwrap()["spec"]
+            .clone()
+    };
+    // The catalog's defaults, but the disk size given (no qemu-img here).
+    let windows = create(
+        &registry,
+        &mut engine,
+        &dir,
+        json!({"name": "Win", "os": "windows-11", "memory-mib": 6144}),
+    );
+    let spec = spec_of(&mut engine, &windows);
+    assert_eq!(
+        spec["guest"],
+        json!({"family": "windows", "variant": "windows-11"})
+    );
+    assert_eq!(spec["cpu"]["count"], 4);
+    assert_eq!(spec["memory_mib"], 6144, "given, so kept");
+    assert_eq!(spec["tpm"], true);
+    assert_eq!(
+        spec["firmware"],
+        json!({"type": "uefi", "secure_boot": true})
+    );
+    assert_eq!(spec["disks"], json!([]), "disk-gib 0 was given");
+
+    // A Linux entry: its own defaults.
+    let debian = create(
+        &registry,
+        &mut engine,
+        &dir,
+        json!({"name": "Deb", "os": "debian-13"}),
+    );
+    let spec = spec_of(&mut engine, &debian);
+    assert_eq!(
+        spec["guest"],
+        json!({"family": "linux", "variant": "debian-13"})
+    );
+    assert_eq!(spec["memory_mib"], 2048);
+    assert_eq!(spec["tpm"], false);
+
+    let refused = registry
+        .run(
+            &mut engine,
+            "vm.create",
+            &args(json!({"folder": dir.path(), "name": "X", "os": "windows-95"})),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&refused, CommandError::BadArguments(problems) if problems[0].contains("catalog")),
+        "{refused:?}"
+    );
+    assert!(!dir.path().join("X.vmcraft").exists());
+}
+
+#[test]
 fn two_vms_get_different_ids_and_macs() {
     let dir = TempDir::new().unwrap();
     let registry = Registry::default();

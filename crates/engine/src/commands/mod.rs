@@ -13,6 +13,7 @@
 //! A command that isn't written yet is still listed, with the milestone it is planned
 //! for, so the UI shell can show it greyed out and the CLI and MCP can list it.
 
+mod catalog;
 mod clone;
 mod host;
 mod library;
@@ -118,6 +119,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(network::commands());
     commands.extend(library::commands());
     commands.extend(host::commands());
+    commands.extend(catalog::commands());
     commands.extend(release::commands());
     commands
 }

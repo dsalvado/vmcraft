@@ -208,7 +208,7 @@ here and tuned in M9.
 Order: M5.1 and M5.2 first; M5.3 then; M5.4 to M5.6 in order; M5.7 once M5.3 and M5.6
 are in; M5.8 and M5.9 last.
 
-Decisions (10 Dec 2026, proposed, for the user to confirm):
+Decisions (accepted 10 Dec 2026):
 
 - vmcraft downloads OS images itself (M5.2). This is new: until now it fetched nothing.
   Only from the URLs in its own catalog, over HTTPS, verified before use, never run. It

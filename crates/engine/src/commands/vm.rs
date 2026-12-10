@@ -116,6 +116,11 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         "The folder to create the VM's bundle in; made when missing.",
     ),
     ParamSpec::required("name", ParamKind::Text { max_len: 100 }, "The VM's name."),
+    ParamSpec::optional(
+        "os",
+        ParamKind::Text { max_len: 64 },
+        "An operating system from catalog.list, by id (such as debian-13): its family and defaults (guest, cpus, memory-mib, disk-gib, firmware, tpm) are used where those aren't given, and the spec records it.",
+    ),
     ParamSpec::with_default(
         "guest",
         ParamKind::Choice(GUESTS),
@@ -668,7 +673,23 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         .text("name")
         .ok_or_else(|| missing("name"))?
         .to_owned();
-    let guest = match params.text("guest") {
+    let os = match params.text("os") {
+        Some(id) => Some(crate::catalog::find(id).ok_or_else(|| {
+            CommandError::BadArguments(vec![format!(
+                "os {id:?} isn't in the catalog (catalog.list lists it)"
+            )])
+        })?),
+        None => None,
+    };
+    // The catalog's value where the caller gave none.
+    let from_os = |name: &str| os.filter(|_| !params.given(name));
+    let text = |name: &str, of_os: fn(&crate::catalog::Os) -> &'static str| {
+        from_os(name).map(of_os).or_else(|| params.text(name))
+    };
+    let integer = |name: &str, of_os: fn(&crate::catalog::Os) -> u64| {
+        from_os(name).map(of_os).or_else(|| params.integer(name))
+    };
+    let guest = match text("guest", |os| crate::catalog::family_name(os.family)) {
         Some("windows") => GuestFamily::Windows,
         Some("bsd") => GuestFamily::Bsd,
         Some("other") => GuestFamily::Other,
@@ -678,12 +699,12 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         .host
         .qemu_version
         .ok_or_else(|| CommandError::Failed("QEMU is not installed".into()))?;
-    let firmware = match params.text("firmware") {
+    let firmware = match text("firmware", |os| os.firmware) {
         Some("bios") => Firmware::Bios {},
         Some("uefi-secure-boot") => Firmware::Uefi { secure_boot: true },
         _ => Firmware::Uefi { secure_boot: false },
     };
-    let disk_gib = params.integer("disk-gib").unwrap_or(0);
+    let disk_gib = integer("disk-gib", |os| os.disk_gib).unwrap_or(0);
     let disk_image = params.path("disk-image");
     let cloud_init = params.flag("cloud-init").unwrap_or(false);
     if !cloud_init && params.text("guest-user").is_some() {
@@ -737,7 +758,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         name: name.clone(),
         guest: GuestOs {
             family: guest,
-            variant: None,
+            variant: os.map(|os| os.id.to_owned()),
         },
         arch: Arch::X86_64,
         machine: Machine {
@@ -745,13 +766,16 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             version: format!("{major}.{minor}"),
         },
         cpu: Cpu {
-            count: u32::try_from(params.integer("cpus").unwrap_or(2))
+            count: u32::try_from(integer("cpus", |os| os.cpus).unwrap_or(2))
                 .map_err(CommandError::failed)?,
             model: params.text("cpu-model").unwrap_or("host").to_owned(),
         },
-        memory_mib: params.integer("memory-mib").unwrap_or(2048),
+        memory_mib: integer("memory-mib", |os| os.memory_mib).unwrap_or(2048),
         firmware,
-        tpm: params.flag("tpm").unwrap_or(false),
+        tpm: from_os("tpm")
+            .map(|os| os.tpm)
+            .or_else(|| params.flag("tpm"))
+            .unwrap_or(false),
         disks,
         cdroms: vec![Cdrom {
             id: "cd0".into(),

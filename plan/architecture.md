@@ -1160,3 +1160,14 @@ there is nothing to ask it. The first privileged work (bridges, taps, nftables N
 VFIO) arrives with networking in M2, in a separate privileged helper or system agent;
 that is where each request will be checked against polkit actions, as the design doc
 describes. The systemd unit and install steps for the agent come with packaging.
+
+## Unattended installs
+
+`engine::catalog` (M5.1) is the OS catalog: a constant table compiled in, so it changes
+only with vmcraft's releases, and its URLs are the only ones vmcraft downloads from. Each
+`Os` has an id (stored as the spec's `guest.variant`), a family, architecture, defaults,
+and for Linux and BSD the publisher's cloud image (`CloudImage`: the image's HTTPS URL,
+the checksum file listing it, its hash and compression). Every entry also takes an ISO on
+this computer; Windows entries take only that. `catalog.list` reports it, and
+`vm.create`'s `os` fills the defaults the caller didn't give (`Params::given` tells
+given arguments from filled-in defaults).
