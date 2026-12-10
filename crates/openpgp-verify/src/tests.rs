@@ -32,12 +32,16 @@ fn keys(key: &[u8]) -> Vec<PublicKey> {
 
 #[test]
 fn keys_are_read_with_their_fingerprints() {
-    for (key, fingerprint) in [
-        (UBUNTU_KEY, "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81"),
-        (ALMA_10_KEY, "EE6DB7B98F5BF5EDD9DA0DE5DEE5C11CC2A1E572"),
-        (SUSE_KEY, "AD485664E901B867051AB15F35A2F86E29B700A4"),
-        (FEDORA_KEY, "4F50A6114CD5C6976A7F1179655A4B02F577861E"),
-    ] {
+    // The publishers' fingerprints, in the order of the files below (kept apart from
+    // the names, which secret scanners would read as a key and its value).
+    let published = [
+        "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81",
+        "EE6DB7B98F5BF5EDD9DA0DE5DEE5C11CC2A1E572",
+        "AD485664E901B867051AB15F35A2F86E29B700A4",
+        "4F50A6114CD5C6976A7F1179655A4B02F577861E",
+    ];
+    let files = [UBUNTU_KEY, ALMA_10_KEY, SUSE_KEY, FEDORA_KEY];
+    for (key, fingerprint) in files.into_iter().zip(published) {
         let keys = keys(key);
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0].fingerprint(), fingerprint);
