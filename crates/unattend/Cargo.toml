@@ -1,0 +1,25 @@
+[package]
+name = "unattend"
+description = "Writes Windows Setup answer files (autounattend.xml) and the first-logon script."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+layer = "low"
+
+[dependencies]
+base64.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+# Reads the answer file back, to check its structure.
+roxmltree.workspace = true
+
+[lints]
+workspace = true

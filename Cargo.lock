@@ -2498,6 +2498,7 @@ dependencies = [
  "switch",
  "tempfile",
  "thiserror 2.0.21",
+ "unattend",
  "ureq",
  "uuid",
  "vm-core",
@@ -6784,6 +6785,17 @@ dependencies = [
  "vm-core",
  "vt100",
  "zbus",
+]
+
+[[package]]
+name = "unattend"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "getrandom 0.3.4",
+ "roxmltree",
+ "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

@@ -18,6 +18,7 @@ publish = false
 vm-core = { path = "crates/vm-core" }
 release-verify = { path = "crates/release-verify" }
 openpgp-verify = { path = "crates/openpgp-verify" }
+unattend = { path = "crates/unattend" }
 spec = { path = "crates/spec" }
 bundle = { path = "crates/bundle" }
 qmp = { path = "crates/qmp" }
@@ -56,6 +57,7 @@ rustls-native-certs = "0.8"
 lzma-rs = "0.3"
 # Random bytes for new SSH keys.
 getrandom = "0.3"
+roxmltree = "0.21"
 zeroize = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

@@ -44,6 +44,7 @@ pub mod tools_install;
 pub mod tools_status;
 #[cfg(unix)]
 pub mod transfer;
+pub mod windows_install;
 
 #[cfg(unix)]
 pub use engine_state::Engine;

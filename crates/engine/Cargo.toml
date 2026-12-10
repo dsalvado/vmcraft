@@ -44,6 +44,8 @@ rustls-native-certs.workspace = true
 sha2.workspace = true
 # The publishers' signatures over their checksum files (M5.2b).
 openpgp-verify.workspace = true
+# Windows answer files (M5.4).
+unattend.workspace = true
 lzma-rs.workspace = true
 
 [lints]

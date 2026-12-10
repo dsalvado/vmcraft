@@ -1202,6 +1202,15 @@ which `seed::user_data` writes with `write_files` (base64, `/var/tmp`, since nua
 makes no folders) and runs with `runcmd`, deleting it after. A clone's seed has
 `install_tools` off.
 
+Windows answers (M5.4): the `unattend` crate (low layer) writes `autounattend.xml`
+from `Answers` and the first-logon PowerShell script; `zones.rs` is generated from
+CLDR's `windowsZones.xml`. `engine::windows_install` builds the `Answers` for a VM
+from its spec (firmware, arch, catalog variant: edition and virtio-win driver folder),
+the user's `Choices`, the host's locale (`LC_ALL`, `LANG`) and time zone (`TZ`,
+`/etc/timezone`, `/etc/localtime`), and a password from `new_password`, which keeps it
+in the keyring as `windows-password-<vm id>`. `answer_files` gives the answer disk's
+files, which M5.5 writes.
+
 `engine::image_cache` (M5.2c) looks after the cached images: `list`, `move_all` (when
 the user chooses another image folder, `HostSettings::image_cache`, read by
 `Host::find_image_cache`; `Host::image_cache_default` is the folder used otherwise, kept
