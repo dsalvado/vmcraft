@@ -1191,6 +1191,14 @@ with SHA-256/384/512, RSA through ring) before any checksum is read, and of a
 clear-signed file reads only the signed text. A signature that fails is treated like a
 checksum file that couldn't be read: an image verified before stays usable, with a note.
 
+Catalog VMs (M5.3): `vm.create` with a Linux or BSD `os` and neither `iso` nor
+`disk-image` imports the image `download::cached` gives (or fails, naming
+`catalog.download`) and seeds it with `install_tools` set in the seed's `Config`.
+`cloud_init::write` then passes `guest_tools::install_script()` as a `seed::FirstBoot`,
+which `seed::user_data` writes with `write_files` (base64, `/var/tmp`, since nuageinit
+makes no folders) and runs with `runcmd`, deleting it after. A clone's seed has
+`install_tools` off.
+
 `engine::image_cache` (M5.2c) looks after the cached images: `list`, `move_all` (when
 the user chooses another image folder, `HostSettings::image_cache`, read by
 `Host::find_image_cache`; `Host::image_cache_default` is the folder used otherwise, kept

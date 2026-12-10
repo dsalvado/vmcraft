@@ -136,24 +136,56 @@ fn free_port() -> u16 {
 /// A running Debian cloud image with an SSH forward, logged in to once; `None` when
 /// the image isn't given.
 fn boot() -> Option<Lab> {
-    let image = std::env::var_os("VMCRAFT_TEST_CLOUD_IMAGE")?;
+    boot_as(false)
+}
+
+/// [`boot`]; with `catalog`, the image is put in a temporary image cache as the
+/// catalog's Debian 12 (it must be Debian 12's genericcloud image) and the VM is made
+/// from the catalog, as the New VM form will.
+fn boot_as(catalog: bool) -> Option<Lab> {
+    let image = PathBuf::from(std::env::var_os("VMCRAFT_TEST_CLOUD_IMAGE")?);
     let dir = TempDir::new().unwrap();
     let mut host = Host::detect();
     host.runtime_root = dir.path().join("run");
     host.library = dir.path().join("library.json");
     host.networks = dir.path().join("networks.json");
     host.secrets = Secrets::Folder(dir.path().join("secrets"));
+    // Never the real image cache or settings.
+    host.image_cache = dir.path().join("images");
+    host.image_cache_default = host.image_cache.clone();
+    host.image_cache_chosen = false;
+    host.settings = dir.path().join("settings.json");
+    let arguments = if catalog {
+        let os = engine::catalog::find("debian-12").unwrap();
+        let name = os.cloud_image.unwrap().file_name();
+        assert_eq!(image.file_name().unwrap().to_str(), Some(name));
+        let folder = host.image_cache.join(os.id);
+        fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(&image, folder.join(name)).unwrap();
+        let hash = {
+            use sha2::Digest as _;
+            sha2::Sha512::digest(fs::read(&image).unwrap())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        fs::write(
+            folder.join(format!("{name}.verified")),
+            format!("sha512:{hash}\n"),
+        )
+        .unwrap();
+        json!({"folder": dir.path(), "name": "Catalog Test", "os": "debian-12",
+               "disk-gib": 4, "memory-mib": 1024, "guest-user": "tester"})
+    } else {
+        json!({"folder": dir.path(), "name": "Tools Test",
+               "disk-image": image, "disk-gib": 4,
+               "memory-mib": 1024, "cpus": 2, "cpu-model": "host",
+               "firmware": "bios", "cloud-init": true, "guest-user": "tester"})
+    };
     let mut engine = Engine::new(host);
     let registry = Registry::default();
     let created = registry
-        .run(
-            &mut engine,
-            "vm.create",
-            &args(json!({"folder": dir.path(), "name": "Tools Test",
-                         "disk-image": PathBuf::from(image), "disk-gib": 4,
-                         "memory-mib": 1024, "cpus": 2, "cpu-model": "host",
-                         "firmware": "bios", "cloud-init": true, "guest-user": "tester"})),
-        )
+        .run(&mut engine, "vm.create", &args(arguments))
         .unwrap();
     let root = PathBuf::from(created["bundle"].as_str().unwrap());
     let port = free_port();
@@ -329,5 +361,124 @@ fn the_linux_tools_install_and_work_in_a_real_guest() {
         guest > before - 3.0 && guest < after + 3.0,
         "the guest's clock is {:.1} s off",
         guest - (before + after) / 2.0
+    );
+}
+
+/// M5.3: a VM made from the catalog's Debian 12 installs the tools at its first boot,
+/// with nothing asked of the user: the badge reads `installed` at vmcraft's version.
+#[test]
+#[ignore = "needs QEMU, ssh, Debian 12's cloud image in VMCRAFT_TEST_CLOUD_IMAGE and the internet; run with --ignored"]
+fn a_catalog_vm_installs_its_tools_at_first_boot() {
+    let Some(mut lab) = boot_as(true) else {
+        eprintln!("VMCRAFT_TEST_CLOUD_IMAGE is not set: skipped");
+        return;
+    };
+    let tools = lab.until("vm.tools", Duration::from_secs(600), |said| {
+        said["state"] == "installed"
+    });
+    let tools = match tools {
+        Ok(tools) => tools,
+        Err(_)
+            if !lab
+                .ssh("getent hosts deb.debian.org >/dev/null")
+                .status
+                .success() =>
+        {
+            eprintln!("the guest can't reach deb.debian.org through its NAT: skipped");
+            return;
+        }
+        Err(said) => {
+            let log = lab.ssh("sudo -n tail -n 30 /var/log/cloud-init-output.log");
+            panic!(
+                "never installed: {said}\n{}",
+                String::from_utf8_lossy(&log.stdout)
+            );
+        }
+    };
+    assert_eq!(
+        tools["tools_version"],
+        engine::guest_tools::TOOLS_VERSION,
+        "{tools}"
+    );
+    // The installer deleted itself.
+    lab.ssh_ok("test ! -e /var/tmp/guest-tools-install.sh");
+    // The catalog's defaults: UEFI, as Debian 12 is listed.
+    let spec = Bundle::open(&lab.root).unwrap();
+    assert_eq!(spec.spec().guest.variant.as_deref(), Some("debian-12"));
+}
+
+/// M5.3 on FreeBSD, from end to end: the catalog's FreeBSD 15.1 image is downloaded
+/// (xz, unpacked) into the image cache in `VMCRAFT_TEST_IMAGE_CACHE` (kept between runs),
+/// a VM is made from it, and nuageinit runs the tools installer at its first boot (pkg,
+/// the guest agent over virtio-console), until the badge reads `installed`. Watched
+/// through the guest agent alone: FreeBSD's base system has no sudo for SSH.
+#[test]
+#[ignore = "needs QEMU, the internet and an image cache folder in VMCRAFT_TEST_IMAGE_CACHE; run with --ignored"]
+fn a_catalog_freebsd_vm_installs_its_tools_at_first_boot() {
+    let Some(cache) = std::env::var_os("VMCRAFT_TEST_IMAGE_CACHE").map(PathBuf::from) else {
+        eprintln!("VMCRAFT_TEST_IMAGE_CACHE is not set: skipped");
+        return;
+    };
+    let dir = TempDir::new().unwrap();
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    host.secrets = Secrets::Folder(dir.path().join("secrets"));
+    host.image_cache = cache.clone();
+    host.image_cache_default = cache;
+    host.image_cache_chosen = false;
+    host.settings = dir.path().join("settings.json");
+    let mut engine = Engine::new(host);
+    let registry = Registry::default();
+    let os = json!({"os": "freebsd-15.1"});
+    registry
+        .run(&mut engine, "catalog.download", &args(os.clone()))
+        .unwrap();
+    // FreeBSD's server can be slow (about 120 KB/s from some places: 1.5 hours for
+    // its 634 MB); what was fetched is kept, so a later run resumes.
+    let end = Instant::now() + Duration::from_secs(2 * 60 * 60);
+    loop {
+        let all = registry
+            .run(&mut engine, "catalog.downloads", &args(json!({})))
+            .unwrap();
+        let state = all["downloads"][0].clone();
+        match state["state"].as_str() {
+            Some("done") => break,
+            Some("failed" | "cancelled") => panic!("{state}"),
+            _ => {}
+        }
+        assert!(Instant::now() < end, "not downloaded in 2 hours: {state}");
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    let created = registry
+        .run(
+            &mut engine,
+            "vm.create",
+            &args(
+                json!({"folder": dir.path(), "name": "FreeBSD Test", "os": "freebsd-15.1",
+                         "disk-gib": 8, "memory-mib": 2048, "guest-user": "tester"}),
+            ),
+        )
+        .unwrap();
+    assert_eq!(created["tools"], "at-first-boot");
+    let root = PathBuf::from(created["bundle"].as_str().unwrap());
+    let mut lab = Lab {
+        dir,
+        registry,
+        engine,
+        root,
+        port: 0,
+    };
+    lab.run("vm.power-on", json!({})).unwrap();
+    let tools = lab
+        .until("vm.tools", Duration::from_secs(900), |said| {
+            said["state"] == "installed"
+        })
+        .unwrap_or_else(|said| panic!("never installed: {said}"));
+    assert_eq!(
+        tools["tools_version"],
+        engine::guest_tools::TOOLS_VERSION,
+        "{tools}"
     );
 }

@@ -71,16 +71,31 @@ fn write(bundle: &Bundle, mut config: Config) -> Result<Config, CloudInitError> 
     config.check()?;
     let instance = uuid_text::Id::parse(&bundle.spec().id.to_string())
         .ok_or(seed::SeedError::Invalid("instance id"))?;
-    let image = seed::image(&config, &host_key.private, &instance)?;
+    let script = crate::guest_tools::install_script();
+    let first_boot = config.install_tools.then(|| seed::FirstBoot {
+        path: TOOLS_SCRIPT,
+        script: &script,
+    });
+    let image = seed::image(&config, &host_key.private, &instance, first_boot.as_ref())?;
     let text =
         serde_json::to_string_pretty(&config).map_err(|e| CloudInitError::Config(e.to_string()))?;
     bundle.write_seed(&image, &text)?;
     Ok(config)
 }
 
+/// Where the seed writes the guest tools installer: `/var/tmp`, which Linux and FreeBSD
+/// both have (nuageinit makes no folders). It is deleted once run.
+const TOOLS_SCRIPT: &str = "/var/tmp/guest-tools-install.sh";
+
 /// Gives `bundle` a seed: an account `user` that the user's key logs in to, and a host
-/// key of its own.
-pub fn seed_new(host: &Host, bundle: &Bundle, user: &str) -> Result<Config, CloudInitError> {
+/// key of its own; with `install_tools`, the guest tools are installed at the first boot
+/// from the guest's own packages (the tools disk's `install.sh`).
+pub fn seed_new(
+    host: &Host,
+    bundle: &Bundle,
+    user: &str,
+    install_tools: bool,
+) -> Result<Config, CloudInitError> {
     if !seed::valid_user(user) {
         return Err(CloudInitError::User(user.to_owned()));
     }
@@ -89,6 +104,7 @@ pub fn seed_new(host: &Host, bundle: &Bundle, user: &str) -> Result<Config, Clou
         hostname: seed::hostname_for(&bundle.spec().name),
         authorized_keys: vec![user_public_key(host)?],
         host_key: String::new(),
+        install_tools,
     };
     write(bundle, config)
 }
@@ -113,6 +129,8 @@ pub fn config_of(bundle: &Bundle) -> Result<Option<Config>, CloudInitError> {
 pub fn seed_clone(clone: &Bundle, source: Config) -> Result<Config, CloudInitError> {
     let config = Config {
         hostname: seed::hostname_for(&clone.spec().name),
+        // The clone's disk has them already.
+        install_tools: false,
         ..source
     };
     write(clone, config)

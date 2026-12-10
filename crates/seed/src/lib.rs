@@ -8,7 +8,11 @@
 //!   keeps the image's default account;
 //! - gives the guest an SSH host key vmcraft made ([`keys`]), so the key is known before
 //!   the first connection and the guest is always verified, never trusted on first use;
-//! - turns password logins over SSH off.
+//! - turns password logins over SSH off;
+//! - with [`FirstBoot`], runs a script as root once, at the end of the first boot (the
+//!   guest tools installer, for catalog images). It is written with `write_files`,
+//!   base64-encoded, and run by `runcmd`, which cloud-init and FreeBSD's nuageinit both
+//!   understand.
 //!
 //! Every value written into the YAML is checked first ([`Config::check`]): names,
 //! host names and keys are limited to characters that need no quoting.
@@ -42,6 +46,40 @@ pub struct Config {
     pub authorized_keys: Vec<String>,
     /// The guest's SSH host key, as a public key line.
     pub host_key: String,
+    /// Whether the seed installs the guest tools at the first boot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub install_tools: bool,
+}
+
+/// A script run as root once, at the end of the first boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstBoot<'a> {
+    /// Where it is written in the guest: an absolute path in a folder every guest has
+    /// (its folders aren't made), of letters, digits, `/`, `.`, `_` and `-`.
+    pub path: &'a str,
+    pub script: &'a str,
+}
+
+/// The longest first-boot script.
+pub const MAX_SCRIPT: usize = 64 << 10;
+
+impl FirstBoot<'_> {
+    fn check(&self) -> Result<(), SeedError> {
+        let path_ok = self.path.starts_with('/')
+            && self.path.len() <= 200
+            && !self.path.contains("..")
+            && self
+                .path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'));
+        if !path_ok {
+            return Err(SeedError::Invalid("first-boot script path"));
+        }
+        if self.script.is_empty() || self.script.len() > MAX_SCRIPT {
+            return Err(SeedError::Invalid("first-boot script"));
+        }
+        Ok(())
+    }
 }
 
 /// Whether `name` can be a guest account: a lowercase letter or `_`, then up to 31
@@ -133,9 +171,17 @@ pub mod uuid_text {
     }
 }
 
-/// The `user-data` file for `config`, with the host key's private half.
-pub fn user_data(config: &Config, host_private: &str) -> Result<Zeroizing<String>, SeedError> {
+/// The `user-data` file for `config`, with the host key's private half and the script
+/// to run at the first boot, if any.
+pub fn user_data(
+    config: &Config,
+    host_private: &str,
+    first_boot: Option<&FirstBoot<'_>>,
+) -> Result<Zeroizing<String>, SeedError> {
     config.check()?;
+    if let Some(first_boot) = first_boot {
+        first_boot.check()?;
+    }
     if !host_private.is_ascii() || keys::public_of(host_private, "check").is_err() {
         return Err(SeedError::Invalid("host private key"));
     }
@@ -156,6 +202,14 @@ pub fn user_data(config: &Config, host_private: &str) -> Result<Zeroizing<String
         text.push('\n');
     }
     text.push_str(&format!("  ed25519_public: {}\n", config.host_key));
+    if let Some(first_boot) = first_boot {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(first_boot.script);
+        let path = first_boot.path;
+        text.push_str(&format!(
+            "write_files:\n  - path: {path}\n    permissions: '0700'\n    encoding: b64\n    content: {encoded}\nruncmd:\n  - sh {path}; rm -f {path}\n"
+        ));
+    }
     Ok(text)
 }
 
@@ -164,8 +218,9 @@ pub fn image(
     config: &Config,
     host_private: &str,
     instance_id: &uuid_text::Id,
+    first_boot: Option<&FirstBoot<'_>>,
 ) -> Result<Zeroizing<Vec<u8>>, SeedError> {
-    let user_data = user_data(config, host_private)?;
+    let user_data = user_data(config, host_private, first_boot)?;
     let meta_data = meta_data(instance_id, &config.hostname);
     Ok(Zeroizing::new(iso::image(
         LABEL,
@@ -191,6 +246,7 @@ mod tests {
                 hostname: hostname_for("Web Server 2"),
                 authorized_keys: vec![user.public],
                 host_key: host.public.clone(),
+                install_tools: false,
             },
             host,
         )
@@ -199,7 +255,7 @@ mod tests {
     #[test]
     fn user_data_has_the_account_and_host_key() {
         let (config, host) = config();
-        let text = user_data(&config, &host.private).unwrap();
+        let text = user_data(&config, &host.private, None).unwrap();
         assert!(text.starts_with("#cloud-config\nhostname: web-server-2\n"));
         assert!(text.contains("  - name: dsal\n"));
         assert!(text.contains(&format!("      - {}\n", config.authorized_keys[0])));
@@ -214,7 +270,8 @@ mod tests {
             meta_data(&id, "web"),
             "instance-id: 123e4567-e89b-12d3-a456-426614174000\nlocal-hostname: web\n"
         );
-        assert!(image(&config, &host.private, &id).is_ok());
+        assert!(image(&config, &host.private, &id, None).is_ok());
+        assert!(!text.contains("runcmd"));
     }
 
     #[test]
@@ -225,20 +282,69 @@ mod tests {
                 user: user.into(),
                 ..config.clone()
             };
-            assert!(user_data(&bad, &host.private).is_err(), "{user}");
+            assert!(user_data(&bad, &host.private, None).is_err(), "{user}");
         }
         let bad = Config {
             authorized_keys: vec!["ssh-ed25519 AAAA\n- evil".into()],
             ..config.clone()
         };
-        assert!(user_data(&bad, &host.private).is_err());
+        assert!(user_data(&bad, &host.private, None).is_err());
         let bad = Config {
             authorized_keys: vec![],
             ..config.clone()
         };
-        assert!(user_data(&bad, &host.private).is_err());
-        assert!(user_data(&config, "not a key").is_err());
+        assert!(user_data(&bad, &host.private, None).is_err());
+        assert!(user_data(&config, "not a key", None).is_err());
         assert!(uuid_text::Id::parse("x\ninstance-id: y").is_none());
+    }
+
+    #[test]
+    fn a_first_boot_script_is_written_and_run_once() {
+        use base64::Engine as _;
+        let (config, host) = config();
+        let script = "#!/bin/sh\necho 'hi: there'\n";
+        let first = FirstBoot {
+            path: "/var/tmp/tools.sh",
+            script,
+        };
+        let text = user_data(&config, &host.private, Some(&first)).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(script);
+        assert!(text.ends_with(&format!(
+            "write_files:\n  - path: /var/tmp/tools.sh\n    permissions: '0700'\n    encoding: b64\n    content: {encoded}\nruncmd:\n  - sh /var/tmp/tools.sh; rm -f /var/tmp/tools.sh\n"
+        )));
+        // Paths that could break the YAML or the command, and empty or huge scripts.
+        for path in [
+            "tools.sh",
+            "/tmp/a b",
+            "/tmp/a;b",
+            "/tmp/a\nb",
+            "/tmp/../etc/x",
+            "",
+        ] {
+            let bad = FirstBoot { path, script };
+            assert!(
+                user_data(&config, &host.private, Some(&bad)).is_err(),
+                "{path:?}"
+            );
+        }
+        let huge = "x".repeat(MAX_SCRIPT + 1);
+        for script in ["", huge.as_str()] {
+            let bad = FirstBoot {
+                path: "/var/tmp/tools.sh",
+                script,
+            };
+            assert!(user_data(&config, &host.private, Some(&bad)).is_err());
+        }
+        // The settings record it, and older settings without it still read.
+        let with = Config {
+            install_tools: true,
+            ..config.clone()
+        };
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.contains("\"install_tools\":true"));
+        let old = serde_json::to_string(&config).unwrap();
+        assert!(!old.contains("install_tools"));
+        assert_eq!(serde_json::from_str::<Config>(&old).unwrap(), config);
     }
 
     #[test]

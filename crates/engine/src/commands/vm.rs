@@ -119,7 +119,7 @@ const CREATE_PARAMS: &[ParamSpec] = &[
     ParamSpec::optional(
         "os",
         ParamKind::Text { max_len: 64 },
-        "An operating system from catalog.list, by id (such as debian-13): its family and defaults (guest, cpus, memory-mib, disk-gib, firmware, tpm) are used where those aren't given, and the spec records it.",
+        "An operating system from catalog.list, by id (such as debian-13): its family and defaults (guest, cpus, memory-mib, disk-gib, firmware, tpm) are used where those aren't given, and the spec records it. A Linux or BSD one given no iso or disk-image starts from its downloaded cloud image (catalog.download fetches it first), with cloud-init on and the guest tools installed at its first boot.",
     ),
     ParamSpec::with_default(
         "guest",
@@ -180,7 +180,7 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         "cloud-init",
         ParamKind::Bool,
         "false",
-        "Give the VM a cloud-init seed with an account your vmcraft SSH key logs in to and a host key vmcraft knows, for a cloud image (disk-image). Not for Windows guests.",
+        "Give the VM a cloud-init seed with an account your vmcraft SSH key logs in to and a host key vmcraft knows, for a cloud image (disk-image). On by default for a catalog OS's cloud image, off otherwise. Not for Windows guests.",
     ),
     ParamSpec::optional(
         "guest-user",
@@ -705,8 +705,24 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         _ => Firmware::Uefi { secure_boot: false },
     };
     let disk_gib = integer("disk-gib", |os| os.disk_gib).unwrap_or(0);
-    let disk_image = params.path("disk-image");
-    let cloud_init = params.flag("cloud-init").unwrap_or(false);
+    // A Linux or BSD OS from the catalog starts from its cloud image unless an ISO or a
+    // disk image was given; cloud-init is then on unless turned off, and installs the
+    // guest tools at the first boot.
+    let catalog_image = os.filter(|os| {
+        os.cloud_image.is_some()
+            && params.path("iso").is_none()
+            && params.path("disk-image").is_none()
+    });
+    let disk_image = match catalog_image {
+        Some(os) => Some(downloaded_image(engine, os)?),
+        None => params.path("disk-image"),
+    };
+    let cloud_init = if params.given("cloud-init") {
+        params.flag("cloud-init").unwrap_or(false)
+    } else {
+        catalog_image.is_some()
+    };
+    let install_tools = cloud_init && catalog_image.is_some();
     if !cloud_init && params.text("guest-user").is_some() {
         return Err(CommandError::Failed(
             "guest-user names the cloud-init account: give cloud-init too".into(),
@@ -826,15 +842,45 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             return Err(e);
         }
     }
-    if cloud_init && let Err(e) = cloud_init::seed_new(&engine.host, &bundle, &guest_user) {
+    if cloud_init
+        && let Err(e) = cloud_init::seed_new(&engine.host, &bundle, &guest_user, install_tools)
+    {
         let _ = std::fs::remove_dir_all(&root);
         return Err(CommandError::failed(e));
     }
     let mut result = made(&root, id);
+    if let (Some(image), Some(_)) = (&disk_image, catalog_image) {
+        result.insert("image".into(), json!(image));
+    }
+    if install_tools {
+        result.insert("tools".into(), json!("at-first-boot"));
+    }
     if plain {
         result.insert("note".into(), json!(STANDARD_DEVICES));
     }
     Ok(library::add_made(engine, &bundle, result))
+}
+
+/// The downloaded cloud image of catalog OS `os`, or why there is none.
+fn downloaded_image(
+    engine: &Engine,
+    os: &crate::catalog::Os,
+) -> Result<std::path::PathBuf, CommandError> {
+    super::catalog::cache_available(engine)?;
+    if let Some(path) = crate::download::cached(os, &engine.host.image_cache) {
+        return Ok(path);
+    }
+    let downloading = engine.downloads().of(os.id).is_some_and(|d| !d.finished());
+    Err(CommandError::Failed(format!(
+        "{}'s image isn't downloaded yet{}: catalog.download (os {}) fetches it, and catalog.downloads follows it; then create the VM again. Or give an iso to install from.",
+        os.name,
+        if downloading {
+            " (it is downloading now)"
+        } else {
+            ""
+        },
+        os.id
+    )))
 }
 
 /// Why a Windows VM made without virtio-win has a SATA disk and an e1000e adapter.

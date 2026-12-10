@@ -456,3 +456,118 @@ fn a_cloud_image_shows_its_login_on_the_serial_console() {
         "the kernel's messages came too"
     );
 }
+
+/// A Linux OS from the catalog starts from its downloaded image, with cloud-init on and
+/// the guest tools installed at the first boot; an ISO instead means no seed. Imports
+/// through this host's qemu-img, when installed.
+#[test]
+fn a_catalog_os_starts_from_its_downloaded_image() {
+    use sha2::Digest as _;
+    let mut lab = Lab::new(true);
+    let Some(qemu_img) = lab.engine.host.qemu_img.clone() else {
+        return;
+    };
+    if lab.engine.host.qemu_version.is_none() {
+        return;
+    }
+    // Never the real image cache or settings.
+    let cache = lab.dir.path().join("images");
+    lab.engine.host.image_cache = cache.clone();
+    lab.engine.host.image_cache_default = cache.clone();
+    lab.engine.host.image_cache_chosen = false;
+    lab.engine.host.settings = lab.dir.path().join("settings.json");
+    let os = engine::catalog::find("debian-13").unwrap();
+    let create = |lab: &mut Lab, extra: Value| {
+        let mut arguments = json!({"folder": lab.dir.path(), "os": "debian-13",
+                                   "memory-mib": 256, "cpus": 1});
+        arguments.as_object_mut().unwrap().extend(args(extra));
+        lab.run("vm.create", arguments)
+    };
+
+    // Not downloaded yet: says how to get it, and leaves nothing behind.
+    let missing = create(&mut lab, json!({"name": "Early"})).unwrap_err();
+    assert!(
+        missing.to_string().contains("isn't downloaded yet")
+            && missing.to_string().contains("catalog.download"),
+        "{missing}"
+    );
+    assert!(!lab.dir.path().join("Early").exists());
+
+    // Downloaded (here: a small qcow2 and its record, as a download leaves them).
+    let folder = cache.join(os.id);
+    fs::create_dir_all(&folder).unwrap();
+    let image = folder.join(os.cloud_image.unwrap().file_name());
+    let made = Command::new(&qemu_img)
+        .args(["create", "-q", "-f", "qcow2"])
+        .arg(&image)
+        .arg("64M")
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let hash: String = sha2::Sha512::digest(fs::read(&image).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    fs::write(
+        folder.join(format!(
+            "{}.verified",
+            image.file_name().unwrap().to_string_lossy()
+        )),
+        format!("sha512:{hash}\n"),
+    )
+    .unwrap();
+    assert_eq!(engine::download::cached(os, &cache), Some(image.clone()));
+
+    let created = create(&mut lab, json!({"name": "Debian", "guest-user": "tester"})).unwrap();
+    assert_eq!(created["image"], json!(image));
+    assert_eq!(created["tools"], "at-first-boot");
+    let root = PathBuf::from(created["bundle"].as_str().unwrap());
+    let bundle = Bundle::open(&root).unwrap();
+    assert_eq!(bundle.spec().guest.variant.as_deref(), Some("debian-13"));
+    // The catalog's 20 GiB, from the image.
+    let disk = bundle.path_of(&bundle.spec().disks[0].file);
+    assert_eq!(read_header(&disk).unwrap().size, 20 << 30);
+    let config = cloud_init::config_of(&bundle).unwrap().unwrap();
+    assert!(config.install_tools);
+    assert_eq!(config.user, "tester");
+    let seed = fs::read(bundle.seed_path().unwrap().unwrap()).unwrap();
+    for wanted in [
+        "runcmd:",
+        "/var/tmp/guest-tools-install.sh",
+        "encoding: b64",
+    ] {
+        assert!(
+            seed.windows(wanted.len()).any(|w| w == wanted.as_bytes()),
+            "{wanted}"
+        );
+    }
+    assert!(image.is_file(), "the cached image stays for the next VM");
+
+    // A clone doesn't install them again.
+    let cloned = lab
+        .run("vm.clone", json!({"bundle": root, "name": "Debian 2"}))
+        .unwrap();
+    let clone = Bundle::open(Path::new(cloned["bundle"].as_str().unwrap())).unwrap();
+    assert!(
+        !cloud_init::config_of(&clone)
+            .unwrap()
+            .unwrap()
+            .install_tools
+    );
+
+    // cloud-init turned off: no seed, no tools.
+    let plain = create(&mut lab, json!({"name": "Plain", "cloud-init": false})).unwrap();
+    assert!(plain.get("tools").is_none());
+    let plain = Bundle::open(Path::new(plain["bundle"].as_str().unwrap())).unwrap();
+    assert!(plain.seed_path().unwrap().is_none());
+
+    // From a live ISO instead: no image, no seed, and a disk only when asked.
+    let iso = lab.dir.path().join("live.iso");
+    fs::write(&iso, b"").unwrap();
+    let live = create(&mut lab, json!({"name": "Live", "iso": iso, "disk-gib": 0})).unwrap();
+    assert!(live.get("image").is_none());
+    let live = Bundle::open(Path::new(live["bundle"].as_str().unwrap())).unwrap();
+    assert!(live.seed_path().unwrap().is_none());
+    assert!(live.spec().disks.is_empty());
+    assert_eq!(live.spec().cdroms[0].image.as_deref(), iso.to_str());
+}

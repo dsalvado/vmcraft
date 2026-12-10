@@ -236,12 +236,13 @@ fn an_os_from_the_catalog_fills_what_isnt_given() {
     );
     assert_eq!(spec["disks"], json!([]), "disk-gib 0 was given");
 
-    // A Linux entry: its own defaults.
+    // A Linux entry from a live ISO (from its cloud image, it needs downloading first;
+    // tests/cloud_init.rs covers that): its own defaults.
     let debian = create(
         &registry,
         &mut engine,
         &dir,
-        json!({"name": "Deb", "os": "debian-13"}),
+        json!({"name": "Deb", "os": "debian-13", "iso": "/isos/debian-live.iso"}),
     );
     let spec = spec_of(&mut engine, &debian);
     assert_eq!(

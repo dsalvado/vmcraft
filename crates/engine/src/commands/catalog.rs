@@ -221,7 +221,7 @@ fn remove(engine: &mut Engine, params: &Params) -> Output {
 }
 
 /// Refuses when the image folder the user chose isn't there (a drive not connected).
-fn cache_available(engine: &Engine) -> Result<(), CommandError> {
+pub(crate) fn cache_available(engine: &Engine) -> Result<(), CommandError> {
     let cache = &engine.host.image_cache;
     if engine.host.image_cache_chosen && !cache.is_dir() {
         return Err(CommandError::Failed(format!(
