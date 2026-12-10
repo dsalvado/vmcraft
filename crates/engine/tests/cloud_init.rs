@@ -571,3 +571,59 @@ fn a_catalog_os_starts_from_its_downloaded_image() {
     assert!(live.spec().disks.is_empty());
     assert_eq!(live.spec().cdroms[0].image.as_deref(), iso.to_str());
 }
+
+/// A live ISO (path in `VMCRAFT_TEST_LIVE_ISO`, such as Alpine's small virt ISO) boots
+/// from the CD/DVD drive of a VM with no disk at all (M5.3's ISO path), to a login
+/// prompt on the serial console. The ISO is only read.
+#[test]
+#[ignore = "needs QEMU and a live ISO with a serial console in VMCRAFT_TEST_LIVE_ISO; run with --ignored"]
+fn a_live_iso_boots_without_a_disk() {
+    use std::io::{Read as _, Write as _};
+
+    let Some(iso) = std::env::var_os("VMCRAFT_TEST_LIVE_ISO").map(PathBuf::from) else {
+        eprintln!("VMCRAFT_TEST_LIVE_ISO is not set: skipped");
+        return;
+    };
+    let mut lab = Lab::new(true);
+    let created = lab
+        .run(
+            "vm.create",
+            json!({"folder": lab.dir.path(), "name": "Live", "guest": "linux", "iso": iso,
+                   "disk-gib": 0, "memory-mib": 512, "cpus": 1}),
+        )
+        .unwrap();
+    let root = PathBuf::from(created["bundle"].as_str().unwrap());
+    let bundle = Bundle::open(&root).unwrap();
+    assert!(bundle.spec().disks.is_empty());
+    assert!(bundle.seed_path().unwrap().is_none());
+    lab.run("vm.power-on", json!({"bundle": root})).unwrap();
+    let mut serial = lab.engine.open_serial(&root).unwrap();
+    serial
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let mut seen = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    let shown = loop {
+        match serial.read(&mut buffer) {
+            Ok(0) => break false,
+            Ok(n) => seen.extend_from_slice(&buffer[..n]),
+            Err(_) => {
+                let _ = serial.write_all(b"\r");
+            }
+        }
+        if String::from_utf8_lossy(&seen).contains("login:") {
+            break true;
+        }
+        if Instant::now() > deadline {
+            break false;
+        }
+    };
+    let _ = lab.run("vm.power-off", json!({"bundle": root}));
+    let text = String::from_utf8_lossy(&seen);
+    let tail: String = text
+        .chars()
+        .skip(text.chars().count().saturating_sub(2000))
+        .collect();
+    assert!(shown, "no login prompt from the live ISO:\n{tail}");
+}

@@ -56,6 +56,14 @@ jobs:
           [ -f "$name" ] || curl -sfLO "https://cloud.debian.org/images/cloud/bookworm/latest/$name"
           grep " $name\$" "$GITHUB_WORKSPACE/cloud-image.sums" | sha512sum -c -
           echo "VMCRAFT_TEST_CLOUD_IMAGE=$RUNNER_TEMP/cloud/$name" >> "$GITHUB_ENV"
+      # Alpine's small virt ISO for the live ISO test (a VM with no disk), its hash
+      # pinned here: a released file never changes.
+      - run: |
+          cd "$RUNNER_TEMP/cloud"
+          name=alpine-virt-3.25.0-x86_64.iso
+          [ -f "$name" ] || curl -sfLO "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/$name"
+          echo "185c413aa9120a3a44caa6a63f8591fd4780f20a551fd3f9a7c96851f3c83360  $name" | sha256sum -c -
+          echo "VMCRAFT_TEST_LIVE_ISO=$RUNNER_TEMP/cloud/$name" >> "$GITHUB_ENV"
       # Ubuntu 24.04 lets AppArmor block unprivileged user namespaces; the network
       # helper's test makes interfaces inside one (`unshare -rnm`), never on the runner.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true

@@ -420,7 +420,10 @@ folder, since cloud images put their boot loader and console there and Debian's 
 boot without one (device layout 3). An ignored test boots a real cloud image
 (`VMCRAFT_TEST_CLOUD_IMAGE`; CI downloads Debian 12's, checked against Debian's
 SHA512SUMS) and logs in over SSH through a port forward with `StrictHostKeyChecking=yes`
-against the host key from `config.json`.
+against the host key from `config.json`. Another boots a live ISO
+(`VMCRAFT_TEST_LIVE_ISO`; CI uses Alpine's 68 MB virt ISO, its hash pinned in the
+workflow) from the CD/DVD drive of a VM with no disk, to a login prompt on the serial
+console.
 
 ### Connect now
 
