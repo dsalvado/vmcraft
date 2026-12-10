@@ -1171,3 +1171,13 @@ the checksum file listing it, its hash and compression). Every entry also takes 
 this computer; Windows entries take only that. `catalog.list` reports it, and
 `vm.create`'s `os` fills the defaults the caller didn't give (`Params::given` tells
 given arguments from filled-in defaults).
+
+`engine::download` (M5.2) fetches a catalog OS's cloud image into the image cache
+(`Host::image_cache`), one download per OS on a thread of its own (`Downloads`), through
+the `Fetch` trait: `Https` for real (ureq and rustls, ring provider, the OS's own
+certificates, HTTPS only, 10 redirects at most), a fake in tests (`Engine::set_fetch`).
+The publisher's checksum file must come from the publisher's own host; the image may
+come from any mirror, since nothing is kept unless its hash matches. Partial downloads
+resume; xz images are unpacked after verifying; a `.verified` record beside each image
+holds the hash it was checked against, so a newer published image is noticed and an
+offline start can use the one verified before.

@@ -36,6 +36,9 @@ pub struct Host {
     pub library: PathBuf,
     /// Where the New VM form puts VMs unless told otherwise: `~/vmcraft`.
     pub vm_folder: PathBuf,
+    /// Where downloaded catalog images are kept ([`crate::download`]):
+    /// `~/.cache/vmcraft/images`.
+    pub image_cache: PathBuf,
     /// The host's network registry ([`net::Networks`]).
     pub networks: PathBuf,
     /// The network helper's socket, while its service runs.
@@ -127,6 +130,7 @@ impl Host {
                     || default_runtime_root().join("vms"),
                     |home| home.join(vm_core::branding::DIR_NAME),
                 ),
+            image_cache: default_image_cache(),
             networks: net::default_path(vm_core::branding::DIR_NAME)
                 .unwrap_or_else(|| default_runtime_root().join(net::NETWORKS_FILE)),
             netd_socket: default_netd_socket(),
@@ -174,6 +178,7 @@ impl Host {
             sandbox: true,
             library: runtime_root.join("library.json"),
             vm_folder: runtime_root.join("vms"),
+            image_cache: runtime_root.join("images"),
             networks: runtime_root.join(net::NETWORKS_FILE),
             netd_socket: runtime_root.join("no-netd.sock"),
             netd_program: None,
@@ -224,6 +229,22 @@ impl Host {
             Accel::Tcg
         }
     }
+}
+
+/// `$XDG_CACHE_HOME/vmcraft/images`, else `~/.cache/vmcraft/images`, else a folder in
+/// the runtime folder.
+fn default_image_cache() -> PathBuf {
+    let absolute = |var: &str| {
+        std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    absolute("XDG_CACHE_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".cache")))
+        .map_or_else(
+            || default_runtime_root().join("images"),
+            |cache| cache.join(vm_core::branding::DIR_NAME).join("images"),
+        )
 }
 
 /// `$XDG_RUNTIME_DIR/vmcraft` (a private, memory-backed folder on Linux), or a folder

@@ -25,6 +25,7 @@ pub mod commands;
 pub mod connect;
 pub mod delete;
 pub mod disk;
+pub mod download;
 pub mod firmware;
 pub mod guest_tools;
 pub mod host;
@@ -69,6 +70,10 @@ mod engine_state {
         transfers: crate::transfer::Transfers,
         /// Guest tools being installed, and each VM's latest install.
         installs: crate::tools_install::Installs,
+        /// Catalog images being downloaded, and each OS's latest download.
+        downloads: crate::download::Downloads,
+        /// What downloads go through: HTTPS, or a fake in tests.
+        fetch: std::sync::Arc<dyn crate::download::Fetch>,
     }
 
     impl Engine {
@@ -81,7 +86,25 @@ mod engine_state {
                 bridges: crate::bridges::Bridges::default(),
                 transfers: crate::transfer::Transfers::default(),
                 installs: crate::tools_install::Installs::default(),
+                downloads: crate::download::Downloads::default(),
+                fetch: std::sync::Arc::new(crate::download::Https::default()),
             }
+        }
+
+        /// Catalog image downloads ([`crate::download`]).
+        pub fn downloads(&self) -> &crate::download::Downloads {
+            &self.downloads
+        }
+
+        /// What downloads go through.
+        pub fn fetch(&self) -> std::sync::Arc<dyn crate::download::Fetch> {
+            std::sync::Arc::clone(&self.fetch)
+        }
+
+        /// Sends downloads through `fetch` instead: for tests, which never reach the
+        /// internet.
+        pub fn set_fetch(&mut self, fetch: std::sync::Arc<dyn crate::download::Fetch>) {
+            self.fetch = fetch;
         }
 
         /// Guest tools installs ([`crate::tools_install`]).

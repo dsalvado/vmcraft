@@ -43,6 +43,14 @@ ctrlc = { version = "3", features = ["termination"] }
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 sha2 = "0.11"
+# OS image downloads: HTTPS through rustls (ring), certificates checked against the OS's own;
+# no gzip, so the bytes are exactly the published file.
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The OS's own trusted certificates (/etc/ssl/certs and the like), for those downloads.
+rustls-native-certs = "0.8"
+# FreeBSD's images come xz-compressed; pure Rust, no liblzma.
+lzma-rs = "0.3"
 # Random bytes for new SSH keys.
 getrandom = "0.3"
 zeroize = "1"

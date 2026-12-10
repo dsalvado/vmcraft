@@ -36,6 +36,13 @@ rustix.workspace = true
 base64.workspace = true
 # The virtio-win ISO's label and top folder.
 iso.workspace = true
+# OS image downloads (M5.2): fetched over HTTPS, checked against the publisher's
+# checksums, FreeBSD's unpacked from xz.
+ureq.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+sha2.workspace = true
+lzma-rs.workspace = true
 
 [lints]
 workspace = true
