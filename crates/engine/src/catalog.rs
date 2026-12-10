@@ -7,6 +7,12 @@
 //! An entry's id is stored as the spec's `guest.variant`. The catalog is compiled in,
 //! so it changes only with vmcraft's releases; its URLs are the only ones vmcraft ever
 //! downloads from.
+//!
+//! Publishers that sign their checksum files have their signing key pinned here (M5.2b),
+//! each one's fingerprint checked against the one the publisher prints on its own site
+//! (`SigningKey::published`; checked 10 Dec 2026, and again by an ignored live test).
+//! Debian and FreeBSD sign no checksums for their cloud images, so for those the
+//! checksum file over HTTPS from the publisher's own host is all there is.
 
 use serde_json::{Value, json};
 use spec::{Arch, GuestFamily};
@@ -35,6 +41,41 @@ pub enum Compression {
     Xz,
 }
 
+/// A publisher's OpenPGP signing key, pinned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningKey {
+    pub name: &'static str,
+    /// Its fingerprint, upper-case hex without spaces.
+    pub fingerprint: &'static str,
+    /// The publisher's own page (or key file) giving that fingerprint.
+    pub published: &'static str,
+    /// The key, armoured.
+    pub key: &'static str,
+}
+
+/// How a publisher signs its checksum file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signature {
+    /// It doesn't.
+    None,
+    /// A detached signature over it, at this URL, on the checksum file's host.
+    Detached {
+        url: &'static str,
+        key: &'static SigningKey,
+    },
+    /// The checksum file is clear-signed; only its signed text is used.
+    Clear(&'static SigningKey),
+}
+
+impl Signature {
+    pub fn key(&self) -> Option<&'static SigningKey> {
+        match *self {
+            Self::None => None,
+            Self::Detached { key, .. } | Self::Clear(key) => Some(key),
+        }
+    }
+}
+
 /// A publisher's cloud image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CloudImage {
@@ -44,6 +85,7 @@ pub struct CloudImage {
     pub checksums: &'static str,
     pub checksum: Checksum,
     pub compression: Compression,
+    pub signature: Signature,
 }
 
 impl CloudImage {
@@ -105,6 +147,20 @@ impl Os {
                 "checksums": image.checksums,
                 "checksum": image.checksum.as_str(),
                 "compressed": image.compression == Compression::Xz,
+                "signature": match image.signature {
+                    Signature::None => Value::Null,
+                    Signature::Detached { url, key } => json!({
+                        "kind": "detached",
+                        "url": url,
+                        "key": key.name,
+                        "fingerprint": key.fingerprint,
+                    }),
+                    Signature::Clear(key) => json!({
+                        "kind": "clear-signed",
+                        "key": key.name,
+                        "fingerprint": key.fingerprint,
+                    }),
+                },
             })),
         })
     }
@@ -135,23 +191,91 @@ const fn linux(id: &'static str, name: &'static str, image: CloudImage) -> Os {
     }
 }
 
-const fn sha256(url: &'static str, checksums: &'static str) -> CloudImage {
+const fn sha256(url: &'static str, checksums: &'static str, signature: Signature) -> CloudImage {
     CloudImage {
         url,
         checksums,
         checksum: Checksum::Sha256,
         compression: Compression::None,
+        signature,
     }
 }
 
-const fn sha512(url: &'static str, checksums: &'static str) -> CloudImage {
+const fn sha512(url: &'static str, checksums: &'static str, signature: Signature) -> CloudImage {
     CloudImage {
         url,
         checksums,
         checksum: Checksum::Sha512,
         compression: Compression::None,
+        signature,
     }
 }
+
+const fn detached(url: &'static str, key: &'static SigningKey) -> Signature {
+    Signature::Detached { url, key }
+}
+
+const UBUNTU: SigningKey = SigningKey {
+    name: "UEC Image Automatic Signing Key",
+    fingerprint: "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81",
+    published: "https://wiki.ubuntu.com/SecurityTeam/FAQ",
+    key: include_str!("catalog/keys/ubuntu-cloud-images.asc"),
+};
+
+const FEDORA_45: SigningKey = SigningKey {
+    name: "Fedora (45)",
+    fingerprint: "4F50A6114CD5C6976A7F1179655A4B02F577861E",
+    published: "https://fedoraproject.org/security/",
+    key: include_str!("catalog/keys/fedora-45.asc"),
+};
+
+const ALMALINUX_10: SigningKey = SigningKey {
+    name: "AlmaLinux OS 10",
+    fingerprint: "EE6DB7B98F5BF5EDD9DA0DE5DEE5C11CC2A1E572",
+    published: "https://almalinux.org/security/",
+    key: include_str!("catalog/keys/almalinux-10.asc"),
+};
+
+const ALMALINUX_9: SigningKey = SigningKey {
+    name: "AlmaLinux OS 9",
+    fingerprint: "BF18AC2876178908D6E71267D36CB86CB86B3716",
+    published: "https://almalinux.org/security/",
+    key: include_str!("catalog/keys/almalinux-9.asc"),
+};
+
+const ROCKY_10: SigningKey = SigningKey {
+    name: "Release Engineering (Rocky Linux 10)",
+    fingerprint: "FC226859C0860BF0DDB95B085B106C736FEDFC85",
+    published: "https://rockylinux.org/keys",
+    key: include_str!("catalog/keys/rocky-10.asc"),
+};
+
+const ROCKY_9: SigningKey = SigningKey {
+    name: "Rocky Enterprise Software Foundation - Release key 2022",
+    fingerprint: "21CB256AE16FC54C6E652949702D426D350D275D",
+    published: "https://rockylinux.org/keys",
+    key: include_str!("catalog/keys/rocky-9.asc"),
+};
+
+/// openSUSE's wiki page of keys sits behind a JavaScript challenge, so the fingerprint
+/// is checked against the same key on openSUSE's own download server.
+const OPENSUSE: SigningKey = SigningKey {
+    name: "openSUSE Project Signing Key",
+    fingerprint: "AD485664E901B867051AB15F35A2F86E29B700A4",
+    published: "https://download.opensuse.org/distribution/leap/15.6/repo/oss/repodata/repomd.xml.key",
+    key: include_str!("catalog/keys/opensuse.asc"),
+};
+
+/// Every pinned key.
+pub const KEYS: &[&SigningKey] = &[
+    &UBUNTU,
+    &FEDORA_45,
+    &ALMALINUX_10,
+    &ALMALINUX_9,
+    &ROCKY_10,
+    &ROCKY_9,
+    &OPENSUSE,
+];
 
 const fn freebsd(
     id: &'static str,
@@ -174,6 +298,8 @@ const fn freebsd(
             checksums,
             checksum: Checksum::Sha256,
             compression: Compression::Xz,
+            // FreeBSD signs only its release announcements, not these checksums.
+            signature: Signature::None,
         }),
     }
 }
@@ -207,6 +333,10 @@ pub const CATALOG: &[Os] = &[
         sha256(
             "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img",
             "https://cloud-images.ubuntu.com/noble/current/SHA256SUMS",
+            detached(
+                "https://cloud-images.ubuntu.com/noble/current/SHA256SUMS.gpg",
+                &UBUNTU,
+            ),
         ),
     ),
     linux(
@@ -215,6 +345,10 @@ pub const CATALOG: &[Os] = &[
         sha256(
             "https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-amd64.img",
             "https://cloud-images.ubuntu.com/resolute/current/SHA256SUMS",
+            detached(
+                "https://cloud-images.ubuntu.com/resolute/current/SHA256SUMS.gpg",
+                &UBUNTU,
+            ),
         ),
     ),
     linux(
@@ -223,6 +357,8 @@ pub const CATALOG: &[Os] = &[
         sha512(
             "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2",
             "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS",
+            // Debian signs no checksums for its cloud images.
+            Signature::None,
         ),
     ),
     linux(
@@ -231,6 +367,7 @@ pub const CATALOG: &[Os] = &[
         sha512(
             "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2",
             "https://cloud.debian.org/images/cloud/bookworm/latest/SHA512SUMS",
+            Signature::None,
         ),
     ),
     linux(
@@ -240,6 +377,7 @@ pub const CATALOG: &[Os] = &[
             "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
             // The checksums from Fedora's own server; the image from any mirror.
             "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-45-1.4-x86_64-CHECKSUM",
+            Signature::Clear(&FEDORA_45),
         ),
     ),
     linux(
@@ -248,6 +386,10 @@ pub const CATALOG: &[Os] = &[
         sha256(
             "https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/AlmaLinux-10-GenericCloud-latest.x86_64.qcow2",
             "https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/CHECKSUM",
+            detached(
+                "https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/CHECKSUM.asc",
+                &ALMALINUX_10,
+            ),
         ),
     ),
     linux(
@@ -256,6 +398,10 @@ pub const CATALOG: &[Os] = &[
         sha256(
             "https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/AlmaLinux-9-GenericCloud-latest.x86_64.qcow2",
             "https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/CHECKSUM",
+            detached(
+                "https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/CHECKSUM.asc",
+                &ALMALINUX_9,
+            ),
         ),
     ),
     linux(
@@ -264,6 +410,10 @@ pub const CATALOG: &[Os] = &[
         sha256(
             "https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2",
             "https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2.CHECKSUM",
+            detached(
+                "https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2.CHECKSUM.asc",
+                &ROCKY_10,
+            ),
         ),
     ),
     linux(
@@ -272,6 +422,10 @@ pub const CATALOG: &[Os] = &[
         sha256(
             "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2",
             "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2.CHECKSUM",
+            detached(
+                "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2.CHECKSUM.asc",
+                &ROCKY_9,
+            ),
         ),
     ),
     linux(
@@ -280,6 +434,10 @@ pub const CATALOG: &[Os] = &[
         sha256(
             "https://download.opensuse.org/distribution/leap/15.6/appliances/openSUSE-Leap-15.6-Minimal-VM.x86_64-Cloud.qcow2",
             "https://download.opensuse.org/distribution/leap/15.6/appliances/openSUSE-Leap-15.6-Minimal-VM.x86_64-Cloud.qcow2.sha256",
+            detached(
+                "https://download.opensuse.org/distribution/leap/15.6/appliances/openSUSE-Leap-15.6-Minimal-VM.x86_64-Cloud.qcow2.sha256.asc",
+                &OPENSUSE,
+            ),
         ),
     ),
     freebsd(
@@ -339,6 +497,22 @@ mod tests {
                     assert!(!url.contains(char::is_whitespace), "{url}");
                 }
                 assert!(!image.file_name().is_empty());
+                // A detached signature comes from the checksum file's own host.
+                if let Signature::Detached { url, .. } = image.signature {
+                    assert!(url.starts_with("https://"), "{url}");
+                    assert_eq!(
+                        url.split('/').nth(2),
+                        image.checksums.split('/').nth(2),
+                        "{url}"
+                    );
+                }
+                // Only Debian and FreeBSD are unsigned.
+                assert_eq!(
+                    image.signature == Signature::None,
+                    os.id.starts_with("debian") || os.id.starts_with("freebsd"),
+                    "{}",
+                    os.id
+                );
                 assert_eq!(
                     image.compression == Compression::Xz,
                     image.url.ends_with(".xz"),
@@ -352,6 +526,24 @@ mod tests {
             // Windows 11 needs a TPM and Secure Boot.
             if os.id == "windows-11" {
                 assert!(os.tpm && os.firmware == "uefi-secure-boot");
+            }
+        }
+    }
+
+    /// Each pinned key is the one the catalog says: its fingerprint, an RSA key of 4096
+    /// bits.
+    #[test]
+    fn pinned_keys_match_their_fingerprints() {
+        for key in KEYS {
+            let read = openpgp_verify::read_keys(key.key.as_bytes()).unwrap();
+            assert_eq!(read.len(), 1, "{}", key.name);
+            assert_eq!(read[0].fingerprint(), key.fingerprint, "{}", key.name);
+            assert_eq!(read[0].bits(), 4096, "{}", key.name);
+            assert!(key.published.starts_with("https://"));
+        }
+        for os in CATALOG {
+            if let Some(key) = os.cloud_image.and_then(|image| image.signature.key()) {
+                assert!(KEYS.contains(&key), "{}", os.id);
             }
         }
     }
@@ -372,6 +564,14 @@ mod tests {
         let freebsd = oses.iter().find(|os| os["id"] == "freebsd-15.1").unwrap();
         assert_eq!(freebsd["family"], "bsd");
         assert_eq!(freebsd["cloud_image"]["compressed"], true);
+        assert_eq!(freebsd["cloud_image"]["signature"], Value::Null);
+        let fedora = oses.iter().find(|os| os["id"] == "fedora-45").unwrap();
+        assert_eq!(fedora["cloud_image"]["signature"]["kind"], "clear-signed");
+        let ubuntu = oses.iter().find(|os| os["id"] == "ubuntu-24.04").unwrap();
+        assert_eq!(
+            ubuntu["cloud_image"]["signature"]["fingerprint"],
+            "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81"
+        );
         assert_eq!(freebsd["defaults"]["memory-mib"], 2048);
         let windows = oses.iter().find(|os| os["id"] == "windows-11").unwrap();
         assert_eq!(windows["cloud_image"], Value::Null);

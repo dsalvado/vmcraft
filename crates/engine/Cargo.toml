@@ -42,6 +42,8 @@ ureq.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
 sha2.workspace = true
+# The publishers' signatures over their checksum files (M5.2b).
+openpgp-verify.workspace = true
 lzma-rs.workspace = true
 
 [lints]

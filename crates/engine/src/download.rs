@@ -5,6 +5,9 @@
 //!
 //! 1. The publisher's checksum file is read (at most 1 MiB) from the publisher's own
 //!    host: a redirect to another host is refused, so a mirror can't vouch for itself.
+//!    When the publisher signs it (M5.2b), the signature is checked against the key
+//!    pinned in the catalog first, and only what was signed is used: a checksum file
+//!    whose signature is missing or doesn't check out is refused.
 //! 2. An image already in the cache with that checksum is used as it is. Without the
 //!    checksum file (offline), an image verified before is used, and the reply says so.
 //! 3. Otherwise the image is downloaded (mirrors are fine, since it is verified) into a
@@ -27,7 +30,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::catalog::{Checksum, CloudImage, Compression, Os};
+use crate::catalog::{Checksum, CloudImage, Compression, Os, Signature, SigningKey};
 
 /// The largest image download accepted.
 pub const MAX_IMAGE_BYTES: u64 = 8 << 30;
@@ -373,33 +376,73 @@ pub(crate) fn record_text(image: &CloudImage, hash: &[u8]) -> String {
     format!("{}:{}\n", image.checksum.as_str(), hex(hash))
 }
 
-/// Reads the publisher's checksum for `image`.
-fn published_checksum(image: &CloudImage, fetch: &dyn Fetch) -> Result<Vec<u8>, String> {
-    let fetched = fetch.get(image.checksums, 0)?;
+/// Reads a small file (a checksum file, a signature) from the publisher's own host.
+fn fetch_small(url: &str, fetch: &dyn Fetch) -> Result<Vec<u8>, String> {
+    let fetched = fetch.get(url, 0)?;
     if fetched.status != 200 {
         return Err(format!("its server answered HTTP {}", fetched.status));
     }
-    let publisher = host_of(image.checksums);
+    let publisher = host_of(url);
     if !fetched.host.eq_ignore_ascii_case(publisher) {
         return Err(format!(
             "it was sent from {}, not the publisher's {publisher}",
             fetched.host.chars().take(100).collect::<String>()
         ));
     }
-    let mut text = Vec::new();
+    let mut bytes = Vec::new();
     fetched
         .body
         .take(MAX_CHECKSUMS + 1)
-        .read_to_end(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if text.len() as u64 > MAX_CHECKSUMS {
+    if bytes.len() as u64 > MAX_CHECKSUMS {
         return Err("it is larger than 1 MiB".into());
     }
-    find_checksum(
-        &String::from_utf8_lossy(&text),
-        image.file_name(),
-        image.checksum,
-    )
+    Ok(bytes)
+}
+
+/// Reads the publisher's checksum for `image` now, its signature checked when it is
+/// signed.
+pub fn published_checksum(image: &CloudImage, fetch: &dyn Fetch) -> Result<Vec<u8>, String> {
+    published_checksum_at(image, fetch, now())
+}
+
+/// [`published_checksum`] at `now` (seconds since 1970).
+pub(crate) fn published_checksum_at(
+    image: &CloudImage,
+    fetch: &dyn Fetch,
+    now: u64,
+) -> Result<Vec<u8>, String> {
+    let bytes = fetch_small(image.checksums, fetch)?;
+    let text = match image.signature {
+        Signature::None => String::from_utf8_lossy(&bytes).into_owned(),
+        Signature::Detached { url, key } => {
+            let signature =
+                fetch_small(url, fetch).map_err(|why| format!("its signature ({url}): {why}"))?;
+            openpgp_verify::verify_detached(&bytes, &signature, &pinned(key)?, now)
+                .map_err(|why| format!("its signature by {} failed: {why}", key.name))?;
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+        Signature::Clear(key) => {
+            openpgp_verify::verify_cleartext(&bytes, &pinned(key)?, now)
+                .map_err(|why| format!("its signature by {} failed: {why}", key.name))?
+                .0
+        }
+    };
+    find_checksum(&text, image.file_name(), image.checksum)
+}
+
+/// The pinned key, read.
+fn pinned(key: &SigningKey) -> Result<Vec<openpgp_verify::PublicKey>, String> {
+    openpgp_verify::read_keys(key.key.as_bytes())
+        .map_err(|why| format!("the pinned key {} can't be read: {why}", key.name))
+}
+
+/// Seconds since 1970.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 fn io_why(what: &Path, e: &io::Error) -> String {

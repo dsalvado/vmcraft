@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::Engine;
-use engine::catalog::CATALOG;
+use engine::catalog::{CATALOG, KEYS};
 use engine::commands::{CommandError, Registry};
-use engine::download::{Fetch, Fetched, Https, find_checksum};
+use engine::download::{Fetch, Fetched, Https, published_checksum};
 use engine::host::Host;
 use serde_json::{Map, Value, json};
 use sha2::Digest as _;
@@ -117,27 +117,57 @@ fn an_image_is_downloaded_through_commands() {
 #[test]
 #[ignore = "needs the internet; run with --ignored"]
 fn every_catalog_image_is_in_its_publishers_checksums() {
-    use std::io::Read as _;
     let https = Https::default();
     let mut problems = Vec::new();
     for os in CATALOG {
         let Some(image) = os.cloud_image else {
             continue;
         };
-        let result = https.get(image.checksums, 0).and_then(|fetched| {
-            if fetched.status != 200 {
-                return Err(format!("HTTP {}", fetched.status));
-            }
-            let mut text = String::new();
+        // Signed ones with their signature checked against the pinned key.
+        if let Err(why) = published_checksum(&image, &https) {
+            problems.push(format!("{}: {why}", os.id));
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// Each pinned key's fingerprint is still the one its publisher gives, on its own
+/// site: printed on a page, or (openSUSE) in a key file there.
+#[test]
+#[ignore = "needs the internet; run with --ignored"]
+fn every_pinned_key_is_the_one_its_publisher_gives() {
+    use std::io::Read as _;
+    let https = Https::default();
+    let mut problems = Vec::new();
+    for key in KEYS {
+        let page = https.get(key.published, 0).and_then(|fetched| {
+            let mut bytes = Vec::new();
             fetched
                 .body
-                .take(1 << 20)
-                .read_to_string(&mut text)
+                .take(4 << 20)
+                .read_to_end(&mut bytes)
                 .map_err(|e| e.to_string())?;
-            find_checksum(&text, image.file_name(), image.checksum)
+            Ok(bytes)
         });
-        if let Err(why) = result {
-            problems.push(format!("{}: {why}", os.id));
+        let found = match page {
+            Ok(bytes) if bytes.starts_with(b"-----BEGIN PGP PUBLIC KEY BLOCK-----") => {
+                openpgp_verify::read_keys(&bytes)
+                    .is_ok_and(|keys| keys.iter().any(|k| k.fingerprint() == key.fingerprint))
+            }
+            Ok(bytes) => String::from_utf8_lossy(&bytes)
+                .to_uppercase()
+                .replace("&NBSP;", "")
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect::<String>()
+                .contains(key.fingerprint),
+            Err(why) => {
+                problems.push(format!("{}: {why}", key.name));
+                continue;
+            }
+        };
+        if !found {
+            problems.push(format!("{}: not on {}", key.name, key.published));
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");

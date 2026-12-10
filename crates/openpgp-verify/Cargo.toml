@@ -1,0 +1,21 @@
+[package]
+name = "openpgp-verify"
+description = "Checks OpenPGP signatures (RSA, detached or clear-signed) against keys the caller pins."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+layer = "low"
+
+[dependencies]
+base64.workspace = true
+# RSA PKCS#1 v1.5 verification and SHA-1 fingerprints; already used through rustls.
+ring.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
@@ -1181,6 +1181,15 @@ come from any mirror, since nothing is kept unless its hash matches. Partial dow
 resume; xz images are unpacked after verifying; a `.verified` record beside each image
 holds the hash it was checked against, so a newer published image is noticed and an
 offline start can use the one verified before.
+
+Signed checksum files (M5.2b): a catalog image's `Signature` is `None` (Debian,
+FreeBSD), `Detached { url, key }` (a signature file on the checksum file's host) or
+`Clear(key)` (Fedora's clear-signed CHECKSUM), with the `SigningKey` pinned in the
+catalog (`catalog/keys/*.asc`, `KEYS`). `download::published_checksum` checks it with
+the `openpgp-verify` crate (low layer: armour, v4 RSA keys, v3 and v4 RSA signatures
+with SHA-256/384/512, RSA through ring) before any checksum is read, and of a
+clear-signed file reads only the signed text. A signature that fails is treated like a
+checksum file that couldn't be read: an image verified before stays usable, with a note.
 
 `engine::image_cache` (M5.2c) looks after the cached images: `list`, `move_all` (when
 the user chooses another image folder, `HostSettings::image_cache`, read by

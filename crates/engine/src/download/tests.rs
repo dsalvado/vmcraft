@@ -146,6 +146,7 @@ fn os(compression: Compression) -> &'static Os {
             checksums: SUMS_URL,
             checksum: Checksum::Sha256,
             compression,
+            signature: Signature::None,
         }),
     }))
 }
@@ -474,4 +475,117 @@ fn checksum_files_of_every_kind_are_read() {
     assert_eq!(host_of("https://dl.example.org/a/b"), "dl.example.org");
     assert_eq!(host_of("https://dl.example.org:8443/a"), "dl.example.org");
     assert_eq!(host_of("https://dl.example.org"), "dl.example.org");
+}
+
+/// The real AlmaLinux 10 and Fedora 45 checksum files and signatures (the openpgp-verify
+/// crate's fixtures, from 10 Dec 2026), served from the publishers' hosts.
+mod signed {
+    use super::*;
+
+    /// After the fixtures' signatures were made.
+    const NOW: u64 = 1_797_000_000;
+    const ALMA_SUMS: &[u8] = include_bytes!("../../../openpgp-verify/tests/data/alma-CHECKSUM");
+    const ALMA_SIG: &[u8] = include_bytes!("../../../openpgp-verify/tests/data/alma-CHECKSUM.asc");
+    const FEDORA_SUMS: &[u8] = include_bytes!("../../../openpgp-verify/tests/data/fedora-CHECKSUM");
+
+    fn file(host: &str, body: &[u8]) -> Route {
+        Route {
+            status: 200,
+            host: host.into(),
+            body: body.to_vec(),
+            ranges: false,
+            endless: false,
+        }
+    }
+
+    /// The hash a checksum file gives `name`, read plainly.
+    fn listed(text: &[u8], name: &str) -> Vec<u8> {
+        let text = String::from_utf8_lossy(text);
+        find_checksum(&text, name, Checksum::Sha256).unwrap()
+    }
+
+    fn alma() -> (CloudImage, &'static str, Arc<Server>) {
+        let image = crate::catalog::find("almalinux-10")
+            .unwrap()
+            .cloud_image
+            .unwrap();
+        let Signature::Detached { url, .. } = image.signature else {
+            panic!("AlmaLinux signs detached");
+        };
+        let server = Arc::new(Server::default());
+        server.route(image.checksums, file("repo.almalinux.org", ALMA_SUMS));
+        server.route(url, file("repo.almalinux.org", ALMA_SIG));
+        (image, url, server)
+    }
+
+    #[test]
+    fn a_detached_signature_is_checked() {
+        let (image, url, server) = alma();
+        assert_eq!(
+            published_checksum_at(&image, server.as_ref(), NOW).unwrap(),
+            listed(ALMA_SUMS, image.file_name())
+        );
+
+        // Changed, unsigned, or signed from elsewhere: refused.
+        let changed = String::from_utf8_lossy(ALMA_SUMS).replacen('b', "c", 1);
+        server.route(
+            image.checksums,
+            file("repo.almalinux.org", changed.as_bytes()),
+        );
+        let refused = published_checksum_at(&image, server.as_ref(), NOW).unwrap_err();
+        assert!(
+            refused.contains("signature by AlmaLinux OS 10 failed"),
+            "{refused}"
+        );
+        server.route(image.checksums, file("repo.almalinux.org", ALMA_SUMS));
+
+        let mut missing = file("repo.almalinux.org", b"");
+        missing.status = 404;
+        server.route(url, missing);
+        let refused = published_checksum_at(&image, server.as_ref(), NOW).unwrap_err();
+        assert!(
+            refused.contains("its signature") && refused.contains("404"),
+            "{refused}"
+        );
+
+        server.route(url, file("mirror.example", ALMA_SIG));
+        let refused = published_checksum_at(&image, server.as_ref(), NOW).unwrap_err();
+        assert!(refused.contains("not the publisher's"), "{refused}");
+
+        // Another publisher's good signature doesn't do either.
+        let ubuntu = include_bytes!("../../../openpgp-verify/tests/data/ubuntu-SHA256SUMS.gpg");
+        server.route(url, file("repo.almalinux.org", ubuntu));
+        assert!(published_checksum_at(&image, server.as_ref(), NOW).is_err());
+    }
+
+    #[test]
+    fn only_the_signed_text_of_a_clear_signed_file_is_used() {
+        let image = crate::catalog::find("fedora-45")
+            .unwrap()
+            .cloud_image
+            .unwrap();
+        let server = Arc::new(Server::default());
+        let host = "dl.fedoraproject.org";
+        server.route(image.checksums, file(host, FEDORA_SUMS));
+        let real = published_checksum_at(&image, server.as_ref(), NOW).unwrap();
+        assert_eq!(real, listed(FEDORA_SUMS, image.file_name()));
+
+        // A line slipped in before the signed part is never read.
+        let forged = format!("SHA256 ({}) = {}\n", image.file_name(), "ab".repeat(32));
+        let mut padded = forged.clone().into_bytes();
+        padded.extend_from_slice(FEDORA_SUMS);
+        server.route(image.checksums, file(host, &padded));
+        assert_eq!(
+            published_checksum_at(&image, server.as_ref(), NOW).unwrap(),
+            real
+        );
+
+        // Without its signature, the file is refused.
+        server.route(image.checksums, file(host, forged.as_bytes()));
+        let refused = published_checksum_at(&image, server.as_ref(), NOW).unwrap_err();
+        assert!(
+            refused.contains("signature by Fedora (45) failed"),
+            "{refused}"
+        );
+    }
 }
