@@ -54,8 +54,21 @@ impl Lab {
         self.registry.run(&mut self.engine, id, &arguments)
     }
 
-    /// Runs `command` in the guest over SSH, checking the host key vmcraft made.
+    /// Runs `command` in the guest over SSH, checking the host key vmcraft made. A
+    /// failed connection (ssh's 255: on a slow runner QEMU's forward can accept before
+    /// sshd answers, and resets) is tried again for up to a minute.
     fn ssh(&self, command: &str) -> Output {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let output = self.ssh_once(command);
+            if output.status.code() != Some(255) || Instant::now() > end {
+                return output;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    fn ssh_once(&self, command: &str) -> Output {
         Command::new("ssh")
             .arg("-F")
             .arg("/dev/null")
@@ -167,7 +180,7 @@ fn boot() -> Option<Lab> {
     lab.run("vm.power-on", json!({})).unwrap();
     let end = Instant::now() + Duration::from_secs(300);
     loop {
-        let output = lab.ssh("true");
+        let output = lab.ssh_once("true");
         if output.status.success() {
             break;
         }
