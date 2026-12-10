@@ -76,7 +76,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.make-template",
             "template.to-vm",
             "vm.move",
-            "vm.guest-tools",
+            "vm.install-tools",
             SEPARATOR,
             "vm.settings",
             SEPARATOR,

@@ -14,6 +14,9 @@
 #   --dry-run      print what would be run, and change nothing
 
 set -u
+# Run through the guest agent, the output may go to an agent that restarts mid-way:
+# carry on regardless.
+trap '' PIPE
 
 NAME='@NAME@'
 VERSION='@VERSION@'

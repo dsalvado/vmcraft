@@ -18,6 +18,7 @@ pub mod new_vm;
 pub mod serial_view;
 pub mod settings;
 pub mod terminal;
+pub mod tools;
 
 pub use about::BuildInfo;
 pub use app::Vmcraft;

@@ -460,12 +460,15 @@ pub fn commands() -> Vec<Command> {
             "Moves the shut-down VM to another host.",
             "M7",
         ),
-        planned(
-            "vm.guest-tools",
-            "Install Guest Tools",
-            "Installs or updates vmcraft's guest tools in the VM.",
-            "M4",
-        ),
+        Command {
+            id: "vm.install-tools",
+            label: "Install Guest Tools",
+            description: "Installs or updates the guest tools in the running VM: puts the right tools disk in its tools drive (virtio-win for Windows guests, the Linux and BSD disk otherwise) and, when the guest agent answers, runs the installer through it in the background; vm.tools then reports its progress. Without a guest agent, it says what to run in the guest.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_running,
+            implementation: Implementation::Ready(install_tools),
+        },
     ]
 }
 
@@ -1386,16 +1389,36 @@ fn tools(engine: &mut Engine, params: &Params) -> Output {
         )
         .to_json());
     }
+    let install = engine.installs().of(&id);
     let Some(vm) = engine.running_mut(&id) else {
+        engine.installs().forget(&id);
         return Ok(Report::new(ToolsState::Unknown, "The VM is not running.").to_json());
     };
+    let with_install = |report: Value| match &install {
+        Some(install) => {
+            let mut report = report;
+            if let Some(fields) = report.as_object_mut() {
+                fields.insert("install".into(), install.to_json());
+            }
+            report
+        }
+        None => report,
+    };
+    if install
+        .as_ref()
+        .is_some_and(|install| install.newly_finished())
+    {
+        vm.set_tools_seen(None);
+    }
     if !vm.agent_connected().map_err(CommandError::failed)? {
         vm.set_tools_seen(None);
-        return Ok(Report::new(
-            ToolsState::Missing,
-            "No guest agent is running in the guest (it may still be starting).",
-        )
-        .to_json());
+        return Ok(with_install(
+            Report::new(
+                ToolsState::Missing,
+                "No guest agent is running in the guest (it may still be starting).",
+            )
+            .to_json(),
+        ));
     }
     if params.flag("refresh") == Some(true) {
         vm.set_tools_seen(None);
@@ -1407,11 +1430,13 @@ fn tools(engine: &mut Engine, params: &Params) -> Output {
         match seen {
             Ok(seen) => vm.set_tools_seen(Some(seen)),
             Err(e) => {
-                return Ok(Report::new(
-                    ToolsState::Unknown,
-                    format!("The guest agent doesn't answer: {e}."),
-                )
-                .to_json());
+                return Ok(with_install(
+                    Report::new(
+                        ToolsState::Unknown,
+                        format!("The guest agent doesn't answer: {e}."),
+                    )
+                    .to_json(),
+                ));
             }
         }
     }
@@ -1419,7 +1444,87 @@ fn tools(engine: &mut Engine, params: &Params) -> Output {
         .tools_seen()
         .map(|seen| assess(seen, windows, virtio_win))
         .unwrap_or_else(|| Report::new(ToolsState::Unknown, "The guest agent said nothing."));
-    Ok(report.to_json())
+    Ok(with_install(report.to_json()))
+}
+
+/// Puts the right tools disk in and, with a guest agent answering, runs its installer.
+fn install_tools(engine: &mut Engine, params: &Params) -> Output {
+    use crate::tools_install::{Pace, unix_plan, windows_plan};
+    let bundle = open(params)?;
+    let spec = bundle.spec();
+    let id = spec.id;
+    if engine.is_running_elsewhere(&id) {
+        return Err(CommandError::Disabled(ELSEWHERE.into()));
+    }
+    if let Err(why) = crate::cmdline::tools_drive(spec) {
+        return Err(CommandError::Disabled(format!(
+            "This VM has no tools drive: {why}."
+        )));
+    }
+    let windows = spec.guest.family == spec::GuestFamily::Windows;
+    let (disk, label, instructions) = if windows {
+        let iso = engine
+            .host
+            .virtio_win
+            .as_ref()
+            .map_err(|why| CommandError::Failed(why.clone()))?;
+        if !iso.installer {
+            return Err(CommandError::Failed(format!(
+                "The virtio-win ISO ({}) is older than 0.1.173 and has no {}: choose a newer one.",
+                iso.version_text(),
+                crate::guest_tools::INSTALLER
+            )));
+        }
+        let label = format!("virtio-win-{}", iso.version_text());
+        let instructions = format!(
+            "In the guest, open the CD/DVD drive \"{label}\" and run {} as an administrator.",
+            crate::guest_tools::INSTALLER
+        );
+        (iso.path.clone(), label, instructions)
+    } else {
+        let disk = crate::guest_tools::write_unix_tools(&engine.host.runtime_root)
+            .map_err(CommandError::Failed)?;
+        let label = crate::guest_tools::unix_tools_label();
+        let instructions = format!(
+            "In the guest, as root: mount -o ro /dev/disk/by-label/{label} /mnt && sh /mnt/install.sh"
+        );
+        (disk, label, instructions)
+    };
+    if engine
+        .installs()
+        .of(&id)
+        .is_some_and(|install| !install.finished())
+    {
+        return Err(CommandError::Failed(
+            "The guest tools are already being installed in this VM.".into(),
+        ));
+    }
+    let vm = engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
+    vm.insert_tools(&disk).map_err(CommandError::failed)?;
+    vm.set_tools_seen(None);
+    if !vm.agent_connected().map_err(CommandError::failed)? {
+        return Ok(
+            json!({"tools_disk": disk, "label": label, "install": "by-hand",
+                         "instructions": instructions}),
+        );
+    }
+    let socket = vm.agent_socket();
+    let plan = if windows { windows_plan() } else { unix_plan() };
+    engine
+        .installs()
+        .start(
+            id,
+            plan,
+            crate::transfer::connector(&socket),
+            Pace::default(),
+        )
+        .map_err(CommandError::Failed)?;
+    Ok(
+        json!({"tools_disk": disk, "label": label, "install": "started",
+              "instructions": instructions}),
+    )
 }
 
 /// Checks the VM runs here, so its serial port can be opened.
@@ -1534,6 +1639,14 @@ fn status(engine: &mut Engine, params: &Params) -> Output {
                 .clipboard_agent_connected()
                 .map_err(CommandError::failed)?;
             if !agent {
+                vm.set_tools_seen(None);
+            }
+            if engine
+                .installs()
+                .of(&id)
+                .is_some_and(|install| install.newly_finished())
+                && let Some(vm) = engine.running_mut(&id)
+            {
                 vm.set_tools_seen(None);
             }
             let windows = bundle.spec().guest.family == spec::GuestFamily::Windows;

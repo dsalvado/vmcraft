@@ -34,6 +34,9 @@ pub mod snapshot;
 #[cfg(unix)]
 pub mod switches;
 pub mod template;
+#[cfg(test)]
+mod test_agent;
+pub mod tools_install;
 pub mod tools_status;
 #[cfg(unix)]
 pub mod transfer;
@@ -62,6 +65,8 @@ mod engine_state {
         bridges: crate::bridges::Bridges,
         /// Files being copied into running guests, and those copied lately.
         transfers: crate::transfer::Transfers,
+        /// Guest tools being installed, and each VM's latest install.
+        installs: crate::tools_install::Installs,
     }
 
     impl Engine {
@@ -73,7 +78,13 @@ mod engine_state {
                 #[cfg(target_os = "linux")]
                 bridges: crate::bridges::Bridges::default(),
                 transfers: crate::transfer::Transfers::default(),
+                installs: crate::tools_install::Installs::default(),
             }
+        }
+
+        /// Guest tools installs ([`crate::tools_install`]).
+        pub fn installs(&self) -> &crate::tools_install::Installs {
+            &self.installs
         }
 
         /// Files being copied into running guests ([`crate::transfer`]).

@@ -67,6 +67,14 @@ struct NetworkPanel {
     read_at: Option<f64>,
 }
 
+/// The Guest tools panel: what `vm.tools` said about the VM in front.
+struct ToolsPanel {
+    bundle: String,
+    report: Result<crate::tools::Report, String>,
+    /// When it was read, on egui's clock; set on the first pass that shows it.
+    read_at: Option<f64>,
+}
+
 /// The library's least width, in points.
 const LIBRARY_WIDTH: f32 = 220.0;
 
@@ -179,6 +187,8 @@ pub struct Vmcraft {
     back_to_editor: bool,
     /// The Network panel's report for the VM in front.
     network: Option<NetworkPanel>,
+    /// The Guest tools panel's report for the VM in front.
+    tools: Option<ToolsPanel>,
     /// Text to put on the clipboard on the next pass.
     to_copy: Vec<String>,
     /// What was last put on the clipboard.
@@ -255,6 +265,7 @@ impl Vmcraft {
             back_to_manager: false,
             back_to_editor: false,
             network: None,
+            tools: None,
             to_copy: Vec::new(),
             last_copied: None,
             console: None,
@@ -490,6 +501,51 @@ impl Vmcraft {
             report,
             read_at: None,
         });
+    }
+
+    /// The Guest tools panel's report for the VM in front, if it could be read.
+    pub fn tools_report(&self) -> Option<&crate::tools::Report> {
+        self.tools
+            .as_ref()
+            .and_then(|panel| panel.report.as_ref().ok())
+    }
+
+    /// Reads the Guest tools panel's report for the VM in front again.
+    fn refresh_tools(&mut self) {
+        let Some(tab) = self.current().filter(|tab| !tab.sample && !tab.template) else {
+            self.tools = None;
+            return;
+        };
+        if self.commands.get("vm.tools").is_none() {
+            self.tools = None;
+            return;
+        }
+        let bundle = tab.bundle.clone();
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle.clone()));
+        let report = self
+            .backend
+            .run("vm.tools", &arguments)
+            .map(|value| crate::tools::read(&value));
+        self.tools = Some(ToolsPanel {
+            bundle,
+            report,
+            read_at: None,
+        });
+    }
+
+    /// Install Guest Tools: puts the disk in and starts the installer, or says what to
+    /// run in the guest.
+    fn install_tools(&mut self, context: &Context) {
+        let mut arguments = Map::new();
+        if let Some(bundle) = &context.bundle {
+            arguments.insert("bundle".into(), Value::String(bundle.clone()));
+        }
+        match self.backend.run("vm.install-tools", &arguments) {
+            Ok(reply) => self.notes.push(crate::tools::started(&reply)),
+            Err(error) => self.notes.push(error),
+        }
+        self.refresh_tools();
     }
 
     /// Copy IP Address: the VM's main address goes on the clipboard, or the user is told
@@ -831,6 +887,8 @@ impl Vmcraft {
             }
             "vm.connect" => self.connect(&context),
             "vm.addresses" => self.refresh_network(),
+            "vm.tools" => self.refresh_tools(),
+            "vm.install-tools" => self.install_tools(&context),
             "edit.copy-ip" => self.copy_ip(),
             _ if self.commands.get(id).is_some_and(|info| !info.local) => {
                 self.run_backend(id, &context)
@@ -994,6 +1052,7 @@ impl Vmcraft {
             tab.suspended = suspended;
         }
         self.refresh_network();
+        self.refresh_tools();
         self.states_for = None;
     }
 
@@ -1584,6 +1643,7 @@ impl Vmcraft {
             (_, _, None) => "State unknown",
         };
         let mut open_console = false;
+        let mut install = false;
         Stack::new()
             .pad(Pad::Page)
             .gap(Gap::Stack)
@@ -1608,6 +1668,9 @@ impl Vmcraft {
                 if let Some(copy) = self.network_panel(ui) {
                     self.to_copy.push(copy);
                 }
+                if tab.running == Some(true) && self.tools_panel(ui) {
+                    install = true;
+                }
                 Text::new("Devices").role(TypeRole::Title).show(ui);
                 Text::new("The device list comes with VM settings (M1).")
                     .shade(Shade::Faint)
@@ -1618,10 +1681,68 @@ impl Vmcraft {
         if open_console {
             self.fire("vm.console");
         }
+        if install {
+            self.fire("vm.install-tools");
+        }
     }
 }
 
 impl Vmcraft {
+    /// The Guest tools panel: the badge, why, an install's progress, and Install or
+    /// Update Guest Tools when that is what the VM needs. While the tools aren't seen
+    /// yet or an install runs, it looks again every few seconds. Returns whether the
+    /// button was pressed.
+    fn tools_panel(&mut self, ui: &mut Ui) -> bool {
+        let now = ui.input(|input| input.time);
+        let bundle = self.current().map(|tab| tab.bundle.clone());
+        if self.tools.as_ref().map(|panel| &panel.bundle) != bundle.as_ref() {
+            self.refresh_tools();
+        }
+        let Some(panel) = self.tools.as_mut() else {
+            return false;
+        };
+        let read_at = *panel.read_at.get_or_insert(now);
+        let watch = panel.report.as_ref().is_ok_and(crate::tools::Report::watch);
+        if watch {
+            if now - read_at >= NETWORK_REFRESH {
+                self.refresh_tools();
+                if let Some(panel) = &mut self.tools {
+                    panel.read_at = Some(now);
+                }
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(NETWORK_REFRESH));
+        }
+        let Some(panel) = self.tools.as_ref() else {
+            return false;
+        };
+        let mut pressed = false;
+        Text::new("Guest tools").role(TypeRole::Title).show(ui);
+        match &panel.report {
+            Err(error) => {
+                Text::new(error.clone()).shade(Shade::Muted).show(ui);
+            }
+            Ok(report) => {
+                Text::new(report.badge()).role(TypeRole::Label).show(ui);
+                if let Some(why) = &report.why {
+                    Text::new(why.clone()).shade(Shade::Muted).show(ui);
+                }
+                if let Some(install) = &report.install
+                    && !install.text.is_empty()
+                {
+                    Text::new(install.text.clone()).show(ui);
+                }
+                if let Some(label) = report.action()
+                    && menus::shown(&self.commands, "vm.install-tools", self.preview)
+                    && Button::new(label).show(ui).clicked()
+                {
+                    pressed = true;
+                }
+            }
+        }
+        pressed
+    }
+
     /// The Network panel: each adapter's network, state, addresses and forwards, with
     /// Copy buttons, Connect Now and Refresh. Returns text a Copy button asked for.
     /// While an adapter of the running VM waits for an address, it looks again every

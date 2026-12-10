@@ -742,6 +742,18 @@ against vmcraft's version. No agent is `missing`; an agent without a marker or
 driver list counts as `installed`, saying why. All of it is guest data: texts cleaned
 and bounded, lists capped, versions parsed strictly.
 
+`vm.install-tools` (M4.5) puts the right disk in and, with the guest agent connected,
+hands the installer to `engine::tools_install`: `Installs` keeps each VM's latest
+install and follows one per VM on a thread of its own, opening a new agent connection
+for each call (QEMU serves one client at a time). Windows runs virtio-win's installer
+quietly from whichever drive holds it, through PowerShell; Linux and BSD mount the disk
+by label, copy `install.sh` out and run it, under `systemd-run --wait` when the guest
+has systemd. The installers replace the guest agent, so an agent that answers but no
+longer knows the process means `agent-restarted`, not a failure. `vm.tools` carries
+the install's progress, and a newly finished install makes it read the guest again.
+The UI's Guest tools panel (`ui_egui::tools`) shows the badge, the progress and
+Install or Update Guest Tools on a running VM's summary page.
+
 ## Launching a VM
 
 `engine::launcher::start` checks the bundle, the QEMU version against the spec's pinned

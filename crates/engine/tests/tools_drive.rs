@@ -73,6 +73,20 @@ fn guest_tools_go_in_and_out_of_a_running_vm() {
     let status = run(&mut engine, "vm.status", vm.clone()).unwrap();
     assert_eq!(status["tools"], "missing", "{status}");
 
+    // Installing without a guest agent: virtio-win goes in (a Windows VM), and the
+    // reply says what to run in the guest.
+    let said = run(&mut engine, "vm.install-tools", vm.clone()).unwrap();
+    assert_eq!(said["install"], "by-hand", "{said}");
+    assert_eq!(said["tools_disk"], json!(iso));
+    assert!(
+        said["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("virtio-win-guest-tools.exe")
+    );
+    let said = run(&mut engine, "vm.tools-disk", vm.clone()).unwrap();
+    assert_eq!(said, json!({"tools_disk": iso}));
+
     let said = run(&mut engine, "vm.tools-disk", with("virtio-win")).unwrap();
     assert_eq!(said, json!({"tools_disk": iso}));
     // In again: replaced, not refused.

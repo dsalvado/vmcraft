@@ -407,6 +407,7 @@ impl Commands {
                 | "vm.console"
                 | "vm.send-ctrl-alt-del"
                 | "vm.serial-console"
+                | "vm.install-tools"
                     if context.running == Some(false) =>
                 {
                     Some("The VM is not running.")
