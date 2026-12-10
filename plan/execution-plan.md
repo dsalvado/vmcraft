@@ -183,6 +183,51 @@ Decisions (9 Dec 2026, proposed):
   file commands (M3.9) and the clock is set from the host (M4.8), so the design doc's
   "small helper" isn't needed yet.
 
+## M5: unattended installs (about 2 developer-months)
+
+From "pick an OS" to a usable guest with no manual steps. Linux and BSD guests come from
+the publishers' cloud images, set up by vmcraft's own cloud-init seed (M2.10a). Windows
+guests come from the user's own ISO, installed by an `autounattend.xml` that vmcraft
+writes, with the virtio drivers loaded during Setup and the guest tools installed at
+the first logon (M4). The polish bar's target, "Windows 11 unattended install, ISO to
+usable desktop with tools: no manual steps, within 120% of VMware's time", is measured
+here and tuned in M9.
+
+| Id | Task | Depends on |
+| --- | --- | --- |
+| M5.1 | OS catalog: a catalog built into vmcraft (a data file compiled in and checked by a test) of the OSes it knows. Each entry has an id (stored as the spec's `guest.variant`), a name, family, architecture, sensible defaults (processors, memory, disk, firmware, TPM) and a source: a cloud image to download (Debian, Ubuntu, Fedora, AlmaLinux, Rocky, openSUSE, FreeBSD) or the user's own installer ISO (Windows 10 and 11, Windows Server 2022 and 2025). `catalog.list` reports it; `vm.create` takes `os` to fill the defaults, which the caller can still override. | M0 |
+| M5.2 | Downloads: `catalog.download` fetches a catalog image into vmcraft's image cache. HTTPS only, to the catalog's own URLs; the size is bounded; it resumes with Range requests; it is verified by SHA-256 against the publisher's checksum file (fetched over HTTPS too) and, where the publisher signs that file with OpenPGP, by its signature against keys pinned in the catalog (a pure-Rust crate, no gpg). It runs as a background job with progress and Cancel, keeps nothing unverified, and never runs what it fetched. Images already cached are reused. | M5.1 |
+| M5.3 | Linux and BSD from the catalog: a New VM from a catalog cloud image downloads it (or uses the cached copy), imports it (M2.10a) and gives it a cloud-init seed whose user data also installs and enables qemu-guest-agent from the guest's own packages, so the tools badge reads `installed` once it boots. | M5.2, M4.4 |
+| M5.4 | Windows answer file: `autounattend.xml` written in Rust from the choices made (edition by name, computer name, account, the host's locale and time zone; GPT for UEFI, MBR for BIOS). With virtio-win on the host it lists the storage, network, balloon and serial driver folders for the guest's version on every drive letter Setup may give the tools drive, so the virtio disk is seen without "Load driver" (M4.6). At the first logon it installs the guest tools silently from whichever drive holds them, turns Remote Desktop and its firewall rule on, and writes a marker when done. The account's password is generated and kept only in the OS keyring, for Connect now's RDP (shown to the user on request). Every value is escaped; a test checks the XML against Setup's structure. | M4.6, M5.1 |
+| M5.5 | Answer disk and first boot: the answer file goes on a small ISO of vmcraft's own (the seed crate's writer) in a SATA CD/DVD drive that exists only while the install runs (recorded in the spec like the cloud-init seed, so a suspend during Setup resumes). On the install's first boot only, vmcraft answers Windows' "Press any key to boot from CD or DVD" by sending key presses through QMP for its first seconds. | M5.4 |
+| M5.6 | Install progress and finish: `vm.install-status` says where an unattended install is: Setup running, first logon, guest tools installing, done or failed, from the guest agent's arrival and the marker. Once done, the answer disk and its drive are removed, the installer ISO is ejected, Connect now uses the stored account, and the VM is offered as a template (M5.8). | M5.5, M4.4 |
+| M5.7 | New VM wizard: Typical and Custom. An OS page with the catalog (searchable, by family), the image (download with progress, or the user's ISO), an account page (user name; for Windows a generated password or the user's own), and a summary of what will happen. What this host lacks is said up front: no virtio-win (SATA and e1000e, M4.6), no swtpm (no Windows 11, and why). | M5.3, M5.6 |
+| M5.8 | Install once, clone many: an installed Windows VM can become a template after `sysprep /generalize /oobe /shutdown` run through the guest agent, and each linked clone (M1) gets its own small answer disk for the out-of-box pass (computer name, account), as Linux clones get a new seed. | M5.6, M1 |
+| M5.9 | Real tests: ignored tests that download a Debian cloud image from the catalog (skipped without the internet) and boot it to an `installed` badge; and, with a Windows ISO in `VMCRAFT_TEST_WINDOWS_ISO` and virtio-win, install Windows 11 unattended to a desktop with the tools installed and Remote Desktop reachable through Connect now, timing the install for the polish bar. | M5.3, M5.6 |
+
+Order: M5.1 and M5.2 first; M5.3 then; M5.4 to M5.6 in order; M5.7 once M5.3 and M5.6
+are in; M5.8 and M5.9 last.
+
+Decisions (10 Dec 2026, proposed, for the user to confirm):
+
+- vmcraft downloads OS images itself (M5.2). This is new: until now it fetched nothing.
+  Only from the URLs in its own catalog, over HTTPS, verified before use, never run. It
+  still downloads nothing of its own: craft-launcher updates vmcraft and its packages.
+- Windows ISOs are never downloaded: Microsoft publishes no stable direct links, so the
+  user brings the ISO (Windows Setup's own download tools make one).
+- Linux and BSD unattended installs are cloud images with cloud-init. Automating
+  installer ISOs (Debian preseed, Ubuntu autoinstall, Fedora kickstart) waits until
+  after v1.0.
+- cloud-init is on by default for catalog cloud images, which have no other way in
+  (no password). The 9 Dec 2026 choice, off by default, stays for the user's own
+  images.
+- The Windows account's password is generated and kept only in the OS keyring, never in
+  the spec, the answer disk after the install, or logs. The answer disk holds it in
+  plain text while Setup runs (Windows reads it that way); the disk is removed when the
+  install is done.
+- The answer file goes on a SATA CD/DVD drive (Windows Setup reads SATA without drivers);
+  "Press any key to boot from CD or DVD" is answered with QMP key presses.
+
 ## Done
 
 Step 0 (skeleton): see status.md. M0 (foundation, M0.1 to M0.11): done 8 Dec 2026, see

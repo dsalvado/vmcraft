@@ -3,7 +3,8 @@
 **10 Dec 2026: step 0, M0 (M0.1 to M0.11), M1 (M1.1 to M1.9; status-bar job progress
 deferred, see M1.9 below), M2 (networking phase 1, M2.1 to M2.11d) and M3 (viewer and
 desktop integration, M3.1 to M3.11) and M4 (guest tools package, M4.1 to M4.9) are
-done. M5 (unattended installs) is next: it is to be broken into tasks first.**
+done. M5 (unattended installs) is broken into M5.1 to M5.9 in execution-plan.md, with
+decisions proposed for review; M5.1 is next.**
 
 | Task | State |
 | --- | --- |
