@@ -192,6 +192,7 @@ fn revert_to(engine: &mut Engine, params: &Params) -> Output {
             })
             .and_then(|mut vm| {
                 vm.cont()?;
+                vm.sync_clock();
                 Ok(vm)
             });
         match started {

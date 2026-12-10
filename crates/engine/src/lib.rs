@@ -15,6 +15,7 @@
 pub mod addresses;
 #[cfg(target_os = "linux")]
 pub mod bridges;
+pub mod clock;
 pub mod clone;
 pub mod cloud_init;
 pub mod cmdline;

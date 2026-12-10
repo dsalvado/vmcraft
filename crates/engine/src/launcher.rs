@@ -137,6 +137,8 @@ pub struct RunningVm {
     /// What the guest agent last said about the guest tools, kept while it stays
     /// connected ([`crate::tools_status`]).
     tools_seen: Option<crate::tools_status::Seen>,
+    /// The guest's clock being set after its memory was restored, if it was.
+    clock: Option<crate::clock::ClockSync>,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
@@ -374,6 +376,7 @@ fn launch(
         serial_socket: runtime_dir.join(SERIAL_SOCKET),
         vnc_socket: runtime_dir.join(VNC_SOCKET),
         tools_seen: None,
+        clock: None,
         runtime_dir,
         disk_nodes,
         networks: named_networks(spec),
@@ -550,6 +553,25 @@ impl RunningVm {
             .and_then(|c| c.get("frontend-open"))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false))
+    }
+
+    /// Sets the guest's clock to the host's through the guest agent, on a thread of its
+    /// own: for a VM whose memory was just restored (a resume or a revert).
+    pub fn sync_clock(&mut self) {
+        let socket = self.agent_socket();
+        let connect = crate::transfer::connector(&socket);
+        // The agent's socket is in the VM's runtime folder, removed when it stops.
+        let alive = move || socket.exists();
+        self.clock = Some(crate::clock::ClockSync::start(
+            connect,
+            alive,
+            crate::clock::Pace::default(),
+        ));
+    }
+
+    /// How setting the clock went, if it was set this run.
+    pub fn clock(&self) -> Option<&crate::clock::ClockSync> {
+        self.clock.as_ref()
     }
 
     /// What the guest agent last said about the guest tools, if it said anything since

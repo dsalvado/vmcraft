@@ -98,6 +98,16 @@ fn a_suspended_vm_resumes_where_it_was() {
     assert_eq!(state(&registry, &mut engine, &on), "running");
     assert!(!memory.exists(), "a saved state is loaded once");
     assert!(!root(&on).join("suspend/info.json").exists());
+    // The guest's clock is set through its agent; this guest has none, so it is still
+    // being tried (and gives up, saying so, after a minute).
+    let status = registry.run(&mut engine, "vm.status", &on).unwrap();
+    assert!(
+        matches!(
+            status["clock"]["state"].as_str(),
+            Some("setting" | "failed")
+        ),
+        "{status}"
+    );
 
     // Suspended again and resumed again: each time from a fresh save.
     registry.run(&mut engine, "vm.suspend", &on).unwrap();
@@ -124,6 +134,12 @@ fn a_discarded_state_means_a_fresh_start() {
     assert_eq!(state(&registry, &mut engine, &on), "stopped");
     let started = registry.run(&mut engine, "vm.power-on", &on).unwrap();
     assert!(started.get("resumed").is_none());
+    let status = registry.run(&mut engine, "vm.status", &on).unwrap();
+    assert_eq!(
+        status.get("clock"),
+        None,
+        "a fresh start keeps its own time"
+    );
     registry.run(&mut engine, "vm.power-off", &on).unwrap();
 }
 

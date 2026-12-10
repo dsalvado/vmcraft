@@ -1010,6 +1010,7 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
             return Err(CommandError::failed(error));
         }
         vm.cont().map_err(CommandError::failed)?;
+        vm.sync_clock();
         let pid = vm.pid();
         engine.insert_running(id, vm);
         return Ok(with_warnings(
@@ -1795,11 +1796,18 @@ fn status(engine: &mut Engine, params: &Params) -> Output {
                 None if !agent => json!(crate::tools_status::ToolsState::Missing),
                 None => Value::Null,
             };
-            Ok(
-                json!({"state": state, "running": status.running, "guest_agent": agent,
-                      "clipboard": crate::cmdline::clipboard_port(bundle.spec()),
-                      "clipboard_agent": clipboard, "tools": tools}),
-            )
+            let clock = engine
+                .running_mut(&id)
+                .and_then(|vm| vm.clock().map(crate::clock::ClockSync::to_json));
+            let mut report = json!({"state": state, "running": status.running,
+                  "guest_agent": agent,
+                  "clipboard": crate::cmdline::clipboard_port(bundle.spec()),
+                  "clipboard_agent": clipboard, "tools": tools});
+            // Only for a VM whose memory was restored this run.
+            if let (Some(clock), Some(fields)) = (clock, report.as_object_mut()) {
+                fields.insert("clock".into(), clock);
+            }
+            Ok(report)
         }
     }
 }

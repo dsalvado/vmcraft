@@ -735,6 +735,13 @@ shown as virtio-vga with one head, and virtio-net in place of e1000e, keeping ea
 and network). A resume never does: a saved state loads only into the devices it was
 saved with, and a suspended VM's spec isn't changed under it.
 
+A guest whose memory comes back (a resume, or a revert to a snapshot with memory)
+wakes with the time it had when that memory was saved. `engine::clock` (M4.8) sets it
+to the host's through the guest agent (`guest-set-time`), best effort on a thread of
+its own (`ClockSync`, kept on the `RunningVm`). It opens a fresh connection for each
+attempt and retries for a minute while the agent is quiet. It stops when the agent
+refuses or the VM's runtime folder is gone. `vm.status` reports it as `clock`.
+
 Linux and BSD guests get vmcraft's own tools disk (`vm.tools-disk` with `linux`, M4.3).
 `guest_tools::unix_tools_image` builds it with the seed crate's ISO writer: label
 `<name>-tools`, holding `INSTALL.SH`, `README.TXT` and `VERSION` (plain ISO 9660 names,
