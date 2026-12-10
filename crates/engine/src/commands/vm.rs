@@ -185,7 +185,27 @@ const CREATE_PARAMS: &[ParamSpec] = &[
     ParamSpec::optional(
         "guest-user",
         ParamKind::Text { max_len: 32 },
-        "With cloud-init, the account's name; by default your own user name.",
+        "With cloud-init or an unattended Windows install, the account's name; by default your own user name.",
+    ),
+    ParamSpec::optional(
+        "unattended",
+        ParamKind::Bool,
+        "Install Windows from the iso without questions: an answer disk sets up the account (its password is made and kept in your keyring), this computer's language and time zone, the virtio drivers and, at first logon, the guest tools and Remote Desktop. On by default for a catalog Windows OS given an iso.",
+    ),
+    ParamSpec::optional(
+        "edition",
+        ParamKind::Text { max_len: 100 },
+        "With unattended, the edition to install, as the ISO names it (such as Windows 11 Pro); by default the catalog OS's.",
+    ),
+    ParamSpec::optional(
+        "product-key",
+        ParamKind::Text { max_len: 29 },
+        "With unattended, your product key (kept in your keyring); by default Microsoft's published setup key for the edition, which installs it unactivated.",
+    ),
+    ParamSpec::optional(
+        "ui-language",
+        ParamKind::Text { max_len: 20 },
+        "With unattended, Setup's language, one the ISO has (such as en-US, the default).",
     ),
 ];
 
@@ -723,9 +743,43 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         catalog_image.is_some()
     };
     let install_tools = cloud_init && catalog_image.is_some();
-    if !cloud_init && params.text("guest-user").is_some() {
+    // A Windows OS from the catalog given its ISO installs unattended unless turned off.
+    let unattended = if params.given("unattended") {
+        params.flag("unattended").unwrap_or(false)
+    } else {
+        guest == GuestFamily::Windows && os.is_some() && params.path("iso").is_some()
+    };
+    let unattended_choices = crate::windows_install::Choices {
+        edition: params.text("edition").map(str::to_owned),
+        product_key: params.text("product-key").map(str::to_owned),
+        user: params.text("guest-user").map(str::to_owned),
+        ui_language: params.text("ui-language").map(str::to_owned),
+    };
+    if unattended {
+        if guest != GuestFamily::Windows {
+            return Err(CommandError::Failed(
+                "unattended installs are for Windows guests; Linux and BSD ones use cloud-init"
+                    .into(),
+            ));
+        }
+        if params.path("iso").is_none() {
+            return Err(CommandError::Failed(
+                "an unattended install needs the Windows iso to install from".into(),
+            ));
+        }
+    } else if ["edition", "product-key", "ui-language"]
+        .iter()
+        .any(|name| params.text(name).is_some())
+    {
         return Err(CommandError::Failed(
-            "guest-user names the cloud-init account: give cloud-init too".into(),
+            "edition, product-key and ui-language are for an unattended install: give unattended too"
+                .into(),
+        ));
+    }
+    if !cloud_init && !unattended && params.text("guest-user").is_some() {
+        return Err(CommandError::Failed(
+            "guest-user names the cloud-init or Windows account: give cloud-init or unattended too"
+                .into(),
         ));
     }
     if cloud_init && guest == GuestFamily::Windows {
@@ -734,7 +788,8 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         ));
     }
     let guest_user = match params.text("guest-user") {
-        Some(user) if seed::valid_user(user) => user.to_owned(),
+        // A Windows account's name is checked with the rest of the answers.
+        Some(user) if unattended || seed::valid_user(user) => user.to_owned(),
         Some(user) => {
             return Err(CommandError::failed(cloud_init::CloudInitError::User(
                 user.to_owned(),
@@ -848,7 +903,34 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         let _ = std::fs::remove_dir_all(&root);
         return Err(CommandError::failed(e));
     }
+    let install = if unattended {
+        let begun = crate::cmdline::answer_drive(bundle.spec())
+            .map_err(|why| CommandError::Failed(format!("no unattended install: {why}")))
+            .and_then(|_| {
+                crate::windows_install::begin(&engine.host, &bundle, &unattended_choices)
+                    .map_err(CommandError::failed)
+            });
+        match begun {
+            Ok(state) => Some(state),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&root);
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
     let mut result = made(&root, id);
+    if let Some(state) = install {
+        result.insert(
+            "unattended".into(),
+            json!({
+                "user": state.user,
+                "edition": crate::windows_install::edition_for(bundle.spec(), &state),
+                "password": "in your keyring",
+            }),
+        );
+    }
     if let (Some(image), Some(_)) = (&disk_image, catalog_image) {
         result.insert("image".into(), json!(image));
     }
@@ -1098,12 +1180,19 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
         launcher::start_with(&bundle, &engine.host, devices).map_err(CommandError::failed)?;
     let pid = vm.pid();
     let tools = tools_at_start(&engine.host, bundle.spec(), &mut vm);
+    // An unattended install's first boot has begun: later starts press no keys, since
+    // booting the ISO again would start Setup over.
+    let first_boot = crate::windows_install::first_boot_done(&bundle)
+        .err()
+        .map(|e| format!("{e}; the next start may begin Setup again"));
     engine.insert_running(id, vm);
     let mut result = with_warnings(json!({"id": id, "pid": pid}));
-    if let (Some(why), Some(object)) = (tools, result.as_object_mut()) {
-        let warnings = object.entry("warnings").or_insert_with(|| json!([]));
-        if let Some(list) = warnings.as_array_mut() {
-            list.push(json!(why));
+    for why in [tools, first_boot].into_iter().flatten() {
+        if let Some(object) = result.as_object_mut() {
+            let warnings = object.entry("warnings").or_insert_with(|| json!([]));
+            if let Some(list) = warnings.as_array_mut() {
+                list.push(json!(why));
+            }
         }
     }
     Ok(result)

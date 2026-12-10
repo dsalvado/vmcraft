@@ -2,11 +2,15 @@
 //! choices and this host (its locale and time zone, virtio-win), with the account's
 //! password generated and kept only in the OS keyring.
 //!
-//! [`answer_files`] gives the files the answer disk holds (M5.5 puts them on it):
-//! `autounattend.xml` and the first-logon script.
+//! [`answer_files`] gives the files the answer disk holds: `autounattend.xml` and the
+//! first-logon script. [`begin`] records an install in the VM's bundle (the choices, no
+//! secrets), and [`answer_disk`] makes the disk from that record and the keyring at
+//! each start while the install runs (M5.5).
 
 use std::path::Path;
 
+use bundle::Bundle;
+use serde::{Deserialize, Serialize};
 use spec::{DiskBus, Firmware, VmSpec};
 use zeroize::Zeroizing;
 
@@ -24,6 +28,18 @@ pub enum WindowsInstallError {
     User(String),
     #[error("this isn't a Windows VM")]
     NotWindows,
+    #[error(transparent)]
+    Bundle(#[from] bundle::BundleError),
+    #[error("the install's record in the VM's folder is damaged: {0}")]
+    Record(String),
+    #[error(
+        "the Windows account's password isn't in this computer's keyring, so the install can't go on here"
+    )]
+    NoPassword,
+    #[error("the product key isn't in this computer's keyring, so the install can't go on here")]
+    NoProductKey,
+    #[error("the answer disk: {0}")]
+    Disk(#[from] seed::SeedError),
 }
 
 /// What the user chooses; everything else comes from the VM and this host.
@@ -39,12 +55,21 @@ pub struct Choices {
     pub ui_language: Option<String>,
 }
 
-/// The answer file's name, which Setup looks for on every drive.
-pub const ANSWER_FILE: &str = "autounattend.xml";
+/// The answer file's name, which Setup looks for on every drive (in any case: the
+/// answer disk's names are upper case).
+pub const ANSWER_FILE: &str = "AUTOUNATTEND.XML";
+
+/// The answer disk's volume label.
+pub const ANSWER_LABEL: &str = "ANSWERS";
 
 /// The first-logon script's name on the answer disk.
 pub fn first_logon_name() -> String {
-    format!("{}-first-logon.ps1", vm_core::branding::DIR_NAME)
+    format!(
+        "{}_FIRST_LOGON.PS1",
+        vm_core::branding::DIR_NAME
+            .to_ascii_uppercase()
+            .replace('-', "_")
+    )
 }
 
 /// The guest folder the first-logon script writes its state to (`install-state`).
@@ -127,6 +152,11 @@ pub(crate) fn host_time_zone_from(tz: Option<&str>, timezone: &Path, localtime: 
 /// The keyring entry holding VM `id`'s Windows password.
 fn secret_name(spec: &VmSpec) -> String {
     format!("windows-password-{}", spec.id)
+}
+
+/// The keyring entry holding the product key the user gave for VM `id`.
+fn product_key_name(spec: &VmSpec) -> String {
+    format!("windows-product-key-{}", spec.id)
 }
 
 /// Makes a new password for the VM's account and keeps it in the keyring.
@@ -226,6 +256,151 @@ pub fn answer_files(answers: &unattend::Answers) -> Result<Vec<AnswerFile>, Wind
             Zeroizing::new(script.into_bytes()),
         ),
     ])
+}
+
+/// An unattended install in progress, as the VM's bundle records it
+/// ([`bundle::INSTALL_FILE`]): the user's choices, with the account settled. The
+/// password and any product key are only in the keyring.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallState {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_language: Option<String>,
+    pub user: String,
+    /// Whether the user gave a product key (kept in the keyring).
+    #[serde(default)]
+    pub product_key: bool,
+    /// Whether the install's first boot has happened: only then does vmcraft press a
+    /// key for Windows' "Press any key to boot from CD or DVD".
+    #[serde(default)]
+    pub first_boot_done: bool,
+}
+
+const STATE_VERSION: u32 = 1;
+
+impl InstallState {
+    fn choices(&self, product_key: Option<String>) -> Choices {
+        Choices {
+            edition: self.edition.clone(),
+            product_key,
+            user: Some(self.user.clone()),
+            ui_language: self.ui_language.clone(),
+        }
+    }
+}
+
+/// Starts an unattended install for the VM in `bundle`: checks the answers can be
+/// written, makes the account's password, keeps it (and any product key) in the
+/// keyring, and records the install in the bundle.
+pub fn begin(
+    host: &Host,
+    bundle: &Bundle,
+    choices: &Choices,
+) -> Result<InstallState, WindowsInstallError> {
+    let spec = bundle.spec();
+    let user = choices.user.clone().unwrap_or_else(default_user);
+    let settled = Choices {
+        user: Some(user.clone()),
+        ..choices.clone()
+    };
+    // Checks every answer before anything is kept.
+    let password = unattend::generate_password()?;
+    answer_files(&answers(host, spec, &settled, password)?)?;
+    new_password(host, spec)?;
+    if let Some(key) = &choices.product_key {
+        host.secrets.store()?.set(
+            &product_key_name(spec),
+            &format!(
+                "{} Windows product key: {}",
+                vm_core::branding::DISPLAY_NAME,
+                spec.name
+            ),
+            key,
+        )?;
+    }
+    let state = InstallState {
+        version: STATE_VERSION,
+        edition: choices.edition.clone(),
+        ui_language: choices.ui_language.clone(),
+        user,
+        product_key: choices.product_key.is_some(),
+        first_boot_done: false,
+    };
+    write_state(bundle, &state)?;
+    Ok(state)
+}
+
+/// The edition install `state` puts on the VM `spec`.
+pub fn edition_for(spec: &VmSpec, state: &InstallState) -> String {
+    state
+        .edition
+        .clone()
+        .unwrap_or_else(|| default_edition(spec.guest.variant.as_deref()).to_owned())
+}
+
+/// The install in progress for the VM in `bundle`, if any.
+pub fn state(bundle: &Bundle) -> Result<Option<InstallState>, WindowsInstallError> {
+    let Some(text) = bundle.install_state()? else {
+        return Ok(None);
+    };
+    let state: InstallState =
+        serde_json::from_str(&text).map_err(|e| WindowsInstallError::Record(e.to_string()))?;
+    if state.version != STATE_VERSION {
+        return Err(WindowsInstallError::Record(format!(
+            "version {} isn't known",
+            state.version
+        )));
+    }
+    Ok(Some(state))
+}
+
+fn write_state(bundle: &Bundle, state: &InstallState) -> Result<(), WindowsInstallError> {
+    let text = serde_json::to_string_pretty(state)
+        .map_err(|e| WindowsInstallError::Record(e.to_string()))?;
+    bundle.write_install_state(&text)?;
+    Ok(())
+}
+
+/// Records that the install's first boot has happened, so later starts press no keys.
+pub fn first_boot_done(bundle: &Bundle) -> Result<(), WindowsInstallError> {
+    if let Some(mut state) = state(bundle)?
+        && !state.first_boot_done
+    {
+        state.first_boot_done = true;
+        write_state(bundle, &state)?;
+    }
+    Ok(())
+}
+
+/// The answer disk for the install `state` of the VM in `bundle`: an ISO holding the
+/// answer file and the first-logon script, from the record and the keyring. It holds
+/// the password, so it is written only to the VM's private runtime folder.
+pub fn answer_disk(
+    host: &Host,
+    bundle: &Bundle,
+    state: &InstallState,
+) -> Result<Zeroizing<Vec<u8>>, WindowsInstallError> {
+    let spec = bundle.spec();
+    let password = password(host, spec)?.ok_or(WindowsInstallError::NoPassword)?;
+    let product_key = if state.product_key {
+        let key = host
+            .secrets
+            .store()?
+            .get(&product_key_name(spec))?
+            .ok_or(WindowsInstallError::NoProductKey)?;
+        Some(key.as_str().to_owned())
+    } else {
+        None
+    };
+    let files = answer_files(&answers(host, spec, &state.choices(product_key), password)?)?;
+    let listed: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    Ok(Zeroizing::new(seed::iso::image(ANSWER_LABEL, &listed)?))
 }
 
 #[cfg(test)]

@@ -199,6 +199,67 @@ fn virtio_devices_are_chosen_for_the_next_start() {
 }
 
 #[test]
+fn a_catalog_windows_vm_given_its_iso_installs_unattended() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let run = |engine: &mut Engine, extra: Value| {
+        let mut arguments = args(json!({
+            "folder": dir.path().to_str().unwrap(),
+            "disk-gib": 0,
+            "os": "windows-11",
+        }));
+        arguments.extend(args(extra));
+        registry.run(engine, "vm.create", &arguments)
+    };
+
+    // No keyring: nothing is left behind, and the reason is given.
+    let failed = run(
+        &mut engine,
+        json!({"name": "NoKeyring", "iso": "/isos/win11.iso"}),
+    )
+    .unwrap_err();
+    assert!(matches!(failed, CommandError::Failed(_)));
+    assert!(!dir.path().join("NoKeyring").exists());
+
+    engine.host.secrets = engine::host::Secrets::Folder(dir.path().join("secrets"));
+    let made = run(
+        &mut engine,
+        json!({"name": "Win", "iso": "/isos/win11.iso", "guest-user": "tester",
+               "edition": "Windows 11 Enterprise"}),
+    )
+    .unwrap();
+    assert_eq!(
+        made["unattended"],
+        json!({"user": "tester", "edition": "Windows 11 Enterprise",
+               "password": "in your keyring"})
+    );
+    let bundle =
+        bundle::Bundle::open(std::path::Path::new(made["bundle"].as_str().unwrap())).unwrap();
+    let state = engine::windows_install::state(&bundle).unwrap().unwrap();
+    assert_eq!(state.user, "tester");
+    assert!(!state.first_boot_done);
+
+    // Turned off, or no iso: no install. Its options alone are refused.
+    let plain = run(
+        &mut engine,
+        json!({"name": "Plain", "iso": "/isos/win11.iso", "unattended": false}),
+    )
+    .unwrap();
+    assert!(plain.get("unattended").is_none());
+    let no_iso = run(&mut engine, json!({"name": "NoIso"})).unwrap();
+    assert!(no_iso.get("unattended").is_none());
+    for refused in [
+        json!({"name": "A", "edition": "Windows 11 Pro"}),
+        json!({"name": "B", "unattended": true}),
+        json!({"name": "C", "iso": "/isos/win11.iso", "guest-user": "bad name!"}),
+        json!({"name": "D", "os": "debian-13", "iso": "/isos/d.iso", "unattended": true}),
+    ] {
+        assert!(run(&mut engine, refused.clone()).is_err(), "{refused}");
+    }
+}
+
+#[test]
 fn an_os_from_the_catalog_fills_what_isnt_given() {
     let dir = TempDir::new().unwrap();
     let registry = Registry::default();

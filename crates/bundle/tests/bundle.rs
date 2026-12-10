@@ -175,6 +175,30 @@ fn a_cloud_init_seed_is_kept_private_checked_and_listed() {
 }
 
 #[test]
+fn an_install_record_is_kept_private_listed_and_removed() {
+    let (_dir, bundle) = bundle_with_disk(PLAIN);
+    assert_eq!(bundle.install_state().unwrap(), None);
+    bundle.remove_install_state().unwrap();
+    bundle.write_install_state("{\"a\":1}").unwrap();
+    assert_eq!(
+        bundle.install_state().unwrap().as_deref(),
+        Some("{\"a\":1}")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&bundle.root().join("install/windows.json")), 0o600);
+        assert_eq!(mode(&bundle.root().join("install")), 0o700);
+    }
+    let files = bundle.verify_files().unwrap();
+    assert!(names(&files).ends_with(&["install/windows.json"]));
+    bundle.remove_install_state().unwrap();
+    assert_eq!(bundle.install_state().unwrap(), None);
+    assert!(!names(&bundle.verify_files().unwrap()).contains(&"install/windows.json"));
+}
+
+#[test]
 fn verify_refuses_a_backing_file_no_snapshot_explains() {
     // Inside the bundle, but the VM has no snapshots, so its disk can't have a base.
     let (_dir, bundle) = bundle_with_disk(BACKING_RELATIVE);

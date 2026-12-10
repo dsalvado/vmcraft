@@ -1209,7 +1209,25 @@ from its spec (firmware, arch, catalog variant: edition and virtio-win driver fo
 the user's `Choices`, the host's locale (`LC_ALL`, `LANG`) and time zone (`TZ`,
 `/etc/timezone`, `/etc/localtime`), and a password from `new_password`, which keeps it
 in the keyring as `windows-password-<vm id>`. `answer_files` gives the answer disk's
-files, which M5.5 writes.
+files (`AUTOUNATTEND.XML` and `<NAME>_FIRST_LOGON.PS1`: upper case, as the ISO writer
+needs).
+
+Answer disk (M5.5): `vm.create` with `unattended` (on by default for a catalog Windows
+OS given its iso) calls `windows_install::begin`, which checks the answers, keeps the
+password (and any product key, `windows-product-key-<vm id>`) in the keyring and writes
+`InstallState` (the choices with the account settled, `first_boot_done`; no secrets)
+to the bundle's `install/windows.json` (`Bundle::install_state`, moved and exported
+with the bundle, not cloned). At each start of a Windows VM with that record,
+`launcher::launch` makes the ISO (`windows_install::answer_disk`: `seed::iso::image`,
+label `ANSWERS`) from the record and the keyring, writes it 0600 as `answers.iso` in
+the VM's private runtime folder (removed with it when the VM stops, and at once if the
+start fails), and attaches it read-only as `answer_cd` on the SATA port after the
+tools drive (`cmdline::answer_drive`; refused on Arm and when no port is left). The
+record outlives a suspend, so a resume gets the same devices. On the first boot only
+(never a resume), `cmdline` adds a second QMP monitor (`keys.sock`) and a thread
+presses Space through it every half second for 25 seconds, answering "Press any key to
+boot from CD or DVD"; `vm.power-on` then sets `first_boot_done`, since booting the ISO
+again would start Setup over.
 
 `engine::image_cache` (M5.2c) looks after the cached images: `list`, `move_all` (when
 the user chooses another image folder, `HostSettings::image_cache`, read by

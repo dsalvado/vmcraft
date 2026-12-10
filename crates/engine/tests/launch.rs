@@ -667,3 +667,70 @@ fn a_vm_on_a_private_network_gets_an_address_from_the_switch() {
         "the lease is saved"
     );
 }
+
+/// An unattended install's answer disk is attached read-only from the runtime folder
+/// and goes with it; on the first boot only, a second QMP client presses keys.
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn an_install_gets_its_answer_disk_and_first_boot_key_presses() {
+    use engine::windows_install;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let (bundle, mut host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+        }),
+    );
+    host.secrets = engine::host::Secrets::Folder(dir.path().join("secrets"));
+    let choices = windows_install::Choices {
+        user: Some("tester".into()),
+        ..Default::default()
+    };
+    windows_install::begin(&host, &bundle, &choices).unwrap();
+
+    let keys_connected = |vm: &mut launcher::RunningVm| {
+        let chardevs = vm.qmp().execute_raw("query-chardev", json!({})).unwrap();
+        chardevs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["label"] == "keys")
+            .map(|c| !c["filename"].as_str().unwrap().starts_with("disconnected"))
+    };
+
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    let iso = vm.runtime_dir().join("answers.iso");
+    let mode = std::fs::metadata(&iso).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let blocks = vm.qmp().execute_raw("query-block", json!({})).unwrap();
+    let answers = blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["qdev"] == "answer_cd")
+        .unwrap_or_else(|| panic!("{blocks}"));
+    assert_eq!(answers["inserted"]["file"], iso.to_str().unwrap());
+    assert_eq!(answers["inserted"]["ro"], true);
+    // The key-pressing client connects within moments.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while keys_connected(&mut vm) != Some(true) {
+        assert!(std::time::Instant::now() < deadline, "no key presses");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let runtime = vm.runtime_dir().to_path_buf();
+    vm.power_off().unwrap();
+    assert!(
+        !runtime.exists(),
+        "the answer disk goes with the runtime folder"
+    );
+
+    // Later starts: the disk again (Setup reboots into Windows), no key presses.
+    windows_install::first_boot_done(&bundle).unwrap();
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    assert!(vm.runtime_dir().join("answers.iso").exists());
+    assert_eq!(keys_connected(&mut vm), None);
+    vm.power_off().unwrap();
+}

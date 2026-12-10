@@ -36,6 +36,8 @@ pub enum LaunchError {
     Cmdline(#[from] CmdlineError),
     #[error(transparent)]
     Qmp(#[from] QmpError),
+    #[error("the unattended install: {0}")]
+    Install(#[from] crate::windows_install::WindowsInstallError),
     #[error("{0} is not installed")]
     MissingProgram(&'static str),
     #[error("no UEFI firmware{} is installed for this VM", if *.secure_boot { " with Secure Boot and Microsoft's keys" } else { "" })]
@@ -101,6 +103,18 @@ pub const SERIAL_SOCKET: &str = "serial.sock";
 /// QEMU's VNC server's socket in a VM's runtime folder. It is never on the network:
 /// the folder is private to the user, so only their programs reach the screen.
 pub const VNC_SOCKET: &str = "vnc.sock";
+
+/// The second QMP socket's name, on an unattended install's first boot.
+const KEYS_SOCKET: &str = "keys.sock";
+
+/// The answer disk's name in the runtime folder.
+const ANSWER_DISK: &str = "answers.iso";
+
+/// How long, from QEMU's start, Space is pressed on an install's first boot: past the
+/// firmware and Windows' "Press any key to boot from CD or DVD" (about 5 seconds), and
+/// well before Setup shows anything a key could change.
+const PRESS_FOR: Duration = Duration::from_secs(25);
+const PRESS_EVERY: Duration = Duration::from_millis(500);
 
 /// Why a template can't be started or changed.
 pub const TEMPLATE: &str = "this VM is a template, which is never started or changed: clone it, or convert it back to a VM";
@@ -279,6 +293,29 @@ fn launch(
     let tpm_socket = runtime_dir.join("swtpm.sock");
     let agent_socket = runtime_dir.join(AGENT_SOCKET);
 
+    // An unattended Windows install in progress: its answer disk, made afresh from the
+    // bundle's record and the keyring, and on its first boot (never a resume) the key
+    // presses that start Setup. The disk holds the password: it is removed with the
+    // runtime folder when the VM stops, and here if the start fails.
+    let install = match spec.guest.family {
+        spec::GuestFamily::Windows => crate::windows_install::state(bundle)?,
+        _ => None,
+    };
+    let answer_disk = match &install {
+        Some(state) => {
+            let image = crate::windows_install::answer_disk(host, bundle, state)?;
+            let path = runtime_dir.join(ANSWER_DISK);
+            write_private_file(&path, &image)?;
+            Some(path)
+        }
+        None => None,
+    };
+    let mut answers_guard = RemoveOnDrop(answer_disk.clone());
+    let keys_socket = install
+        .as_ref()
+        .is_some_and(|state| !state.first_boot_done && !incoming)
+        .then(|| runtime_dir.join(KEYS_SOCKET));
+
     let swtpm = match bundle.tpm_dir() {
         Some(state) => Some(start_swtpm(host, &state, &tpm_socket, &runtime_dir)?),
         None => None,
@@ -314,6 +351,8 @@ fn launch(
         serial_socket: runtime_dir.join(SERIAL_SOCKET),
         vnc_socket: runtime_dir.join(VNC_SOCKET),
         seed: bundle.seed_path()?,
+        answer_disk: answer_disk.clone(),
+        keys_socket: keys_socket.clone(),
         adapter_fds: devices
             .0
             .iter()
@@ -363,12 +402,17 @@ fn launch(
             return Err(e);
         }
     };
+    if let Some(keys) = keys_socket {
+        std::thread::spawn(move || press_any_key(&keys));
+    }
     let disk_nodes = spec
         .disks
         .iter()
         .enumerate()
         .map(|(index, disk)| (disk.id.clone(), cmdline::disk_node(index)))
         .collect();
+    // Started: the answer disk now goes with the runtime folder.
+    answers_guard.0 = None;
     Ok(RunningVm {
         qemu,
         swtpm: guard.0.take(),
@@ -905,6 +949,8 @@ fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<(PathBuf, File), La
         AGENT_SOCKET,
         SERIAL_SOCKET,
         VNC_SOCKET,
+        KEYS_SOCKET,
+        ANSWER_DISK,
     ] {
         let path = dir.join(name);
         match fs::remove_file(&path) {
@@ -972,6 +1018,56 @@ fn start_swtpm(
             return Err(LaunchError::Timeout("swtpm"));
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Presses Space every [`PRESS_EVERY`] for [`PRESS_FOR`] through QMP at `socket`,
+/// answering Windows' "Press any key to boot from CD or DVD"; stops early when QEMU
+/// goes away.
+fn press_any_key(socket: &Path) {
+    let deadline = Instant::now() + PRESS_FOR;
+    let mut client = None;
+    while Instant::now() < deadline {
+        if client.is_none() {
+            client = Client::connect_unix(socket, QMP_TIMEOUT).ok();
+        }
+        if let Some(qmp) = client.as_mut() {
+            let pressed = qmp.execute_raw(
+                "send-key",
+                serde_json::json!({"keys": [{"type": "qcode", "data": "spc"}]}),
+            );
+            if pressed.is_err() {
+                return;
+            }
+        }
+        std::thread::sleep(PRESS_EVERY);
+    }
+}
+
+/// Writes `bytes` to a new file at `path`, readable by this user only.
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = fs::remove_file(path);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| io(path, &e))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| io(path, &e))
+}
+
+/// Removes a file when dropped: one that must not outlive a failed start.
+struct RemoveOnDrop(Option<PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 

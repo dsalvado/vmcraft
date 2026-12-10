@@ -68,7 +68,7 @@ fn answers_come_from_the_vm_the_choices_and_this_host() {
     assert!(drivers.folders.contains(&"vioscsi".to_owned()));
 
     let files = answer_files(&given).unwrap();
-    assert_eq!(files[0].0, "autounattend.xml");
+    assert_eq!(files[0].0, "AUTOUNATTEND.XML");
     let xml = String::from_utf8(files[0].1.to_vec()).unwrap();
     assert!(xml.contains("E:\\vioscsi\\w11\\amd64"));
     assert!(xml.contains("<Value>Pa55-word.x</Value>"));
@@ -145,4 +145,75 @@ fn editions_and_driver_folders_follow_the_catalog() {
             );
         }
     }
+}
+
+#[test]
+fn an_install_is_recorded_without_secrets_and_its_disk_made_from_the_keyring() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(&dir);
+    let bundle = Bundle::create(&dir.path().join("vm"), spec()).unwrap();
+    assert_eq!(state(&bundle).unwrap(), None);
+
+    let choices = Choices {
+        user: Some("tester".into()),
+        product_key: Some("ABCDE-FGHIJ-KLMNO-PQRST-UVWXY".into()),
+        ..Choices::default()
+    };
+    let begun = begin(&host, &bundle, &choices).unwrap();
+    assert_eq!(state(&bundle).unwrap().as_ref(), Some(&begun));
+    assert_eq!(begun.user, "tester");
+    assert!(begun.product_key && !begun.first_boot_done);
+    assert_eq!(edition_for(bundle.spec(), &begun), "Windows 11 Pro");
+    let record = bundle.install_state().unwrap().unwrap();
+    let password = password(&host, bundle.spec()).unwrap().unwrap();
+    assert!(!record.contains(password.as_str()));
+    assert!(!record.contains("ABCDE"));
+
+    // The disk holds both files, the password and the key.
+    let disk = answer_disk(&host, &bundle, &begun).unwrap();
+    let find = |needle: &[u8]| disk.windows(needle.len()).any(|w| w == needle);
+    assert!(find(ANSWER_FILE.as_bytes()));
+    assert!(find(first_logon_name().as_bytes()));
+    assert!(find(
+        format!("<Value>{}</Value>", password.as_str()).as_bytes()
+    ));
+    assert!(find(b"ABCDE-FGHIJ-KLMNO-PQRST-UVWXY"));
+
+    first_boot_done(&bundle).unwrap();
+    assert!(state(&bundle).unwrap().unwrap().first_boot_done);
+
+    // Another computer's keyring has no password: no disk, and why.
+    let elsewhere = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        answer_disk(&self::host(&elsewhere), &bundle, &begun),
+        Err(WindowsInstallError::NoPassword)
+    ));
+
+    // A damaged or newer record is refused.
+    bundle
+        .write_install_state("{\"version\": 2, \"user\": \"a\"}")
+        .unwrap();
+    assert!(matches!(
+        state(&bundle),
+        Err(WindowsInstallError::Record(_))
+    ));
+    bundle.write_install_state("{").unwrap();
+    assert!(matches!(
+        state(&bundle),
+        Err(WindowsInstallError::Record(_))
+    ));
+}
+
+#[test]
+fn a_bad_choice_records_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(&dir);
+    let bundle = Bundle::create(&dir.path().join("vm"), spec()).unwrap();
+    let choices = Choices {
+        user: Some("bad name!".into()),
+        ..Choices::default()
+    };
+    assert!(begin(&host, &bundle, &choices).is_err());
+    assert_eq!(state(&bundle).unwrap(), None);
+    assert_eq!(password(&host, bundle.spec()).unwrap(), None);
 }

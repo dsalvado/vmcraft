@@ -52,6 +52,9 @@ pub const TPM_DIR: &str = "tpm";
 pub const SEED_FILE: &str = "cloud-init/seed.iso";
 /// What the seed says, without private keys (see the `seed` crate's `Config`).
 pub const SEED_CONFIG_FILE: &str = "cloud-init/config.json";
+/// An unattended Windows install in progress: the user's choices, without the password
+/// (that is only in the OS keyring). The answer disk is made from it at each start.
+pub const INSTALL_FILE: &str = "install/windows.json";
 
 /// A suspended VM's saved state: QEMU's memory and device state, then the record that
 /// makes it count, written last.
@@ -273,23 +276,52 @@ impl Bundle {
     /// Writes the cloud-init seed and its config, replacing any earlier ones. Both are
     /// readable by this user only.
     pub fn write_seed(&self, image: &[u8], config: &str) -> Result<(), BundleError> {
-        let folder = self.root.join("cloud-init");
-        create_private_dir(&folder).map_err(|e| io_error(&folder, &e))?;
         for (name, bytes) in [(SEED_FILE, image), (SEED_CONFIG_FILE, config.as_bytes())] {
-            let path = self.root.join(name);
-            let temporary = path.with_extension("tmp");
-            let mut options = OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let mut file = options
-                .open(&temporary)
-                .map_err(|e| io_error(&temporary, &e))?;
-            file.write_all(bytes)
-                .and_then(|()| file.sync_all())
-                .map_err(|e| io_error(&temporary, &e))?;
-            fs::rename(&temporary, &path).map_err(|e| io_error(&path, &e))?;
+            self.write_private(name, bytes)?;
         }
+        Ok(())
+    }
+
+    /// The unattended install's record (`install/windows.json`), while one is in progress.
+    pub fn install_state(&self) -> Result<Option<String>, BundleError> {
+        self.read_text(&fixed(INSTALL_FILE)?, 64 * 1024)
+    }
+
+    /// Writes the unattended install's record, replacing any earlier one; readable by
+    /// this user only.
+    pub fn write_install_state(&self, text: &str) -> Result<(), BundleError> {
+        self.write_private(INSTALL_FILE, text.as_bytes())
+    }
+
+    /// Removes the unattended install's record, if there is one: the install is over.
+    pub fn remove_install_state(&self) -> Result<(), BundleError> {
+        let path = fixed(INSTALL_FILE)?;
+        if self.optional_file(&path)? {
+            let on_disk = self.path_of(&path);
+            fs::remove_file(&on_disk).map_err(|e| io_error(&on_disk, &e))?;
+        }
+        Ok(())
+    }
+
+    /// Writes `bytes` to the bundle file `name` (one folder deep) through a temporary
+    /// file, readable by this user only.
+    fn write_private(&self, name: &str, bytes: &[u8]) -> Result<(), BundleError> {
+        let path = self.root.join(name);
+        if let Some(folder) = path.parent() {
+            create_private_dir(folder).map_err(|e| io_error(folder, &e))?;
+        }
+        let temporary = path.with_extension("tmp");
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options
+            .open(&temporary)
+            .map_err(|e| io_error(&temporary, &e))?;
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| io_error(&temporary, &e))?;
+        fs::rename(&temporary, &path).map_err(|e| io_error(&path, &e))?;
         Ok(())
     }
 
@@ -389,7 +421,7 @@ impl Bundle {
             files.push(disk.file.clone());
         }
         self.state_files(None, &self.spec, &mut files)?;
-        for seed in [SEED_FILE, SEED_CONFIG_FILE] {
+        for seed in [SEED_FILE, SEED_CONFIG_FILE, INSTALL_FILE] {
             let seed = fixed(seed)?;
             if self.optional_file(&seed)? {
                 files.push(seed);

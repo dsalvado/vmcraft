@@ -61,6 +61,13 @@ pub struct Launch<'a> {
     /// The VM's cloud-init seed ([`bundle::Bundle::seed_path`]), if it has one: attached
     /// read-only as a virtio disk after every other drive, never booted from.
     pub seed: Option<PathBuf>,
+    /// The answer disk of an unattended Windows install in progress
+    /// ([`crate::windows_install::answer_disk`]), in the VM's private runtime folder:
+    /// attached read-only on the SATA port after the tools drive ([`answer_drive`]).
+    pub answer_disk: Option<PathBuf>,
+    /// A second QMP socket, for the thread that answers Windows' "Press any key to boot
+    /// from CD or DVD" on an install's first boot; the main one stays the VM's client's.
+    pub keys_socket: Option<PathBuf>,
     /// The open macvtap device of each adapter on a bridged network, by adapter id, as
     /// QEMU inherits it (`crate::launcher::AdapterDevices`).
     pub adapter_fds: std::collections::BTreeMap<String, i32>,
@@ -141,6 +148,27 @@ pub fn tools_drive(spec: &VmSpec) -> Result<String, String> {
     } else {
         Err(format!(
             "its {SATA_PORTS} SATA ports are taken by its disks and CD/DVD drives"
+        ))
+    }
+}
+
+/// The answer disk's device id (see [`TOOLS_DRIVE`] on `_`).
+pub const ANSWER_DRIVE: &str = "answer_cd";
+
+/// Where an unattended install's answer disk goes: the SATA port after the tools
+/// drive's (Windows Setup reads SATA without drivers); or why the VM can't have one.
+pub fn answer_drive(spec: &VmSpec) -> Result<String, String> {
+    if tools_on_scsi(spec) {
+        return Err("unattended installs are for Windows on x86 only".into());
+    }
+    let used = spec.disks.iter().filter(|d| d.bus == DiskBus::Sata).count() + spec.cdroms.len();
+    // One port for the tools drive, then the answer disk's.
+    if used + 1 < SATA_PORTS {
+        Ok(format!("ide.{}", used + 1))
+    } else {
+        Err(format!(
+            "its {SATA_PORTS} SATA ports are taken by its disks, CD/DVD drives and tools drive, \
+             leaving none for the answer disk"
         ))
     }
 }
@@ -255,6 +283,15 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     ));
     args.push("-mon");
     args.push("chardev=qmp,mode=control");
+    if let Some(keys) = &launch.keys_socket {
+        args.push("-chardev");
+        args.push(format!(
+            "socket,id=keys,path={},server=on,wait=off",
+            escape(utf8(keys)?)
+        ));
+        args.push("-mon");
+        args.push("chardev=keys,mode=control");
+    }
 
     storage(&mut args, launch)?;
     network(&mut args, launch)?;
@@ -690,6 +727,24 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
         );
     }
 
+    if let Some(answers) = &launch.answer_disk {
+        let bus = answer_drive(spec).map_err(CmdlineError::Unsupported)?;
+        args.json(
+            "-blockdev",
+            &json!({"driver": "file", "node-name": "answer_file", "filename": utf8(answers)?,
+                    "read-only": true}),
+        );
+        args.json(
+            "-blockdev",
+            &json!({"driver": "raw", "node-name": "answer_ro", "file": "answer_file",
+                    "read-only": true}),
+        );
+        args.json(
+            "-device",
+            &json!({"driver": "ide-cd", "bus": bus, "drive": "answer_ro", "id": ANSWER_DRIVE}),
+        );
+    }
+
     if let Some(seed) = &launch.seed {
         // `_` is never in a spec's device ids, so these names can't clash with them.
         args.json(
@@ -862,6 +917,8 @@ mod tests {
             serial_socket: "/run/vm,1/serial.sock".into(),
             vnc_socket: "/run/vm,1/vnc.sock".into(),
             seed: None,
+            answer_disk: None,
+            keys_socket: None,
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
@@ -1341,6 +1398,8 @@ mod tests {
             serial_socket: "/run/serial.sock".into(),
             vnc_socket: "/run/vnc.sock".into(),
             seed: None,
+            answer_disk: None,
+            keys_socket: None,
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
@@ -1430,6 +1489,8 @@ mod tests {
             serial_socket: "/run/serial.sock".into(),
             vnc_socket: "/run/vnc.sock".into(),
             seed: None,
+            answer_disk: None,
+            keys_socket: None,
             adapter_fds: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
@@ -1502,6 +1563,58 @@ mod tests {
         let device = devices.iter().find(|d| d["drive"] == "seed_ro").unwrap();
         assert_eq!(device["driver"], "virtio-blk-pci");
         assert!(device.get("bootindex").is_none());
+    }
+
+    #[test]
+    fn an_answer_disk_follows_the_tools_drive_read_only() {
+        let spec = spec_with(|v| v["guest"]["family"] = json!("windows"));
+        let uefi = firmware(false);
+        let mut launch = launch_for(&spec, &uefi);
+        launch.answer_disk = Some(PathBuf::from("/run/vm/answers.iso"));
+        launch.keys_socket = Some(PathBuf::from("/run/vm/keys.sock"));
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        let blockdevs = json_values(&args, "-blockdev");
+        let file = blockdevs
+            .iter()
+            .find(|b| b["node-name"] == "answer_file")
+            .unwrap();
+        assert_eq!(file["filename"], "/run/vm/answers.iso");
+        assert_eq!(file["read-only"], true);
+        let devices = json_values(&args, "-device");
+        let device = devices.iter().find(|d| d["id"] == ANSWER_DRIVE).unwrap();
+        // The CD/DVD drive is on ide.0 and the tools drive on ide.1.
+        assert_eq!(
+            device,
+            &json!({"driver": "ide-cd", "bus": "ide.2", "drive": "answer_ro",
+                    "id": ANSWER_DRIVE})
+        );
+        assert_eq!(
+            values(&args, "-mon"),
+            ["chardev=qmp,mode=control", "chardev=keys,mode=control"]
+        );
+        assert!(
+            values(&args, "-chardev")
+                .contains(&"socket,id=keys,path=/run/vm/keys.sock,server=on,wait=off")
+        );
+
+        // No port left, or a guest whose tools drive is on SCSI: refused.
+        let full = spec_with(|v| {
+            v["guest"]["family"] = json!("windows");
+            // Two SATA disks and three drives: the tools drive takes the last port.
+            v["disks"] = json!([
+                {"id": "disk0", "file": "disks/disk0.qcow2", "bus": "sata"},
+                {"id": "disk1", "file": "disks/disk1.qcow2", "bus": "sata"}
+            ]);
+            v["cdroms"] = json!([{"id": "cd0"}, {"id": "cd1"}, {"id": "cd2"}]);
+        });
+        assert!(tools_drive(&full).is_ok());
+        assert!(answer_drive(&full).unwrap_err().contains("answer disk"));
+        let linux = spec_with(|v| v["guest"]["family"] = json!("linux"));
+        assert!(answer_drive(&linux).is_err());
     }
 
     #[test]
