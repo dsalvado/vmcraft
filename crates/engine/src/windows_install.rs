@@ -40,6 +40,10 @@ pub enum WindowsInstallError {
     NoProductKey,
     #[error("the answer disk: {0}")]
     Disk(#[from] seed::SeedError),
+    #[error("the guest agent: {0}")]
+    Agent(#[from] qmp::ga::GaError),
+    #[error("{0}")]
+    Generalize(String),
 }
 
 /// What the user chooses; everything else comes from the VM and this host.
@@ -241,6 +245,8 @@ pub fn answers(
         password,
         drivers,
         first_logon: first_logon_name(),
+        install: true,
+        create_account: true,
     })
 }
 
@@ -293,6 +299,14 @@ pub struct InstallState {
     /// ejected. The record stays, to say how it went.
     #[serde(default)]
     pub finished: bool,
+    /// A generalized Windows' first start (a clone's): only its specialize and
+    /// out-of-box passes are answered ([`begin_out_of_box`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub out_of_box: bool,
+    /// With `out_of_box`: the account is already in Windows (a template's, which sysprep
+    /// kept), so it is logged on to, not created.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub existing_account: bool,
 }
 
 /// How an unattended install ended.
@@ -428,7 +442,7 @@ pub fn record_outcome(bundle: &Bundle, progress: &Progress) -> Result<(), Window
 /// Wraps up an install that ended, while the VM is off and not suspended (a resume
 /// needs the devices it was saved with): the installer ISO is ejected and the answer
 /// disk is no longer made. Says whether it did.
-pub fn finish(bundle: &mut Bundle) -> Result<bool, WindowsInstallError> {
+pub fn finish(host: &Host, bundle: &mut Bundle) -> Result<bool, WindowsInstallError> {
     let Some(mut state) = state(bundle)? else {
         return Ok(false);
     };
@@ -449,9 +463,252 @@ pub fn finish(bundle: &mut Bundle) -> Result<bool, WindowsInstallError> {
             bundle.save_spec(spec)?;
         }
     }
+    // Windows keeps the product key it was installed with: the keyring needn't.
+    if state.product_key {
+        host.secrets
+            .store()?
+            .remove(&product_key_name(bundle.spec()))?;
+    }
     state.finished = true;
     write_state(bundle, &state)?;
     Ok(true)
+}
+
+/// A Windows VM's generalizing, as its bundle records it ([`bundle::GENERALIZE_FILE`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeneralizeState {
+    pub version: u32,
+    /// The account its clones get.
+    pub user: String,
+    /// Whether that account is in Windows already, with the password in the keyring
+    /// (an unattended install's): clones log on to it with that password. Otherwise
+    /// their first start creates it, with a new password each.
+    #[serde(default)]
+    pub existing_account: bool,
+    pub step: GeneralizeStep,
+}
+
+/// Where generalizing is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum GeneralizeStep {
+    /// sysprep runs in the guest, as process `pid`; it shuts the VM down when done.
+    Running { pid: i64 },
+    /// sysprep stopped with an error, and the VM still runs.
+    Failed { why: String },
+    /// The VM shut down after sysprep: its clones answer Windows' first questions.
+    Done,
+}
+
+impl GeneralizeStep {
+    pub fn word(&self) -> &'static str {
+        match self {
+            GeneralizeStep::Running { .. } => "running",
+            GeneralizeStep::Failed { .. } => "failed",
+            GeneralizeStep::Done => "done",
+        }
+    }
+}
+
+/// sysprep's own success marker and error log, in the guest.
+const SYSPREP_SUCCEEDED: &str = "C:\\Windows\\System32\\Sysprep\\Sysprep_succeeded.tag";
+const SYSPREP_ERRORS: &str = "C:\\Windows\\System32\\Sysprep\\Panther\\setuperr.log";
+
+/// The most of sysprep's error log read.
+const MAX_SYSPREP_LOG: usize = 2048;
+
+/// What generalizing runs in the guest: the answer files Setup kept (or Windows would
+/// give every clone the template's name and account) and the install's marker are
+/// deleted, then sysprep generalizes Windows and shuts it down. It exits 0 when sysprep
+/// succeeded, else sysprep's code (or 1).
+pub fn generalize_script() -> String {
+    let marker = marker_path();
+    format!(
+        "$ErrorActionPreference = 'Continue'; \
+         Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath \
+         'C:\\Windows\\Panther\\unattend.xml','C:\\Windows\\Panther\\Unattend\\unattend.xml',\
+         'C:\\Windows\\Panther\\autounattend.xml','{marker}','{SYSPREP_SUCCEEDED}'; \
+         $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\Sysprep\\sysprep.exe') \
+         -ArgumentList '/generalize','/oobe','/shutdown','/quiet' -Wait -PassThru; \
+         if (Test-Path -LiteralPath '{SYSPREP_SUCCEEDED}') {{ exit 0 }}; \
+         if ($p.ExitCode) {{ exit $p.ExitCode }} else {{ exit 1 }}"
+    )
+}
+
+const GENERALIZE_VERSION: u32 = 1;
+
+/// The VM's generalize record, if it has one.
+pub fn generalize_state(bundle: &Bundle) -> Result<Option<GeneralizeState>, WindowsInstallError> {
+    let Some(text) = bundle.generalize_state()? else {
+        return Ok(None);
+    };
+    let state: GeneralizeState =
+        serde_json::from_str(&text).map_err(|e| WindowsInstallError::Record(e.to_string()))?;
+    if state.version != GENERALIZE_VERSION {
+        return Err(WindowsInstallError::Record(format!(
+            "version {} isn't known",
+            state.version
+        )));
+    }
+    Ok(Some(state))
+}
+
+fn write_generalize(bundle: &Bundle, state: &GeneralizeState) -> Result<(), WindowsInstallError> {
+    let text = serde_json::to_string_pretty(state)
+        .map_err(|e| WindowsInstallError::Record(e.to_string()))?;
+    bundle.write_generalize_state(&text)?;
+    Ok(())
+}
+
+/// Starts generalizing the running Windows VM in `bundle` through its guest agent;
+/// its clones will get account `user` (by default the install's, else the host
+/// user's name).
+pub fn start_generalize<S: qmp::ga::Timed>(
+    host: &Host,
+    agent: &mut qmp::ga::GuestAgent<S>,
+    bundle: &Bundle,
+    user: Option<&str>,
+) -> Result<GeneralizeState, WindowsInstallError> {
+    if bundle.spec().guest.family != spec::GuestFamily::Windows {
+        return Err(WindowsInstallError::NotWindows);
+    }
+    // The install's account, when vmcraft knows its password.
+    let known = match state(bundle)? {
+        Some(install) if password(host, bundle.spec())?.is_some() => Some(install.user),
+        _ => None,
+    };
+    let user = match (user, &known) {
+        (Some(user), _) => user.to_owned(),
+        (None, Some(known)) => known.clone(),
+        (None, None) => default_user(),
+    };
+    let existing_account = known.as_deref() == Some(user.as_str());
+    if !unattend::valid_user(&user) {
+        return Err(WindowsInstallError::User(user));
+    }
+    let reply = agent.execute(
+        "guest-exec",
+        &serde_json::json!({
+            "path": "powershell.exe",
+            "arg": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-Command", generalize_script()],
+            "capture-output": false,
+        }),
+    )?;
+    let pid = reply
+        .get("pid")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(|| {
+            WindowsInstallError::Generalize(
+                "the guest agent answered guest-exec with something unexpected".into(),
+            )
+        })?;
+    let state = GeneralizeState {
+        version: GENERALIZE_VERSION,
+        user,
+        existing_account,
+        step: GeneralizeStep::Running { pid },
+    };
+    write_generalize(bundle, &state)?;
+    Ok(state)
+}
+
+/// Follows generalizing while the VM runs: sysprep stopping with an error is
+/// recorded, with the start of its error log.
+pub fn follow_generalize<S: qmp::ga::Timed>(
+    agent: &mut qmp::ga::GuestAgent<S>,
+    bundle: &Bundle,
+) -> Result<Option<GeneralizeState>, WindowsInstallError> {
+    let Some(mut state) = generalize_state(bundle)? else {
+        return Ok(None);
+    };
+    let GeneralizeStep::Running { pid } = state.step else {
+        return Ok(Some(state));
+    };
+    let status = agent.execute("guest-exec-status", &serde_json::json!({"pid": pid}))?;
+    let exited = status.get("exited").and_then(serde_json::Value::as_bool) == Some(true);
+    let code = status.get("exitcode").and_then(serde_json::Value::as_i64);
+    if exited && code != Some(0) {
+        let log = crate::tools_status::read_small(agent, SYSPREP_ERRORS, MAX_SYSPREP_LOG)
+            .map(|bytes| {
+                String::from_utf8_lossy(&bytes)
+                    .chars()
+                    .filter(|c| !c.is_control() || *c == '\n')
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            })
+            .filter(|log| !log.is_empty());
+        let why = match (code, log) {
+            (_, Some(log)) => format!("sysprep failed; its error log begins: {log}"),
+            (Some(code), None) => format!("sysprep failed with code {code}"),
+            (None, None) => "sysprep failed".to_owned(),
+        };
+        state.step = GeneralizeStep::Failed { why };
+        write_generalize(bundle, &state)?;
+    }
+    Ok(Some(state))
+}
+
+/// The VM is off: generalizing that was running is done (sysprep shut it down).
+pub fn generalize_stopped(bundle: &Bundle) -> Result<Option<GeneralizeState>, WindowsInstallError> {
+    let Some(mut state) = generalize_state(bundle)? else {
+        return Ok(None);
+    };
+    if matches!(state.step, GeneralizeStep::Running { .. }) {
+        state.step = GeneralizeStep::Done;
+        write_generalize(bundle, &state)?;
+    }
+    Ok(Some(state))
+}
+
+/// The VM's generalize record when it is generalized (off since sysprep ran).
+pub fn generalized(bundle: &Bundle) -> Result<Option<GeneralizeState>, WindowsInstallError> {
+    Ok(generalize_state(bundle)?.filter(|s| s.step == GeneralizeStep::Done))
+}
+
+/// Gives `clone`, made from the generalized Windows VM `source` (its spec and record),
+/// answers for its first start: its own computer name (from its name), the account
+/// (the source's, logged on to with its password, or a new one with a new password),
+/// kept in the keyring for the clone, and the first-logon script. No key presses:
+/// Windows starts from the disk. `clone` may be `source` itself, starting again.
+pub fn begin_out_of_box(
+    host: &Host,
+    clone: &Bundle,
+    source: (&VmSpec, &GeneralizeState),
+) -> Result<InstallState, WindowsInstallError> {
+    let (source_spec, source) = source;
+    let spec = clone.spec();
+    let choices = Choices {
+        user: Some(source.user.clone()),
+        ..Choices::default()
+    };
+    let password = if source.existing_account {
+        password(host, source_spec)?.ok_or(WindowsInstallError::NoPassword)?
+    } else {
+        unattend::generate_password()?
+    };
+    let mut given = answers(host, spec, &choices, password.clone())?;
+    given.install = false;
+    given.create_account = !source.existing_account;
+    answer_files(&given)?;
+    keep_password(host, spec, &password)?;
+    let state = InstallState {
+        version: STATE_VERSION,
+        edition: None,
+        ui_language: None,
+        user: source.user.clone(),
+        product_key: false,
+        first_boot_done: true,
+        installer: None,
+        outcome: None,
+        finished: false,
+        out_of_box: true,
+        existing_account: source.existing_account,
+    };
+    write_state(clone, &state)?;
+    Ok(state)
 }
 
 const STATE_VERSION: u32 = 1;
@@ -510,6 +767,8 @@ pub fn begin(
         installer: spec.cdroms.iter().find_map(|cdrom| cdrom.image.clone()),
         outcome: None,
         finished: false,
+        out_of_box: false,
+        existing_account: false,
     };
     write_state(bundle, &state)?;
     Ok(state)
@@ -577,7 +836,10 @@ pub fn answer_disk(
     } else {
         None
     };
-    let files = answer_files(&answers(host, spec, &state.choices(product_key), password)?)?;
+    let mut given = answers(host, spec, &state.choices(product_key), password)?;
+    given.install = !state.out_of_box;
+    given.create_account = !state.existing_account;
+    let files = answer_files(&given)?;
     let listed: Vec<(&str, &[u8])> = files
         .iter()
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))

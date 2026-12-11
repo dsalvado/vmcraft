@@ -94,6 +94,14 @@ pub struct Answers {
     pub drivers: Option<Drivers>,
     /// The first-logon script's file name on the answer disk.
     pub first_logon: String,
+    /// Whether Setup installs Windows: the windowsPE pass (languages, drivers, wiping and
+    /// partitioning the disk, the image, the licence). Off for a generalized Windows'
+    /// first start (a clone's): only its specialize and out-of-box passes run, and the
+    /// disk is never touched.
+    pub install: bool,
+    /// Whether the out-of-box pass creates the account. Off for a clone of a template
+    /// whose account already exists (sysprep keeps local accounts): it only logs on.
+    pub create_account: bool,
 }
 
 /// The KMS client setup codes Microsoft publishes (learn.microsoft.com, "Key Management
@@ -465,21 +473,29 @@ pub fn first_logon_command(script: &str) -> Result<String, Error> {
 /// The answer file.
 pub fn autounattend(answers: &Answers) -> Result<Zeroizing<String>, Error> {
     answers.check()?;
-    let arch = answers.arch;
     let mut out = Zeroizing::new(String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n",
     ));
 
-    // windowsPE: languages, drivers, the disk, the image, the licence.
+    if answers.install {
+        windows_pe(&mut out, answers)?;
+    }
+    specialize_and_oobe(&mut out, answers)?;
+    Ok(out)
+}
+
+/// The windowsPE pass: languages, drivers, the disk, the image, the licence.
+fn windows_pe(out: &mut String, answers: &Answers) -> Result<(), Error> {
+    let arch = answers.arch;
     out.push_str("  <settings pass=\"windowsPE\">\n");
-    component(&mut out, "Microsoft-Windows-International-Core-WinPE", arch);
+    component(out, "Microsoft-Windows-International-Core-WinPE", arch);
     out.push_str("      <SetupUILanguage>\n");
-    element(&mut out, 8, "UILanguage", &answers.ui_language);
+    element(out, 8, "UILanguage", &answers.ui_language);
     out.push_str("      </SetupUILanguage>\n");
-    locales(&mut out, answers);
+    locales(out, answers);
     out.push_str("    </component>\n");
     if let Some(drivers) = &answers.drivers {
-        component(&mut out, "Microsoft-Windows-PnpCustomizationsWinPE", arch);
+        component(out, "Microsoft-Windows-PnpCustomizationsWinPE", arch);
         out.push_str("      <DriverPaths>\n");
         let mut key = 0;
         for letter in &drivers.letters {
@@ -489,7 +505,7 @@ pub fn autounattend(answers: &Answers) -> Result<Zeroizing<String>, Error> {
                     "        <PathAndCredentials wcm:action=\"add\" wcm:keyValue=\"{key}\">\n"
                 ));
                 element(
-                    &mut out,
+                    out,
                     10,
                     "Path",
                     &format!(
@@ -503,7 +519,7 @@ pub fn autounattend(answers: &Answers) -> Result<Zeroizing<String>, Error> {
         }
         out.push_str("      </DriverPaths>\n    </component>\n");
     }
-    component(&mut out, "Microsoft-Windows-Setup", arch);
+    component(out, "Microsoft-Windows-Setup", arch);
     let (partitions, windows_partition): (&[(&str, Option<u32>)], u32) = match answers.firmware {
         Firmware::Uefi => (
             &[("EFI", Some(100)), ("MSR", Some(16)), ("Primary", None)],
@@ -516,11 +532,11 @@ pub fn autounattend(answers: &Answers) -> Result<Zeroizing<String>, Error> {
     );
     for (order, (kind, size)) in (1..).zip(partitions.iter()) {
         out.push_str("            <CreatePartition wcm:action=\"add\">\n");
-        element(&mut out, 14, "Order", &order.to_string());
-        element(&mut out, 14, "Type", kind);
+        element(out, 14, "Order", &order.to_string());
+        element(out, 14, "Type", kind);
         match size {
-            Some(mib) => element(&mut out, 14, "Size", &mib.to_string()),
-            None => element(&mut out, 14, "Extend", "true"),
+            Some(mib) => element(out, 14, "Size", &mib.to_string()),
+            None => element(out, 14, "Extend", "true"),
         }
         out.push_str("            </CreatePartition>\n");
     }
@@ -534,25 +550,25 @@ pub fn autounattend(answers: &Answers) -> Result<Zeroizing<String>, Error> {
     let modify = [system[0], (windows.as_str(), "NTFS", "Windows", None)];
     for (order, (id, format, label, active)) in (1..).zip(modify) {
         out.push_str("            <ModifyPartition wcm:action=\"add\">\n");
-        element(&mut out, 14, "Order", &order.to_string());
-        element(&mut out, 14, "PartitionID", id);
-        element(&mut out, 14, "Format", format);
-        element(&mut out, 14, "Label", label);
+        element(out, 14, "Order", &order.to_string());
+        element(out, 14, "PartitionID", id);
+        element(out, 14, "Format", format);
+        element(out, 14, "Label", label);
         if label == "Windows" {
-            element(&mut out, 14, "Letter", "C");
+            element(out, 14, "Letter", "C");
         }
         if active == Some(true) {
-            element(&mut out, 14, "Active", "true");
+            element(out, 14, "Active", "true");
         }
         out.push_str("            </ModifyPartition>\n");
     }
     out.push_str("          </ModifyPartitions>\n        </Disk>\n      </DiskConfiguration>\n");
     out.push_str("      <ImageInstall>\n        <OSImage>\n          <InstallFrom>\n            <MetaData wcm:action=\"add\">\n");
-    element(&mut out, 14, "Key", "/IMAGE/NAME");
-    element(&mut out, 14, "Value", &answers.edition);
+    element(out, 14, "Key", "/IMAGE/NAME");
+    element(out, 14, "Value", &answers.edition);
     out.push_str("            </MetaData>\n          </InstallFrom>\n          <InstallTo>\n");
-    element(&mut out, 12, "DiskID", "0");
-    element(&mut out, 12, "PartitionID", &windows);
+    element(out, 12, "DiskID", "0");
+    element(out, 12, "PartitionID", &windows);
     out.push_str("          </InstallTo>\n        </OSImage>\n      </ImageInstall>\n");
     out.push_str("      <UserData>\n        <ProductKey>\n");
     let code = answers
@@ -560,25 +576,30 @@ pub fn autounattend(answers: &Answers) -> Result<Zeroizing<String>, Error> {
         .as_deref()
         .or_else(|| generic_setup_code(&answers.edition))
         .unwrap_or_default();
-    element(&mut out, 10, "Key", code);
-    element(&mut out, 10, "WillShowUI", "OnError");
+    element(out, 10, "Key", code);
+    element(out, 10, "WillShowUI", "OnError");
     out.push_str("        </ProductKey>\n");
-    element(&mut out, 8, "AcceptEula", "true");
+    element(out, 8, "AcceptEula", "true");
     out.push_str("      </UserData>\n    </component>\n  </settings>\n");
+    Ok(())
+}
 
+/// The specialize pass (the computer's name and time zone) and the out-of-box one.
+fn specialize_and_oobe(out: &mut String, answers: &Answers) -> Result<(), Error> {
+    let arch = answers.arch;
     // specialize: the computer's name and time zone.
     out.push_str("  <settings pass=\"specialize\">\n");
-    component(&mut out, "Microsoft-Windows-Shell-Setup", arch);
-    element(&mut out, 6, "ComputerName", &answers.computer_name);
-    element(&mut out, 6, "TimeZone", &answers.time_zone);
+    component(out, "Microsoft-Windows-Shell-Setup", arch);
+    element(out, 6, "ComputerName", &answers.computer_name);
+    element(out, 6, "TimeZone", &answers.time_zone);
     out.push_str("    </component>\n  </settings>\n");
 
     // oobeSystem: no questions, the account, one logon that runs the script.
     out.push_str("  <settings pass=\"oobeSystem\">\n");
-    component(&mut out, "Microsoft-Windows-International-Core", arch);
-    locales(&mut out, answers);
+    component(out, "Microsoft-Windows-International-Core", arch);
+    locales(out, answers);
     out.push_str("    </component>\n");
-    component(&mut out, "Microsoft-Windows-Shell-Setup", arch);
+    component(out, "Microsoft-Windows-Shell-Setup", arch);
     out.push_str("      <OOBE>\n");
     for page in [
         "HideEULAPage",
@@ -586,34 +607,35 @@ pub fn autounattend(answers: &Answers) -> Result<Zeroizing<String>, Error> {
         "HideOnlineAccountScreens",
         "HideWirelessSetupInOOBE",
     ] {
-        element(&mut out, 8, page, "true");
+        element(out, 8, page, "true");
     }
-    element(&mut out, 8, "ProtectYourPC", "3");
-    out.push_str("      </OOBE>\n      <UserAccounts>\n        <LocalAccounts>\n          <LocalAccount wcm:action=\"add\">\n");
-    element(&mut out, 12, "Name", &answers.user);
-    element(&mut out, 12, "Group", "Administrators");
-    password(&mut out, 12, &answers.password);
-    out.push_str("          </LocalAccount>\n        </LocalAccounts>\n      </UserAccounts>\n      <AutoLogon>\n");
-    element(&mut out, 8, "Enabled", "true");
-    element(&mut out, 8, "LogonCount", "1");
-    element(&mut out, 8, "Username", &answers.user);
-    password(&mut out, 8, &answers.password);
+    element(out, 8, "ProtectYourPC", "3");
+    out.push_str("      </OOBE>\n");
+    if answers.create_account {
+        out.push_str("      <UserAccounts>\n        <LocalAccounts>\n          <LocalAccount wcm:action=\"add\">\n");
+        element(out, 12, "Name", &answers.user);
+        element(out, 12, "Group", "Administrators");
+        password(out, 12, &answers.password);
+        out.push_str(
+            "          </LocalAccount>\n        </LocalAccounts>\n      </UserAccounts>\n",
+        );
+    }
+    out.push_str("      <AutoLogon>\n");
+    element(out, 8, "Enabled", "true");
+    element(out, 8, "LogonCount", "1");
+    element(out, 8, "Username", &answers.user);
+    password(out, 8, &answers.password);
     out.push_str("      </AutoLogon>\n      <FirstLogonCommands>\n        <SynchronousCommand wcm:action=\"add\">\n");
-    element(&mut out, 10, "Order", "1");
+    element(out, 10, "Order", "1");
     element(
-        &mut out,
+        out,
         10,
         "CommandLine",
         &first_logon_command(&answers.first_logon)?,
     );
-    element(
-        &mut out,
-        10,
-        "Description",
-        "Guest tools and Remote Desktop",
-    );
+    element(out, 10, "Description", "Guest tools and Remote Desktop");
     out.push_str("        </SynchronousCommand>\n      </FirstLogonCommands>\n    </component>\n  </settings>\n</unattend>\n");
-    Ok(out)
+    Ok(())
 }
 
 /// The first-logon script: installs the guest tools (`installer`, found on any drive,

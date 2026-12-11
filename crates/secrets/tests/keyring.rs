@@ -50,4 +50,8 @@ fn secrets_round_trip_through_a_real_keyring() {
             .unwrap()
             .is_none()
     );
+    // Removed, and removing again is no error.
+    store.remove("ssh-key").unwrap();
+    assert!(store.get("ssh-key").unwrap().is_none());
+    store.remove("ssh-key").unwrap();
 }

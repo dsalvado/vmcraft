@@ -40,6 +40,8 @@ pub trait SecretStore: Debug + Send + Sync {
     /// Stores `value` as secret `name`, replacing an earlier one; `label` is what the
     /// keyring's own tools show.
     fn set(&self, name: &str, label: &str, value: &str) -> Result<(), SecretError>;
+    /// Removes secret `name`; nothing to remove is no error.
+    fn remove(&self, name: &str) -> Result<(), SecretError>;
 }
 
 /// A secret name: 1 to 64 lowercase letters, digits and `-`.
@@ -120,6 +122,15 @@ impl SecretStore for FolderStore {
             .map_err(|e| failed(&temporary, &e))?;
         std::fs::rename(&temporary, &path).map_err(|e| failed(&path, &e))
     }
+
+    fn remove(&self, name: &str) -> Result<(), SecretError> {
+        let path = self.path(name)?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(failed(&path, &e)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +158,13 @@ mod tests {
         }
         for name in ["", "../x", "A", "a b"] {
             assert!(matches!(store.get(name), Err(SecretError::Name)), "{name}");
+            assert!(
+                matches!(store.remove(name), Err(SecretError::Name)),
+                "{name}"
+            );
         }
+        store.remove("ssh-key").unwrap();
+        assert!(store.get("ssh-key").unwrap().is_none());
+        store.remove("ssh-key").unwrap();
     }
 }

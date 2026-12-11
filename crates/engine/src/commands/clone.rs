@@ -104,6 +104,32 @@ fn clone(engine: &mut Engine, params: &Params) -> Output {
         other => CommandError::failed(other),
     })?;
     let mut result = Map::new();
+    // A clone of a generalized Windows gets answers for its first start.
+    if snapshot.is_none() {
+        let answered = crate::windows_install::generalize_stopped(&source)
+            .map(|state| state.filter(|s| s.step == crate::windows_install::GeneralizeStep::Done))
+            .and_then(|generalized| match generalized {
+                Some(generalized) => crate::windows_install::begin_out_of_box(
+                    &engine.host,
+                    &cloned.bundle,
+                    (source.spec(), &generalized),
+                )
+                .map(|state| Some(state.user)),
+                None => Ok(None),
+            });
+        match answered {
+            Ok(Some(user)) => {
+                result.insert("first_start".into(), json!({"user": user}));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                result.insert(
+                    "warnings".into(),
+                    json!([format!("The clone's first start isn't answered: Windows will ask its own questions ({e}).")]),
+                );
+            }
+        }
+    }
     result.insert("linked".into(), json!(linked));
     result.insert("bundle".into(), json!(cloned.bundle.root()));
     result.insert("id".into(), json!(cloned.bundle.spec().id));

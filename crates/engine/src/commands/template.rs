@@ -119,11 +119,26 @@ fn make(engine: &mut Engine, params: &Params) -> Output {
         flatten,
     )
     .map_err(refusal)?;
-    Ok(json!({
+    let mut result = json!({
         "template": true,
         "images": made.images.iter().map(|i| i.as_str()).collect::<Vec<_>>(),
         "snapshots_removed": made.snapshots_removed,
-    }))
+    });
+    let windows = bundle.spec().guest.family == spec::GuestFamily::Windows;
+    let generalized = crate::windows_install::generalize_stopped(&bundle)
+        .ok()
+        .flatten()
+        .is_some_and(|s| s.step == crate::windows_install::GeneralizeStep::Done);
+    if let (true, Some(fields)) = (windows, result.as_object_mut()) {
+        fields.insert("generalized".into(), json!(generalized));
+        if !generalized {
+            fields.insert(
+                "note".into(),
+                json!("Windows isn't generalized, so its clones share its computer name and identity, and start with no questions answered. To change that, convert it back (template.to-vm), start it, generalize it (vm.generalize) and make it a template again."),
+            );
+        }
+    }
+    Ok(result)
 }
 
 fn to_vm(engine: &mut Engine, params: &Params) -> Output {

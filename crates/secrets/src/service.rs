@@ -20,6 +20,7 @@ const SERVICE_PATH: &str = "/org/freedesktop/secrets";
 const SERVICE: &str = "org.freedesktop.Secret.Service";
 const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
+const ITEM: &str = "org.freedesktop.Secret.Item";
 const DEFAULT_COLLECTION: &str = "/org/freedesktop/secrets/aliases/default";
 /// How long the user has to answer the keyring's unlock prompt.
 const PROMPT_WAIT: Duration = Duration::from_secs(300);
@@ -200,6 +201,29 @@ impl SecretStore for SecretService {
         if item.as_str() == "/" {
             // The collection was locked: the prompt unlocks it and makes the item.
             session.prompt(&prompt)?;
+        }
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> Result<(), SecretError> {
+        if !valid_name(name) {
+            return Err(SecretError::Name);
+        }
+        let session = Session::open()?;
+        let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = session
+            .service()?
+            .call("SearchItems", &(self.attributes(name),))
+            .map_err(failed)?;
+        if !locked.is_empty() {
+            session.unlock(locked.clone())?;
+        }
+        for item in unlocked.into_iter().chain(locked) {
+            let prompt: OwnedObjectPath = proxy(&session.connection, item.as_str(), ITEM)?
+                .call("Delete", &())
+                .map_err(failed)?;
+            if prompt.as_str() != "/" {
+                session.prompt(&prompt)?;
+            }
         }
         Ok(())
     }

@@ -55,6 +55,9 @@ pub const SEED_CONFIG_FILE: &str = "cloud-init/config.json";
 /// An unattended Windows install in progress: the user's choices, without the password
 /// (that is only in the OS keyring). The answer disk is made from it at each start.
 pub const INSTALL_FILE: &str = "install/windows.json";
+/// A Windows VM being generalized (sysprep) or generalized, so its clones get answers
+/// for their first start.
+pub const GENERALIZE_FILE: &str = "install/generalize.json";
 
 /// A suspended VM's saved state: QEMU's memory and device state, then the record that
 /// makes it count, written last.
@@ -295,7 +298,27 @@ impl Bundle {
 
     /// Removes the unattended install's record, if there is one: the install is over.
     pub fn remove_install_state(&self) -> Result<(), BundleError> {
-        let path = fixed(INSTALL_FILE)?;
+        self.remove_optional(INSTALL_FILE)
+    }
+
+    /// The generalize record (`install/generalize.json`), if there is one.
+    pub fn generalize_state(&self) -> Result<Option<String>, BundleError> {
+        self.read_text(&fixed(GENERALIZE_FILE)?, 64 * 1024)
+    }
+
+    /// Writes the generalize record, replacing any earlier one.
+    pub fn write_generalize_state(&self, text: &str) -> Result<(), BundleError> {
+        self.write_private(GENERALIZE_FILE, text.as_bytes())
+    }
+
+    /// Removes the generalize record, if there is one.
+    pub fn remove_generalize_state(&self) -> Result<(), BundleError> {
+        self.remove_optional(GENERALIZE_FILE)
+    }
+
+    /// Removes the bundle file `name`, if there is one.
+    fn remove_optional(&self, name: &str) -> Result<(), BundleError> {
+        let path = fixed(name)?;
         if self.optional_file(&path)? {
             let on_disk = self.path_of(&path);
             fs::remove_file(&on_disk).map_err(|e| io_error(&on_disk, &e))?;
@@ -421,7 +444,7 @@ impl Bundle {
             files.push(disk.file.clone());
         }
         self.state_files(None, &self.spec, &mut files)?;
-        for seed in [SEED_FILE, SEED_CONFIG_FILE, INSTALL_FILE] {
+        for seed in [SEED_FILE, SEED_CONFIG_FILE, INSTALL_FILE, GENERALIZE_FILE] {
             let seed = fixed(seed)?;
             if self.optional_file(&seed)? {
                 files.push(seed);

@@ -274,7 +274,7 @@ fn an_ended_install_is_recorded_then_finished_once() {
     assert_eq!(begun.installer.as_deref(), Some("/isos/win11.iso"));
     assert_eq!(progress_when_off(&begun), Progress::NotStarted);
     // Nothing to finish before it ends.
-    assert!(!finish(&mut bundle).unwrap());
+    assert!(!finish(&host, &mut bundle).unwrap());
     first_boot_done(&bundle).unwrap();
     assert_eq!(
         progress_when_off(&state(&bundle).unwrap().unwrap()),
@@ -290,14 +290,183 @@ fn an_ended_install_is_recorded_then_finished_once() {
     assert_eq!(ended.outcome, Some(Outcome::Done));
     assert_eq!(progress_when_off(&ended), Progress::Done);
 
-    assert!(finish(&mut bundle).unwrap());
+    assert!(finish(&host, &mut bundle).unwrap());
     assert!(state(&bundle).unwrap().unwrap().finished);
     assert_eq!(
         bundle.spec().cdroms[0].image,
         None,
         "the installer is ejected"
     );
-    assert!(!finish(&mut bundle).unwrap(), "once");
+    assert!(!finish(&host, &mut bundle).unwrap(), "once");
     let reopened = Bundle::open(bundle.root()).unwrap();
     assert_eq!(reopened.spec().cdroms[0].image, None);
+}
+
+#[test]
+fn generalizing_runs_sysprep_after_deleting_the_kept_answers() {
+    let script = generalize_script();
+    for part in [
+        "C:\\Windows\\Panther\\unattend.xml",
+        "C:\\Windows\\Panther\\autounattend.xml",
+        "install-state",
+        "'/generalize','/oobe','/shutdown','/quiet'",
+        "Sysprep_succeeded.tag",
+    ] {
+        assert!(script.contains(part), "{part}: {script}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(&dir);
+    let bundle = Bundle::create(&dir.path().join("vm"), spec()).unwrap();
+    let choices = Choices {
+        user: Some("tester".into()),
+        ..Choices::default()
+    };
+    begin(&host, &bundle, &choices, None).unwrap();
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&ran);
+    let mut agent = crate::test_agent::agent(move |name, args| {
+        seen.borrow_mut().push(name.to_owned());
+        match name {
+            "guest-exec" => {
+                assert_eq!(args["path"], "powershell.exe");
+                json!({"return": {"pid": 42}})
+            }
+            other => panic!("{other}"),
+        }
+    });
+    // The install's account, whose password vmcraft has: clones log on to it.
+    let started = start_generalize(&host, &mut agent, &bundle, None).unwrap();
+    assert_eq!(started.user, "tester");
+    assert!(started.existing_account);
+    assert_eq!(started.step, GeneralizeStep::Running { pid: 42 });
+    assert_eq!(generalize_state(&bundle).unwrap().as_ref(), Some(&started));
+    assert_eq!(*ran.borrow(), ["guest-exec"]);
+    // Another account is made new in each clone.
+    let other = start_generalize(&host, &mut agent, &bundle, Some("someone")).unwrap();
+    assert!(!other.existing_account);
+    assert!(start_generalize(&host, &mut agent, &bundle, Some("bad name!")).is_err());
+
+    // Still running, then failed with its log.
+    let mut running = crate::test_agent::agent(|name, _| match name {
+        "guest-exec-status" => json!({"return": {"exited": false}}),
+        other => panic!("{other}"),
+    });
+    let followed = follow_generalize(&mut running, &bundle).unwrap().unwrap();
+    assert_eq!(followed.step.word(), "running");
+    let mut failed = crate::test_agent::agent(|name, _| match name {
+        "guest-exec-status" => json!({"return": {"exited": true, "exitcode": 1}}),
+        "guest-file-open" => json!({"return": 5}),
+        // "Error: Sysprep\x07 failed\n", with a bell to drop.
+        "guest-file-read" => {
+            json!({"return": {"count": 22, "buf-b64": "RXJyb3I6IFN5c3ByZXAHIGZhaWxlZAo=", "eof": true}})
+        }
+        "guest-file-close" => json!({"return": {}}),
+        other => panic!("{other}"),
+    });
+    let followed = follow_generalize(&mut failed, &bundle).unwrap().unwrap();
+    let GeneralizeStep::Failed { why } = &followed.step else {
+        panic!("{followed:?}")
+    };
+    assert!(why.contains("Error: Sysprep failed"), "{why}");
+    assert_eq!(generalized(&bundle).unwrap(), None);
+
+    // Off while running: done.
+    start_generalize(&host, &mut agent, &bundle, None).unwrap();
+    assert_eq!(
+        generalize_stopped(&bundle).unwrap().unwrap().step,
+        GeneralizeStep::Done
+    );
+    assert!(generalized(&bundle).unwrap().is_some());
+}
+
+#[test]
+fn a_clone_of_a_generalized_windows_gets_its_first_start_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(&dir);
+    let template = Bundle::create(&dir.path().join("template"), spec()).unwrap();
+    let choices = Choices {
+        user: Some("tester".into()),
+        ..Choices::default()
+    };
+    begin(&host, &template, &choices, None).unwrap();
+    let template_password = password(&host, template.spec()).unwrap().unwrap();
+    let source = GeneralizeState {
+        version: 1,
+        user: "tester".into(),
+        existing_account: true,
+        step: GeneralizeStep::Done,
+    };
+    let mut clone_spec = spec();
+    clone_spec.id = uuid::Uuid::new_v4();
+    clone_spec.name = "Clone of Win".into();
+    let clone = Bundle::create(&dir.path().join("clone"), clone_spec).unwrap();
+
+    // The template's account: logged on to with its password, never made again.
+    let state = begin_out_of_box(&host, &clone, (template.spec(), &source)).unwrap();
+    assert!(state.out_of_box && state.existing_account && state.first_boot_done);
+    assert_eq!(state.installer, None);
+    let kept = password(&host, clone.spec()).unwrap().unwrap();
+    assert_eq!(kept.as_str(), template_password.as_str());
+    let disk = answer_disk(&host, &clone, &state).unwrap();
+    let has = |needle: &str| disk.windows(needle.len()).any(|w| w == needle.as_bytes());
+    assert!(!has("windowsPE") && !has("WillWipeDisk") && !has("LocalAccount"));
+    assert!(has("oobeSystem") && has("<ComputerName>CLONE-OF-WIN</ComputerName>"));
+
+    // A new account: made, with a new password.
+    let fresh = GeneralizeState {
+        existing_account: false,
+        user: "someone".into(),
+        ..source.clone()
+    };
+    let state = begin_out_of_box(&host, &clone, (template.spec(), &fresh)).unwrap();
+    assert!(!state.existing_account);
+    let disk = answer_disk(&host, &clone, &state).unwrap();
+    let has = |needle: &str| disk.windows(needle.len()).any(|w| w == needle.as_bytes());
+    assert!(has("LocalAccount") && has("<Name>someone</Name>"));
+    assert_ne!(
+        password(&host, clone.spec()).unwrap().unwrap().as_str(),
+        template_password.as_str()
+    );
+
+    // The template's password missing from this keyring: no answers.
+    let elsewhere = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        begin_out_of_box(&self::host(&elsewhere), &clone, (template.spec(), &source)),
+        Err(WindowsInstallError::NoPassword)
+    ));
+}
+
+#[test]
+fn finishing_removes_the_product_key_from_the_keyring() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(&dir);
+    let mut bundle = Bundle::create(&dir.path().join("vm"), spec()).unwrap();
+    let choices = Choices {
+        user: Some("tester".into()),
+        product_key: Some("ABCDE-FGHIJ-KLMNO-PQRST-UVWXY".into()),
+        ..Choices::default()
+    };
+    begin(&host, &bundle, &choices, None).unwrap();
+    let key_name = product_key_name(bundle.spec());
+    assert!(
+        host.secrets
+            .store()
+            .unwrap()
+            .get(&key_name)
+            .unwrap()
+            .is_some()
+    );
+    record_outcome(&bundle, &Progress::Done).unwrap();
+    assert!(finish(&host, &mut bundle).unwrap());
+    assert!(
+        host.secrets
+            .store()
+            .unwrap()
+            .get(&key_name)
+            .unwrap()
+            .is_none()
+    );
+    // The password stays, for Connect Now.
+    assert!(password(&host, bundle.spec()).unwrap().is_some());
 }

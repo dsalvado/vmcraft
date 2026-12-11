@@ -33,6 +33,8 @@ fn answers() -> Answers {
             letters: vec!['D', 'E', 'F'],
         }),
         first_logon: "firstlogon.ps1".into(),
+        install: true,
+        create_account: true,
     }
 }
 
@@ -191,6 +193,53 @@ fn the_answer_file_has_setups_structure() {
         .collect();
     let launcher = String::from_utf16(&utf16).unwrap();
     assert!(launcher.contains("'firstlogon.ps1'"), "{launcher}");
+}
+
+#[test]
+fn a_generalized_windows_gets_only_its_specialize_and_out_of_box_passes() {
+    let given = Answers {
+        install: false,
+        ..answers()
+    };
+    let xml = autounattend(&given).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let passes: Vec<&str> = doc
+        .root_element()
+        .children()
+        .filter(|n| n.has_tag_name((NS, "settings")))
+        .filter_map(|n| n.attribute("pass"))
+        .collect();
+    assert_eq!(passes, ["specialize", "oobeSystem"]);
+    // The disk is never touched, and no image or licence is chosen.
+    for absent in [
+        "WillWipeDisk",
+        "DiskConfiguration",
+        "ImageInstall",
+        "ProductKey",
+    ] {
+        assert!(!xml.contains(absent), "{absent}");
+    }
+    let shell = find(&doc, "specialize", "Microsoft-Windows-Shell-Setup");
+    assert_eq!(text(shell, &["ComputerName"]), given.computer_name);
+    let oobe = find(&doc, "oobeSystem", "Microsoft-Windows-Shell-Setup");
+    assert_eq!(text(oobe, &["AutoLogon", "Username"]), "dsal");
+    assert!(xml.contains("<LocalAccount "), "a new account");
+
+    // A template's clone: the account is already there, so it only logs on.
+    let existing = Answers {
+        install: false,
+        create_account: false,
+        ..answers()
+    };
+    let xml = autounattend(&existing).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    assert!(!xml.contains("UserAccounts") && !xml.contains("LocalAccount"));
+    let oobe = find(&doc, "oobeSystem", "Microsoft-Windows-Shell-Setup");
+    assert_eq!(text(oobe, &["AutoLogon", "Username"]), "dsal");
+    assert_eq!(
+        text(oobe, &["AutoLogon", "Password", "Value"]),
+        "Pa55-word.x"
+    );
 }
 
 #[test]

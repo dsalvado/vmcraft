@@ -196,6 +196,15 @@ fn an_install_record_is_kept_private_listed_and_removed() {
     bundle.remove_install_state().unwrap();
     assert_eq!(bundle.install_state().unwrap(), None);
     assert!(!names(&bundle.verify_files().unwrap()).contains(&"install/windows.json"));
+
+    // The generalize record, the same way.
+    assert_eq!(bundle.generalize_state().unwrap(), None);
+    bundle.write_generalize_state("{}").unwrap();
+    assert_eq!(bundle.generalize_state().unwrap().as_deref(), Some("{}"));
+    assert!(names(&bundle.verify_files().unwrap()).ends_with(&["install/generalize.json"]));
+    bundle.remove_generalize_state().unwrap();
+    bundle.remove_generalize_state().unwrap();
+    assert_eq!(bundle.generalize_state().unwrap(), None);
 }
 
 #[test]

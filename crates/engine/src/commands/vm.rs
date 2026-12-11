@@ -22,6 +22,14 @@ use crate::snapshot::{Repaired, memory_blocker, repair};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 const BUNDLE_PARAMS: &[ParamSpec] = &[BUNDLE];
+const GENERALIZE_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::optional(
+        "user",
+        ParamKind::Text { max_len: 32 },
+        "The account clones get; by default the unattended install's (which clones log on to with its password), else your user name (made new in each clone).",
+    ),
+];
 
 const MICROPHONE_PARAMS: &[ParamSpec] = &[
     BUNDLE,
@@ -430,6 +438,15 @@ pub fn commands() -> Vec<Command> {
             params: BUNDLE_PARAMS,
             enabled: always,
             implementation: Implementation::Ready(install_status),
+        },
+        Command {
+            id: "vm.generalize",
+            label: "Generalize Windows",
+            description: "Prepares the running Windows VM for cloning: deletes the answer files Setup kept, then runs sysprep (/generalize /oobe /shutdown) through the guest agent, which shuts the VM down. Make it a template then: each clone gets its own computer name and an answered first start, with the install's account (logged on to with its password) or a new account named user.",
+            shortcut: None,
+            params: GENERALIZE_PARAMS,
+            enabled: when_running,
+            implementation: Implementation::Ready(generalize),
         },
         Command {
             id: "vm.password",
@@ -1202,9 +1219,12 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
     }
     // A fresh start after an unattended install ended: the installer ISO comes out and
     // the answer disk is no longer made.
-    let finish_failed = crate::windows_install::finish(&mut bundle)
+    let finish_failed = crate::windows_install::finish(&engine.host, &mut bundle)
         .err()
         .map(|e| format!("the finished install couldn't be wrapped up: {e}"));
+    // A generalized Windows starting again goes through its first start, answered as a
+    // clone's would be, and is no longer generalized.
+    let regeneralized = again_out_of_box(engine, &bundle).err();
     if bundle.spec().virtio_at_next_start {
         // A fresh start: the virtio devices the user chose take over now.
         let _lock = bundle.lock().map_err(CommandError::failed)?;
@@ -1223,7 +1243,10 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
         .map(|e| format!("{e}; the next start may begin Setup again"));
     engine.insert_running(id, vm);
     let mut result = with_warnings(json!({"id": id, "pid": pid}));
-    for why in [finish_failed, tools, first_boot].into_iter().flatten() {
+    for why in [finish_failed, regeneralized, tools, first_boot]
+        .into_iter()
+        .flatten()
+    {
         if let Some(object) = result.as_object_mut() {
             let warnings = object.entry("warnings").or_insert_with(|| json!([]));
             if let Some(list) = warnings.as_array_mut() {
@@ -1765,10 +1788,15 @@ fn install_status(engine: &mut Engine, params: &Params) -> Output {
     use crate::windows_install::{self as w, Progress};
     let mut bundle = open(params)?;
     let id = bundle.spec().id;
-    let Some(state) = w::state(&bundle).map_err(CommandError::failed)? else {
-        return Ok(json!({"state": "none", "hint": "The VM has no unattended install."}));
-    };
     engine.reap_exited();
+    let generalize = generalize_report(engine, &bundle)?;
+    let Some(state) = w::state(&bundle).map_err(CommandError::failed)? else {
+        let mut report = json!({"state": "none", "hint": "The VM has no unattended install."});
+        if let (Some(generalize), Some(fields)) = (generalize, report.as_object_mut()) {
+            fields.insert("generalize".into(), generalize);
+        }
+        return Ok(report);
+    };
     let mut finished = state.finished;
     let progress = if engine.is_running_elsewhere(&id) {
         Progress::Unknown("The VM runs in another process, which has its guest agent.".into())
@@ -1783,7 +1811,7 @@ fn install_status(engine: &mut Engine, params: &Params) -> Output {
         }
     } else {
         let progress = w::progress_when_off(&state);
-        finished |= w::finish(&mut bundle).map_err(CommandError::failed)?;
+        finished |= w::finish(&engine.host, &mut bundle).map_err(CommandError::failed)?;
         progress
     };
     w::record_outcome(&bundle, &progress).map_err(CommandError::failed)?;
@@ -1794,10 +1822,108 @@ fn install_status(engine: &mut Engine, params: &Params) -> Output {
         "edition": w::edition_for(bundle.spec(), &state),
         "finished": finished,
     });
-    if let (Progress::Failed(why), Some(fields)) = (&progress, report.as_object_mut()) {
-        fields.insert("why".into(), json!(why));
+    if let Some(fields) = report.as_object_mut() {
+        if let Progress::Failed(why) = &progress {
+            fields.insert("why".into(), json!(why));
+        }
+        match generalize {
+            Some(generalize) => {
+                fields.insert("generalize".into(), generalize);
+            }
+            None if progress == Progress::Done && !state.out_of_box => {
+                fields.insert(
+                    "next".into(),
+                    json!("To make many VMs from this one, generalize it (vm.generalize) while it runs; once it has shut down, make it a template (vm.make-template) and clone it."),
+                );
+            }
+            None => {}
+        }
     }
     Ok(report)
+}
+
+/// The VM's generalize record, brought up to date: followed through the guest agent
+/// while the VM runs here, done once it is off.
+fn generalize_report(engine: &mut Engine, bundle: &Bundle) -> Result<Option<Value>, CommandError> {
+    use crate::windows_install::{self as w, GeneralizeStep};
+    let id = bundle.spec().id;
+    let state = if engine.is_running_elsewhere(&id) {
+        w::generalize_state(bundle)
+    } else if let Some(vm) = engine.running_mut(&id) {
+        match vm.guest_agent(AGENT_WAIT) {
+            Ok(mut agent) => w::follow_generalize(&mut agent, bundle),
+            Err(_) => w::generalize_state(bundle),
+        }
+    } else {
+        w::generalize_stopped(bundle)
+    }
+    .map_err(CommandError::failed)?;
+    Ok(state.map(|state| {
+        let hint = match &state.step {
+            GeneralizeStep::Running { .. } => "sysprep is generalizing Windows; it shuts the VM down when done.".to_owned(),
+            GeneralizeStep::Failed { why } => format!("Generalizing failed: {why}"),
+            GeneralizeStep::Done => "Windows is generalized: make the VM a template (vm.make-template) and clone it; each clone gets its own computer name at its first start.".to_owned(),
+        };
+        json!({
+            "state": state.step.word(),
+            "user": state.user,
+            "existing_account": state.existing_account,
+            "hint": hint,
+        })
+    }))
+}
+
+/// A generalized Windows VM (not a template) starting again: it is answered as a clone
+/// of itself would be, and is no longer generalized.
+fn again_out_of_box(engine: &Engine, bundle: &Bundle) -> Result<(), String> {
+    use crate::windows_install as w;
+    let generalized = w::generalize_stopped(bundle)
+        .map(|state| state.filter(|s| s.step == w::GeneralizeStep::Done))
+        .map_err(|e| e.to_string())?;
+    let Some(generalized) = generalized else {
+        return Ok(());
+    };
+    let begun = w::begin_out_of_box(&engine.host, bundle, (bundle.spec(), &generalized));
+    bundle
+        .remove_generalize_state()
+        .map_err(|e| e.to_string())?;
+    begun.map(|_| ()).map_err(|e| {
+        format!("Windows was generalized and asks its first-start questions now ({e})")
+    })
+}
+
+fn generalize(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let spec = bundle.spec();
+    let id = spec.id;
+    if spec.guest.family != GuestFamily::Windows {
+        return Err(CommandError::Disabled(
+            "Only Windows is generalized; Linux and BSD clones get a new cloud-init seed instead."
+                .into(),
+        ));
+    }
+    let vm = engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("Start the VM to generalize it.".into()))?;
+    if !vm.agent_connected().map_err(CommandError::failed)? {
+        return Err(CommandError::Disabled(
+            "The guest agent isn't running in Windows: install the guest tools first.".into(),
+        ));
+    }
+    let mut agent = vm.guest_agent(AGENT_WAIT).map_err(CommandError::failed)?;
+    let state = crate::windows_install::start_generalize(
+        &engine.host,
+        &mut agent,
+        &bundle,
+        params.text("user"),
+    )
+    .map_err(CommandError::failed)?;
+    Ok(json!({
+        "state": state.step.word(),
+        "user": state.user,
+        "existing_account": state.existing_account,
+        "hint": "sysprep generalizes Windows and shuts the VM down; then make it a template (vm.make-template). vm.install-status follows it.",
+    }))
 }
 
 fn windows_password(engine: &mut Engine, params: &Params) -> Output {
