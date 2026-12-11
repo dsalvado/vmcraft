@@ -240,6 +240,33 @@ fn a_catalog_windows_vm_given_its_iso_installs_unattended() {
     assert_eq!(state.user, "tester");
     assert!(!state.first_boot_done);
 
+    // Its status and password, then its end: off, so it is wrapped up at once.
+    let mut on_bundle = |name: &str| {
+        let arguments = args(json!({"bundle": made["bundle"]}));
+        registry.run(&mut engine, name, &arguments)
+    };
+    let status = on_bundle("vm.install-status").unwrap();
+    assert_eq!(status["state"], "not-started");
+    assert_eq!(status["finished"], false);
+    let password = on_bundle("vm.password").unwrap();
+    assert_eq!(password["user"], "tester");
+    assert_eq!(password["password"].as_str().unwrap().len(), 20);
+    engine::windows_install::first_boot_done(&bundle).unwrap();
+    assert_eq!(on_bundle("vm.install-status").unwrap()["state"], "stopped");
+    engine::windows_install::record_outcome(
+        &bundle,
+        &engine::windows_install::Progress::Failed("the guest tools installer said 1603".into()),
+    )
+    .unwrap();
+    let status = on_bundle("vm.install-status").unwrap();
+    assert_eq!(
+        (&status["state"], &status["finished"]),
+        (&json!("failed"), &json!(true))
+    );
+    assert_eq!(status["why"], "the guest tools installer said 1603");
+    let spec = on_bundle("vm.info").unwrap()["spec"].clone();
+    assert!(spec["cdroms"][0].get("image").is_none(), "{spec}");
+
     // Turned off, or no iso: no install. Its options alone are refused.
     let plain = run(
         &mut engine,
@@ -880,4 +907,23 @@ fn files_go_into_a_running_vm_only_and_unknown_copies_cant_be_stopped() {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("No copy 7"), "{refused}");
+}
+
+#[test]
+fn a_vm_without_an_unattended_install_says_so() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    engine.host.secrets = engine::host::Secrets::Folder(dir.path().join("secrets"));
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let arguments = args(json!({"bundle": bundle}));
+    let status = registry
+        .run(&mut engine, "vm.install-status", &arguments)
+        .unwrap();
+    assert_eq!(status["state"], "none");
+    assert!(
+        registry
+            .run(&mut engine, "vm.password", &arguments)
+            .is_err()
+    );
 }

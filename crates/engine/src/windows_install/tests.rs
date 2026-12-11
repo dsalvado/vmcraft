@@ -7,6 +7,8 @@
 
 use std::path::PathBuf;
 
+use serde_json::json;
+
 use super::*;
 use crate::host::Secrets;
 
@@ -216,4 +218,86 @@ fn a_bad_choice_records_nothing() {
     assert!(begin(&host, &bundle, &choices).is_err());
     assert_eq!(state(&bundle).unwrap(), None);
     assert_eq!(password(&host, bundle.spec()).unwrap(), None);
+}
+
+#[test]
+fn the_first_logon_marker_gives_the_progress() {
+    assert_eq!(parse_marker(b"tools\r\n"), Some(Progress::Tools));
+    assert_eq!(parse_marker(b"\xEF\xBB\xBFdone\r\n"), Some(Progress::Done));
+    assert_eq!(
+        parse_marker(b"remote-desktop"),
+        Some(Progress::RemoteDesktop)
+    );
+    assert_eq!(
+        parse_marker(b"failed: the guest tools installer said 1603\r\n"),
+        Some(Progress::Failed(
+            "the guest tools installer said 1603".into()
+        ))
+    );
+    // Control characters are dropped, and the reason is cut short.
+    let long = format!("failed: a\x1b[31m{}", "x".repeat(500));
+    let Some(Progress::Failed(why)) = parse_marker(long.as_bytes()) else {
+        panic!()
+    };
+    assert!(!why.contains('\x1b') && why.chars().count() == 200);
+    assert_eq!(parse_marker(b"something else"), None);
+    assert_eq!(parse_marker(b"\xFF\xFE"), None);
+
+    // Read through the guest agent; no marker yet is the first logon.
+    let wanted = marker_path();
+    assert_eq!(wanted, format!("{}\\install-state", marker_folder()));
+    let mut agent = crate::test_agent::agent(move |name, args| match name {
+        "guest-file-open" if args["path"] == wanted.as_str() => json!({"return": 7}),
+        "guest-file-read" => json!({"return": {"count": 4, "buf-b64": "ZG9uZQ==", "eof": true}}),
+        "guest-file-close" => json!({"return": {}}),
+        other => panic!("{other}"),
+    });
+    assert_eq!(read_progress(&mut agent), Progress::Done);
+    let mut agent = crate::test_agent::agent(
+        |_, _| json!({"error": {"class": "GenericError", "desc": "not found"}}),
+    );
+    assert_eq!(read_progress(&mut agent), Progress::FirstLogon);
+}
+
+#[test]
+fn an_ended_install_is_recorded_then_finished_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(&dir);
+    let mut with_iso = spec();
+    with_iso.cdroms[0].image = Some("/isos/win11.iso".into());
+    let mut bundle = Bundle::create(&dir.path().join("vm"), with_iso).unwrap();
+    let choices = Choices {
+        user: Some("tester".into()),
+        ..Choices::default()
+    };
+    let begun = begin(&host, &bundle, &choices).unwrap();
+    assert_eq!(begun.installer.as_deref(), Some("/isos/win11.iso"));
+    assert_eq!(progress_when_off(&begun), Progress::NotStarted);
+    // Nothing to finish before it ends.
+    assert!(!finish(&mut bundle).unwrap());
+    first_boot_done(&bundle).unwrap();
+    assert_eq!(
+        progress_when_off(&state(&bundle).unwrap().unwrap()),
+        Progress::Stopped
+    );
+
+    // Progress that isn't an end records nothing; the first end is kept.
+    record_outcome(&bundle, &Progress::Tools).unwrap();
+    assert_eq!(state(&bundle).unwrap().unwrap().outcome, None);
+    record_outcome(&bundle, &Progress::Done).unwrap();
+    record_outcome(&bundle, &Progress::Failed("later".into())).unwrap();
+    let ended = state(&bundle).unwrap().unwrap();
+    assert_eq!(ended.outcome, Some(Outcome::Done));
+    assert_eq!(progress_when_off(&ended), Progress::Done);
+
+    assert!(finish(&mut bundle).unwrap());
+    assert!(state(&bundle).unwrap().unwrap().finished);
+    assert_eq!(
+        bundle.spec().cdroms[0].image,
+        None,
+        "the installer is ejected"
+    );
+    assert!(!finish(&mut bundle).unwrap(), "once");
+    let reopened = Bundle::open(bundle.root()).unwrap();
+    assert_eq!(reopened.spec().cdroms[0].image, None);
 }

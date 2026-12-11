@@ -237,23 +237,41 @@ pub fn ssh_args(
 /// RDP clients this connects with, by program name, most capable first.
 const RDP_CLIENTS: &[&str] = &["xfreerdp3", "xfreerdp", "remmina"];
 
-/// The RDP client's command to `host:port`, if one is installed.
-pub fn rdp_args(host: IpAddr, port: u16) -> Option<Vec<String>> {
+/// The RDP client's command to `host:port` as `user` (when known), if one is
+/// installed. The password is never on the command line, where other processes could
+/// read it: the client asks for it.
+pub fn rdp_args(host: IpAddr, port: u16, user: Option<&str>) -> Option<Vec<String>> {
+    let client = RDP_CLIENTS
+        .iter()
+        .find(|name| crate::host::find_program(name).is_some())?;
+    Some(rdp_command(client, host, port, user))
+}
+
+/// [`rdp_args`] for `client`, one of [`RDP_CLIENTS`]. `user` is a Windows account
+/// name ([`unattend::valid_user`]); another is left out.
+pub fn rdp_command(client: &str, host: IpAddr, port: u16, user: Option<&str>) -> Vec<String> {
     let target = match host {
         IpAddr::V4(v4) => format!("{v4}:{port}"),
         IpAddr::V6(v6) => format!("[{v6}]:{port}"),
     };
-    let client = RDP_CLIENTS
-        .iter()
-        .find(|name| crate::host::find_program(name).is_some())?;
-    Some(match *client {
+    let user = user.filter(|user| unattend::valid_user(user));
+    match client {
         "remmina" => vec![
             "remmina".to_owned(),
             "-c".to_owned(),
-            format!("rdp://{target}"),
+            match user {
+                Some(user) => format!("rdp://{user}@{target}"),
+                None => format!("rdp://{target}"),
+            },
         ],
-        name => vec![name.to_owned(), format!("/v:{target}")],
-    })
+        name => {
+            let mut args = vec![name.to_owned(), format!("/v:{target}")];
+            if let Some(user) = user {
+                args.push(format!("/u:{user}"));
+            }
+            args
+        }
+    }
 }
 
 /// Terminals, by program name, with the arguments that come before the command.
@@ -448,6 +466,28 @@ mod tests {
 
     fn report(adapters: Value) -> Value {
         json!({"running": true, "adapters": adapters})
+    }
+
+    #[test]
+    fn remote_desktop_names_the_account_never_the_password() {
+        let host = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            rdp_command("xfreerdp3", host, 3389, Some("tester")),
+            ["xfreerdp3", "/v:127.0.0.1:3389", "/u:tester"]
+        );
+        assert_eq!(
+            rdp_command("remmina", host, 3390, Some("tester")),
+            ["remmina", "-c", "rdp://tester@127.0.0.1:3390"]
+        );
+        assert_eq!(
+            rdp_command("xfreerdp", "::1".parse().unwrap(), 3389, None),
+            ["xfreerdp", "/v:[::1]:3389"]
+        );
+        // A name that isn't a Windows account's is left out.
+        assert_eq!(
+            rdp_command("xfreerdp", host, 3389, Some("a b /p:x")),
+            ["xfreerdp", "/v:127.0.0.1:3389"]
+        );
     }
 
     #[test]

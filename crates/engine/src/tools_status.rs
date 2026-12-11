@@ -167,27 +167,31 @@ pub fn marker_paths() -> [String; 2] {
     ]
 }
 
-/// Reads the start of `path` in the guest; `None` when it can't be (missing, or file
-/// access turned off in the agent).
-fn read_small<S: Timed>(agent: &mut GuestAgent<S>, path: &str) -> Option<Vec<u8>> {
+/// Reads the start of `path` in the guest, up to `limit` bytes; `None` when it can't be
+/// (missing, longer, or file access turned off in the agent).
+pub(crate) fn read_small<S: Timed>(
+    agent: &mut GuestAgent<S>,
+    path: &str,
+    limit: usize,
+) -> Option<Vec<u8>> {
     let handle = agent
         .execute("guest-file-open", &json!({"path": path, "mode": "r"}))
         .ok()?
         .as_i64()?;
     let reply = agent.execute(
         "guest-file-read",
-        &json!({"handle": handle, "count": MAX_MARKER}),
+        &json!({"handle": handle, "count": limit}),
     );
     let _ = agent.execute("guest-file-close", &json!({"handle": handle}));
     let encoded = reply.ok()?.get("buf-b64")?.as_str()?.to_owned();
-    // Base64 of MAX_MARKER bytes is under 100 characters.
-    if encoded.len() > 4 * MAX_MARKER {
+    // Base64 of `limit` bytes is about 4/3 as long.
+    if encoded.len() > 4 * limit.max(1) {
         return None;
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .ok()?;
-    (bytes.len() <= MAX_MARKER).then_some(bytes)
+    (bytes.len() <= limit).then_some(bytes)
 }
 
 /// Asks the agent what is in place; only its version is required.
@@ -204,7 +208,7 @@ pub fn read<S: Timed>(agent: &mut GuestAgent<S>, windows: bool) -> Result<Seen, 
         }
     } else {
         seen.marker = marker_paths().iter().find_map(|path| {
-            let bytes = read_small(agent, path)?;
+            let bytes = read_small(agent, path, MAX_MARKER)?;
             parse_version(std::str::from_utf8(&bytes).ok()?)
         });
     }

@@ -298,7 +298,9 @@ fn launch(
     // presses that start Setup. The disk holds the password: it is removed with the
     // runtime folder when the VM stops, and here if the start fails.
     let install = match spec.guest.family {
-        spec::GuestFamily::Windows => crate::windows_install::state(bundle)?,
+        spec::GuestFamily::Windows => {
+            crate::windows_install::state(bundle)?.filter(|state| !state.finished)
+        }
         _ => None,
     };
     let answer_disk = match &install {

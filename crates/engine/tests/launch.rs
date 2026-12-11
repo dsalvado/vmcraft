@@ -733,4 +733,14 @@ fn an_install_gets_its_answer_disk_and_first_boot_key_presses() {
     assert!(vm.runtime_dir().join("answers.iso").exists());
     assert_eq!(keys_connected(&mut vm), None);
     vm.power_off().unwrap();
+
+    // Once it ended and was wrapped up: no answer disk.
+    windows_install::record_outcome(&bundle, &windows_install::Progress::Done).unwrap();
+    let mut bundle = bundle;
+    assert!(windows_install::finish(&mut bundle).unwrap());
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    assert!(!vm.runtime_dir().join("answers.iso").exists());
+    let blocks = vm.qmp().execute_raw("query-block", json!({})).unwrap();
+    assert!(!blocks.to_string().contains("answer_cd"), "{blocks}");
+    vm.power_off().unwrap();
 }

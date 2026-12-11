@@ -277,6 +277,175 @@ pub struct InstallState {
     /// key for Windows' "Press any key to boot from CD or DVD".
     #[serde(default)]
     pub first_boot_done: bool,
+    /// The installer ISO, ejected when the install is finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer: Option<String>,
+    /// How the install ended, once the first-logon script said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
+    /// Whether the install was wrapped up ([`finish`]): no answer disk, the installer
+    /// ejected. The record stays, to say how it went.
+    #[serde(default)]
+    pub finished: bool,
+}
+
+/// How an unattended install ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Outcome {
+    Done,
+    Failed { why: String },
+}
+
+/// Where an unattended install is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    /// Recorded, never started.
+    NotStarted,
+    /// Started before, off now, not yet done: powering on goes on with it.
+    Stopped,
+    /// Windows Setup is running (the guest has no agent yet).
+    Setup,
+    /// Windows is up, the first-logon script hasn't said where it is.
+    FirstLogon,
+    /// The first-logon script is installing the guest tools.
+    Tools,
+    /// It is turning Remote Desktop on.
+    RemoteDesktop,
+    Done,
+    Failed(String),
+    /// Can't be told: why.
+    Unknown(String),
+}
+
+impl Progress {
+    /// The state's word in `vm.install-status`.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Progress::NotStarted => "not-started",
+            Progress::Stopped => "stopped",
+            Progress::Setup => "setup",
+            Progress::FirstLogon => "first-logon",
+            Progress::Tools => "tools",
+            Progress::RemoteDesktop => "remote-desktop",
+            Progress::Done => "done",
+            Progress::Failed(_) => "failed",
+            Progress::Unknown(_) => "unknown",
+        }
+    }
+
+    /// A sentence for people.
+    pub fn hint(&self) -> String {
+        match self {
+            Progress::NotStarted => "Power the VM on to start the install.".into(),
+            Progress::Stopped => {
+                "The install isn't finished: power the VM on to go on with it.".into()
+            }
+            Progress::Setup => "Windows Setup is running; the VM restarts a few times.".into(),
+            Progress::FirstLogon => "Windows is starting for the first time.".into(),
+            Progress::Tools => "Installing the guest tools.".into(),
+            Progress::RemoteDesktop => "Turning Remote Desktop on.".into(),
+            Progress::Done => "Windows is installed.".into(),
+            Progress::Failed(why) => format!("The install's last step failed: {why}."),
+            Progress::Unknown(why) => why.clone(),
+        }
+    }
+
+    fn of(outcome: &Outcome) -> Progress {
+        match outcome {
+            Outcome::Done => Progress::Done,
+            Outcome::Failed { why } => Progress::Failed(why.clone()),
+        }
+    }
+}
+
+/// The guest file the first-logon script writes its state to.
+pub fn marker_path() -> String {
+    format!("{}\\install-state", marker_folder())
+}
+
+/// The most of the marker that is read.
+const MAX_MARKER: usize = 512;
+
+/// The progress the first-logon script's marker gives; `None` when it says nothing
+/// known.
+pub fn parse_marker(bytes: &[u8]) -> Option<Progress> {
+    // Windows PowerShell writes the system's ANSI code page; a later one may add a
+    // UTF-8 byte order mark.
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    match text {
+        "tools" => Some(Progress::Tools),
+        "remote-desktop" => Some(Progress::RemoteDesktop),
+        "done" => Some(Progress::Done),
+        _ => {
+            let why = text.strip_prefix("failed: ")?;
+            let why: String = why.chars().filter(|c| !c.is_control()).take(200).collect();
+            Some(Progress::Failed(why))
+        }
+    }
+}
+
+/// Where the running install is, from the guest's marker, read through its agent.
+pub fn read_progress<S: qmp::ga::Timed>(agent: &mut qmp::ga::GuestAgent<S>) -> Progress {
+    crate::tools_status::read_small(agent, &marker_path(), MAX_MARKER)
+        .and_then(|bytes| parse_marker(&bytes))
+        .unwrap_or(Progress::FirstLogon)
+}
+
+/// Where the install `state` is when the VM isn't running.
+pub fn progress_when_off(state: &InstallState) -> Progress {
+    match (&state.outcome, state.first_boot_done) {
+        (Some(outcome), _) => Progress::of(outcome),
+        (None, false) => Progress::NotStarted,
+        (None, true) => Progress::Stopped,
+    }
+}
+
+/// Records how the install ended, from `progress` (done or failed); other progress
+/// changes nothing.
+pub fn record_outcome(bundle: &Bundle, progress: &Progress) -> Result<(), WindowsInstallError> {
+    let outcome = match progress {
+        Progress::Done => Outcome::Done,
+        Progress::Failed(why) => Outcome::Failed { why: why.clone() },
+        _ => return Ok(()),
+    };
+    if let Some(mut state) = state(bundle)?
+        && state.outcome.is_none()
+    {
+        state.outcome = Some(outcome);
+        write_state(bundle, &state)?;
+    }
+    Ok(())
+}
+
+/// Wraps up an install that ended, while the VM is off and not suspended (a resume
+/// needs the devices it was saved with): the installer ISO is ejected and the answer
+/// disk is no longer made. Says whether it did.
+pub fn finish(bundle: &mut Bundle) -> Result<bool, WindowsInstallError> {
+    let Some(mut state) = state(bundle)? else {
+        return Ok(false);
+    };
+    if state.outcome.is_none() || state.finished || bundle.suspended()?.is_some() {
+        return Ok(false);
+    }
+    let _lock = bundle.lock()?;
+    if let Some(installer) = &state.installer {
+        let mut spec = bundle.spec().clone();
+        let mut ejected = false;
+        for cdrom in &mut spec.cdroms {
+            if cdrom.image.as_ref() == Some(installer) {
+                cdrom.image = None;
+                ejected = true;
+            }
+        }
+        if ejected {
+            bundle.save_spec(spec)?;
+        }
+    }
+    state.finished = true;
+    write_state(bundle, &state)?;
+    Ok(true)
 }
 
 const STATE_VERSION: u32 = 1;
@@ -328,6 +497,9 @@ pub fn begin(
         user,
         product_key: choices.product_key.is_some(),
         first_boot_done: false,
+        installer: spec.cdroms.iter().find_map(|cdrom| cdrom.image.clone()),
+        outcome: None,
+        finished: false,
     };
     write_state(bundle, &state)?;
     Ok(state)

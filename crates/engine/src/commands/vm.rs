@@ -21,6 +21,7 @@ use crate::launcher;
 use crate::snapshot::{Repaired, memory_blocker, repair};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
+const BUNDLE_PARAMS: &[ParamSpec] = &[BUNDLE];
 
 const MICROPHONE_PARAMS: &[ParamSpec] = &[
     BUNDLE,
@@ -219,7 +220,7 @@ const CONNECT_PARAMS: &[ParamSpec] = &[
     ParamSpec::optional(
         "user",
         ParamKind::Text { max_len: 32 },
-        "The account to log in as; by default the cloud-init account, or your ssh settings' choice.",
+        "The account to log in as; by default the cloud-init account or the Windows account an unattended install made, else your ssh settings' choice.",
     ),
     ParamSpec::with_default(
         "terminal",
@@ -415,6 +416,24 @@ pub fn commands() -> Vec<Command> {
             params: TOOLS_PARAMS,
             enabled: always,
             implementation: Implementation::Ready(tools),
+        },
+        Command {
+            id: "vm.install-status",
+            label: "Install Status",
+            description: "Says where the VM's unattended Windows install is: not-started, setup (Windows Setup is running), first-logon, tools (installing the guest tools), remote-desktop, done, failed (with why), stopped (off before it ended) or unknown; none when the VM has no unattended install. From the guest agent and the marker the first-logon script writes. Once it has ended and the VM is off, the installer ISO is ejected and the answer disk is no longer attached.",
+            shortcut: None,
+            params: BUNDLE_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(install_status),
+        },
+        Command {
+            id: "vm.password",
+            label: "Show Windows Password",
+            description: "Gives the account and password of the Windows account an unattended install made, from your keyring.",
+            shortcut: None,
+            params: BUNDLE_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(windows_password),
         },
         Command {
             id: "vm.microphone",
@@ -1169,6 +1188,11 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
             json!({"id": id, "pid": pid, "resumed": true}),
         ));
     }
+    // A fresh start after an unattended install ended: the installer ISO comes out and
+    // the answer disk is no longer made.
+    let finish_failed = crate::windows_install::finish(&mut bundle)
+        .err()
+        .map(|e| format!("the finished install couldn't be wrapped up: {e}"));
     if bundle.spec().virtio_at_next_start {
         // A fresh start: the virtio devices the user chose take over now.
         let _lock = bundle.lock().map_err(CommandError::failed)?;
@@ -1187,7 +1211,7 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
         .map(|e| format!("{e}; the next start may begin Setup again"));
     engine.insert_running(id, vm);
     let mut result = with_warnings(json!({"id": id, "pid": pid}));
-    for why in [tools, first_boot].into_iter().flatten() {
+    for why in [finish_failed, tools, first_boot].into_iter().flatten() {
         if let Some(object) = result.as_object_mut() {
             let warnings = object.entry("warnings").or_insert_with(|| json!([]));
             if let Some(list) = warnings.as_array_mut() {
@@ -1384,7 +1408,19 @@ fn connect(engine: &mut Engine, params: &Params) -> Output {
     }
 
     let command = if rdp {
-        c::rdp_args(host, port).ok_or_else(|| {
+        let install = crate::windows_install::state(&bundle).map_err(CommandError::failed)?;
+        let user = params
+            .text("user")
+            .map(str::to_owned)
+            .or_else(|| install.map(|state| state.user));
+        set(&mut result, "user", json!(user));
+        if matches!(
+            crate::windows_install::password(&engine.host, &spec),
+            Ok(Some(_))
+        ) {
+            set(&mut result, "password", json!("vm.password shows it"));
+        }
+        c::rdp_args(host, port, user.as_deref()).ok_or_else(|| {
             CommandError::Failed(
                 "no Remote Desktop client is installed: install FreeRDP (xfreerdp) or Remmina"
                     .into(),
@@ -1711,6 +1747,60 @@ fn tools(engine: &mut Engine, params: &Params) -> Output {
         }
     }
     Ok(with_install(value))
+}
+
+fn install_status(engine: &mut Engine, params: &Params) -> Output {
+    use crate::windows_install::{self as w, Progress};
+    let mut bundle = open(params)?;
+    let id = bundle.spec().id;
+    let Some(state) = w::state(&bundle).map_err(CommandError::failed)? else {
+        return Ok(json!({"state": "none", "hint": "The VM has no unattended install."}));
+    };
+    engine.reap_exited();
+    let mut finished = state.finished;
+    let progress = if engine.is_running_elsewhere(&id) {
+        Progress::Unknown("The VM runs in another process, which has its guest agent.".into())
+    } else if let Some(vm) = engine.running_mut(&id) {
+        match &state.outcome {
+            Some(_) => w::progress_when_off(&state),
+            None if !vm.agent_connected().map_err(CommandError::failed)? => Progress::Setup,
+            None => match vm.guest_agent(AGENT_WAIT) {
+                Ok(mut agent) => w::read_progress(&mut agent),
+                Err(e) => Progress::Unknown(format!("The guest agent doesn't answer: {e}.")),
+            },
+        }
+    } else {
+        let progress = w::progress_when_off(&state);
+        finished |= w::finish(&mut bundle).map_err(CommandError::failed)?;
+        progress
+    };
+    w::record_outcome(&bundle, &progress).map_err(CommandError::failed)?;
+    let mut report = json!({
+        "state": progress.word(),
+        "hint": progress.hint(),
+        "user": state.user,
+        "edition": w::edition_for(bundle.spec(), &state),
+        "finished": finished,
+    });
+    if let (Progress::Failed(why), Some(fields)) = (&progress, report.as_object_mut()) {
+        fields.insert("why".into(), json!(why));
+    }
+    Ok(report)
+}
+
+fn windows_password(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let password = crate::windows_install::password(&engine.host, bundle.spec())
+        .map_err(CommandError::failed)?
+        .ok_or_else(|| {
+            CommandError::Failed(
+                "this computer's keyring has no Windows password for this VM: vmcraft makes one only for an unattended install".into(),
+            )
+        })?;
+    let user = crate::windows_install::state(&bundle)
+        .map_err(CommandError::failed)?
+        .map(|state| state.user);
+    Ok(json!({"user": user, "password": password.as_str()}))
 }
 
 /// Whether to offer virtio devices (`offered`), or say they come at the next start

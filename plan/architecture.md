@@ -1229,6 +1229,16 @@ presses Space through it every half second for 25 seconds, answering "Press any 
 boot from CD or DVD"; `vm.power-on` then sets `first_boot_done`, since booting the ISO
 again would start Setup over.
 
+Install progress (M5.6): `vm.install-status` reads the first-logon script's marker
+through the guest agent (`windows_install::read_progress`, via
+`tools_status::read_small`) while the VM runs, and records the first end seen
+(`InstallState::outcome`, `record_outcome`). `windows_install::finish`, called by
+`vm.install-status` while the VM is off and by `vm.power-on` before a fresh start,
+ejects the installer recorded at `begin` (`InstallState::installer`) from the spec and
+sets `finished`, after which `launcher::launch` makes no answer disk; it does nothing
+for a suspended VM. `vm.connect` passes the install's account to the RDP client
+(`connect::rdp_command`), never the password; `vm.password` reads it from the keyring.
+
 `engine::image_cache` (M5.2c) looks after the cached images: `list`, `move_all` (when
 the user chooses another image folder, `HostSettings::image_cache`, read by
 `Host::find_image_cache`; `Host::image_cache_default` is the folder used otherwise, kept
