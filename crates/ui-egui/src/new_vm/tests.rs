@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// A made-up Windows setup code in the product key's shape.
+const MADE_UP_CODE: &str = "ABCDE-FGHJK-LMNPQ-RSTVW-XYZ23";
+
 fn catalog() -> Value {
     let os = |id: &str, name: &str, family: &str, tpm: bool, cloud: bool, cached: bool| {
         json!({
@@ -200,16 +203,13 @@ fn windows_installs_unattended_with_a_made_or_own_password() {
     assert_eq!(arguments(&form)["edition"], "Windows 11 Enterprise");
 
     // Evaluation media: said, and no key is sent even if one was typed.
-    form.product_key = "ABCDE-FGHJK-LMNPQ-RSTVW-XYZ23".into();
+    form.product_key = MADE_UP_CODE.into();
     form.evaluation = true;
     let sent = arguments(&form);
     assert_eq!(sent["evaluation"], true);
     assert!(!sent.contains_key("product-key"));
     form.evaluation = false;
-    assert_eq!(
-        arguments(&form)["product-key"],
-        "ABCDE-FGHJK-LMNPQ-RSTVW-XYZ23"
-    );
+    assert_eq!(arguments(&form)["product-key"], MADE_UP_CODE);
     form.product_key.clear();
 
     // Turned off: Setup asks its questions.

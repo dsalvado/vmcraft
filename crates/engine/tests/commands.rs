@@ -17,6 +17,9 @@ use engine::host::Host;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
+/// A made-up Windows setup code in the product key's shape.
+const MADE_UP_CODE: &str = "ABCDE-FGHJK-LMNPQ-RSTVW-XYZ23";
+
 fn args(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
 }
@@ -298,7 +301,7 @@ fn a_catalog_windows_vm_given_its_iso_installs_unattended() {
     let both = run(
         &mut engine,
         json!({"name": "Both", "iso": "/isos/eval.iso", "evaluation": true,
-               "product-key": "ABCDE-FGHJK-LMNPQ-RSTVW-XYZ23"}),
+               "product-key": MADE_UP_CODE}),
     )
     .unwrap_err();
     assert!(both.to_string().contains("not both"), "{both}");
