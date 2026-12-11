@@ -20,10 +20,13 @@ use uuid::Uuid;
 
 pub use mac::{MacAddress, MacError};
 pub use path::{BundlePath, BundlePathError};
-pub use validate::{MAX_DISPLAYS, MAX_FORWARDS, Problem};
+pub use validate::{
+    MAX_AUTOSTART_DELAY_SECS, MAX_AUTOSTART_ORDER, MAX_DISPLAYS, MAX_FORWARDS, MAX_SHARED_FOLDERS,
+    MAX_USB_RULES, Problem,
+};
 
 /// The spec version this build writes, and the newest it can read.
-pub const SPEC_VERSION: u32 = 2;
+pub const SPEC_VERSION: u32 = 3;
 
 /// The largest spec accepted, in bytes. A real one is a few kilobytes.
 pub const MAX_SPEC_LEN: usize = 1024 * 1024;
@@ -91,6 +94,75 @@ pub struct VmSpec {
     /// them and clears this. Written only when set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub virtio_at_next_start: bool,
+    /// Started by the host agent when it starts (at host boot), if set. Written only
+    /// when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autostart: Option<Autostart>,
+    /// Folders of the host the guest sees. Written only when there are some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_folders: Vec<SharedFolder>,
+    /// USB devices of the host the VM may have, by vendor and product. Written only
+    /// when there are some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usb: Vec<UsbRule>,
+}
+
+/// Starting with the host: when, and in which order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Autostart {
+    /// Lower starts first, 0 to [`MAX_AUTOSTART_ORDER`]; VMs with the same order start
+    /// in no particular order between them.
+    #[serde(default)]
+    pub order: u32,
+    /// Seconds to wait before starting it, 0 to [`MAX_AUTOSTART_DELAY_SECS`].
+    #[serde(default)]
+    pub delay_secs: u32,
+    /// Wait for its guest agent to answer before starting the next VM.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wait_for_agent: bool,
+}
+
+/// A host folder shared with the guest. The spec says what is shared, never how: each
+/// host picks the mechanism (virtiofs on Linux hosts). The host path belongs to this
+/// host, like a CD/DVD image, so a moved VM may need it chosen again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedFolder {
+    /// The name the guest mounts it by, unique in the VM ([`is_share_name`]).
+    pub name: String,
+    /// The folder on the host: an absolute path.
+    pub host_path: String,
+    /// The guest may read but not change it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
+}
+
+/// A host USB device the VM may have: every device with this vendor and product (and
+/// serial number, when given).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsbRule {
+    /// The USB vendor id, four lowercase hex digits (`046d`).
+    pub vendor: String,
+    /// The USB product id, four lowercase hex digits.
+    pub product: String,
+    /// Only the device with this serial number, if given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    /// What people call it (the device's own name, by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Connected to the VM when it starts and whenever it is plugged in; otherwise only
+    /// when asked.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_connect: bool,
+}
+
+/// Whether `name` can name a shared folder: 1 to 32 letters, digits, '-' or '_',
+/// starting with a letter or digit (the guest mounts it by this name).
+pub fn is_share_name(name: &str) -> bool {
+    validate::is_share_name(name)
 }
 
 /// The guest operating system, used for defaults and guest-preparation profiles.

@@ -51,6 +51,8 @@ pub fn make_template(
     let tree = bundle.snapshots()?;
     let mut spec = bundle.spec().clone();
     spec.template = true;
+    // A template never starts, with the host or otherwise.
+    spec.autostart = None;
     // A template's disks are its own: its clones' chains end in it.
     let linked = spec.disks.iter().any(|d| d.base.is_some());
     if linked && !flatten {

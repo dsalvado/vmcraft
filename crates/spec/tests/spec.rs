@@ -5,8 +5,9 @@
 
 use serde_json::{Value, json};
 use spec::{
-    Arch, DiskBus, Firmware, GuestFamily, Isolation, MAX_SPEC_LEN, MachineType, NetworkAttachment,
-    NicModel, Protocol, SPEC_VERSION, SpecError, SsdReport, VmSpec,
+    Arch, Autostart, DiskBus, Firmware, GuestFamily, Isolation, MAX_SPEC_LEN, MachineType,
+    NetworkAttachment, NicModel, Protocol, SPEC_VERSION, SpecError, SsdReport, VmSpec,
+    is_share_name,
 };
 
 const V1_WINDOWS_11: &str = include_str!("data/v1-windows-11.json");
@@ -408,4 +409,132 @@ fn virtio_devices_replace_plain_ones_when_chosen() {
     linux.switch_to_virtio();
     assert!(!linux.virtio_gpu, "virtio-vga already");
     assert!(!linux.has_plain_devices());
+}
+
+const V3_LINUX_WORKSTATION: &str = include_str!("data/v3-linux-workstation.json");
+
+#[test]
+fn a_v3_spec_reads_autostart_shared_folders_and_usb() {
+    let spec = VmSpec::from_json(V3_LINUX_WORKSTATION).unwrap();
+    assert_eq!(
+        spec.autostart,
+        Some(Autostart {
+            order: 2,
+            delay_secs: 30,
+            wait_for_agent: true
+        })
+    );
+    assert_eq!(spec.shared_folders.len(), 2);
+    assert_eq!(spec.shared_folders[0].name, "projects");
+    assert!(!spec.shared_folders[0].read_only);
+    assert!(spec.shared_folders[1].read_only);
+    assert_eq!(
+        (spec.usb[0].vendor.as_str(), spec.usb[0].product.as_str()),
+        ("046d", "c52b")
+    );
+    assert!(spec.usb[0].auto_connect && !spec.usb[1].auto_connect);
+    assert_eq!(spec.usb[1].serial.as_deref(), Some("4C530001231020115142"));
+    // Written back the same.
+    let again = VmSpec::from_json(&spec.to_json().unwrap()).unwrap();
+    assert_eq!(again, spec);
+}
+
+#[test]
+fn older_specs_have_no_autostart_shared_folders_or_usb_and_write_none() {
+    for text in [V1_WINDOWS_11, V2_LINUX_SERVER] {
+        let spec = VmSpec::from_json(text).unwrap();
+        assert_eq!(spec.spec_version, 3);
+        assert!(spec.autostart.is_none() && spec.shared_folders.is_empty() && spec.usb.is_empty());
+        let written = spec.to_json().unwrap();
+        for field in ["autostart", "shared_folders", "\"usb\""] {
+            assert!(!written.contains(field), "{field} in {written}");
+        }
+    }
+}
+
+#[test]
+fn autostart_is_bounded_and_never_on_a_template() {
+    let fields = problem_fields(read_changed(|v| {
+        v["autostart"] = json!({"order": 1000, "delay_secs": 3601});
+        v["template"] = json!(true);
+    }));
+    assert_eq!(
+        fields,
+        ["autostart.order", "autostart.delay_secs", "autostart"]
+    );
+    let spec = read_changed(|v| v["autostart"] = json!({})).unwrap();
+    assert_eq!(
+        spec.autostart,
+        Some(Autostart {
+            order: 0,
+            delay_secs: 0,
+            wait_for_agent: false
+        })
+    );
+    assert!(read_changed(|v| v["autostart"] = json!({"when": "boot"})).is_err());
+}
+
+#[test]
+fn shared_folders_need_good_names_and_absolute_paths() {
+    let folder = |name: &str, path: &str| json!({"name": name, "host_path": path});
+    let fields = problem_fields(read_changed(|v| {
+        v["shared_folders"] = json!([
+            folder("ok", "/srv/ok"),
+            folder("OK", "/srv/other"),
+            folder("-dash", "/srv/a"),
+            folder("has space", "/srv/b"),
+            folder(&"n".repeat(33), "/srv/c"),
+            folder("rel", "relative/path"),
+            folder("up", "/srv/../etc"),
+            folder("ctl", "/srv/a\nb"),
+            folder("win", "C:\\Users\\someone\\Shared"),
+            folder("win2", "C:relative"),
+        ]);
+    }));
+    assert_eq!(
+        fields,
+        [
+            "shared_folders[1].name",
+            "shared_folders[2].name",
+            "shared_folders[3].name",
+            "shared_folders[4].name",
+            "shared_folders[5].host_path",
+            "shared_folders[6].host_path",
+            "shared_folders[7].host_path",
+            "shared_folders[9].host_path",
+        ]
+    );
+    let many: Vec<Value> = (0..17).map(|i| folder(&format!("f{i}"), "/srv")).collect();
+    assert_eq!(
+        problem_fields(read_changed(|v| v["shared_folders"] = json!(many))),
+        ["shared_folders"]
+    );
+    assert!(is_share_name("Media_RO") && !is_share_name("_x") && !is_share_name(""));
+}
+
+#[test]
+fn usb_rules_need_hex_ids_and_are_unique() {
+    let fields = problem_fields(read_changed(|v| {
+        v["usb"] = json!([
+            {"vendor": "046d", "product": "c52b"},
+            {"vendor": "046D", "product": "c52b"},
+            {"vendor": "46d", "product": "zzzz"},
+            {"vendor": "046d", "product": "c52b"},
+            {"vendor": "046d", "product": "c52b", "serial": "has space"},
+            {"vendor": "046d", "product": "c52b", "serial": "ABC"},
+            {"vendor": "0781", "product": "5581", "label": " "},
+        ]);
+    }));
+    assert_eq!(
+        fields,
+        [
+            "usb[1].vendor",
+            "usb[2].vendor",
+            "usb[2].product",
+            "usb[3]",
+            "usb[4].serial",
+            "usb[6].label",
+        ]
+    );
+    assert!(read_changed(|v| v["usb"] = json!([{"vendor": "046d"}])).is_err());
 }

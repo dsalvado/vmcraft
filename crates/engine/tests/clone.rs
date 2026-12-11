@@ -92,6 +92,27 @@ fn active(root: &Path) -> PathBuf {
 #[test]
 fn a_clone_gets_its_own_identity_and_a_fresh_tpm() {
     let mut lab = Lab::new(true);
+    // Host integration (spec 3): autostart isn't cloned; folders and USB rules are.
+    let mut source = Bundle::open(&lab.source).unwrap();
+    let mut spec = source.spec().clone();
+    spec.autostart = Some(spec::Autostart {
+        order: 1,
+        delay_secs: 0,
+        wait_for_agent: false,
+    });
+    spec.shared_folders = vec![spec::SharedFolder {
+        name: "projects".into(),
+        host_path: "/srv/projects".into(),
+        read_only: false,
+    }];
+    spec.usb = vec![spec::UsbRule {
+        vendor: "046d".into(),
+        product: "c52b".into(),
+        serial: None,
+        label: None,
+        auto_connect: true,
+    }];
+    source.save_spec(spec).unwrap();
     lab.run("vm.snapshot", json!({"bundle": lab.source}))
         .unwrap();
     let cloned = lab.clone(json!({})).unwrap();
@@ -103,6 +124,9 @@ fn a_clone_gets_its_own_identity_and_a_fresh_tpm() {
     let source = Bundle::open(&lab.source).unwrap();
     let clone = Bundle::open(&root).unwrap();
     assert_ne!(clone.spec().id, source.spec().id);
+    assert!(source.spec().autostart.is_some() && clone.spec().autostart.is_none());
+    assert_eq!(clone.spec().shared_folders, source.spec().shared_folders);
+    assert_eq!(clone.spec().usb, source.spec().usb);
     assert_eq!(cloned["id"], json!(clone.spec().id));
     assert_ne!(clone.spec().nics[0].mac, source.spec().nics[0].mac);
     assert_eq!(clone.spec().memory_mib, source.spec().memory_mib);
@@ -138,6 +162,20 @@ fn a_clone_gets_its_own_identity_and_a_fresh_tpm() {
         Err(CommandError::Failed(_))
     ));
     Bundle::open(Path::new(named["bundle"].as_str().unwrap())).unwrap();
+
+    // A template never starts with the host either.
+    let mut named_bundle = Bundle::open(Path::new(named["bundle"].as_str().unwrap())).unwrap();
+    let mut spec = named_bundle.spec().clone();
+    spec.autostart = Some(spec::Autostart {
+        order: 0,
+        delay_secs: 0,
+        wait_for_agent: false,
+    });
+    named_bundle.save_spec(spec).unwrap();
+    lab.run("vm.make-template", json!({"bundle": named["bundle"]}))
+        .unwrap();
+    let template = Bundle::open(Path::new(named["bundle"].as_str().unwrap())).unwrap();
+    assert!(template.spec().template && template.spec().autostart.is_none());
 }
 
 #[test]

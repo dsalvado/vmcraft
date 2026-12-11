@@ -1284,3 +1284,9 @@ original deleted. `restore` checks the image before moving it, since a backup ma
 changed. A chosen folder that is missing (`Host::image_cache_chosen` and not a folder)
 makes `catalog.download` and `catalog.restore-image` fail with a message rather than
 fill the home folder. VMs copy their image at creation, so none of this touches a VM.
+
+Host integration in the spec (M6.1): spec version 3 adds `autostart`, `shared_folders`
+and `usb`, all optional and written only when used, checked in `spec::validate`
+(`check_host_integration`). They record intent only (a folder by host path and name, a
+device by vendor:product), so each host chooses the mechanism. `upgrade::v2_to_v3`
+changes only the number. `template::make` and `clone::cloned_spec` clear `autostart`.

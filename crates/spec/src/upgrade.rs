@@ -37,6 +37,7 @@ pub(crate) fn to_current(mut value: Value) -> Result<Value, SpecError> {
 fn step(from: u64, value: Value) -> Result<Value, SpecError> {
     match from {
         1 => Ok(v1_to_v2(value)),
+        2 => Ok(v2_to_v3(value)),
         _ => Err(SpecError::UnknownVersion { found: from }),
     }
 }
@@ -59,6 +60,15 @@ fn v1_to_v2(mut value: Value) -> Value {
     }
     if let Some(object) = value.as_object_mut() {
         object.insert("spec_version".into(), Value::from(2));
+    }
+    value
+}
+
+/// Version 3 adds autostart, shared folders and USB rules, all optional: a version 2
+/// spec has none, so only the version changes.
+fn v2_to_v3(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("spec_version".into(), Value::from(3));
     }
     value
 }
@@ -98,7 +108,7 @@ mod tests {
             {"id": "d", "network": "odd"}
         ]});
         let v2 = to_current(v1).unwrap();
-        assert_eq!(v2["spec_version"], 2);
+        assert_eq!(v2["spec_version"], SPEC_VERSION);
         assert_eq!(
             v2["nics"][0]["network"],
             json!({"mode": "bridged", "network": "bridged"})
@@ -109,6 +119,15 @@ mod tests {
         );
         assert_eq!(v2["nics"][2]["network"], json!({"mode": "nat"}));
         assert_eq!(v2["nics"][3]["network"], "odd");
+    }
+
+    #[test]
+    fn version_2_gains_only_its_number() {
+        let v2 = json!({"spec_version": 2, "name": "x", "nics": []});
+        assert_eq!(
+            to_current(v2),
+            Ok(json!({"spec_version": 3, "name": "x", "nics": []}))
+        );
     }
 
     #[test]

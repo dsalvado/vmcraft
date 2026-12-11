@@ -200,12 +200,15 @@ fn make(
 }
 
 /// The clone's spec: the source's settings with a new id, name and MAC addresses, each
-/// disk an image named after its id, and no template flag.
+/// disk an image named after its id, no template flag, and no autostart (a clone
+/// starting with the host unasked would be a surprise; its shared folders and USB
+/// rules are kept).
 fn cloned_spec(source: &VmSpec, name: &str) -> Result<VmSpec, SnapshotError> {
     let mut spec = source.clone();
     spec.id = Uuid::new_v4();
     name.clone_into(&mut spec.name);
     spec.template = false;
+    spec.autostart = None;
     for disk in &mut spec.disks {
         let file = format!("{}.qcow2", disk.id);
         disk.file = BundlePath::new(&match disk.file.as_str().rsplit_once('/') {

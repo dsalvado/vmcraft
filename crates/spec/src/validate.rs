@@ -17,7 +17,16 @@ pub const MAX_NICS: usize = 16;
 pub const MAX_FORWARDS: usize = 64;
 /// The most displays (heads) a VM has.
 pub const MAX_DISPLAYS: u8 = 4;
+/// The most shared folders a VM has.
+pub const MAX_SHARED_FOLDERS: usize = 16;
+/// The most USB rules a VM has.
+pub const MAX_USB_RULES: usize = 32;
+/// The largest autostart order.
+pub const MAX_AUTOSTART_ORDER: u32 = 999;
+/// The longest autostart delay: an hour.
+pub const MAX_AUTOSTART_DELAY_SECS: u32 = 3600;
 const MAX_ID_LEN: usize = 32;
+const MAX_SERIAL_LEN: usize = 126;
 const MAX_HOST_PATH_LEN: usize = 4096;
 /// Device ids vmcraft gives devices of its own (the SCSI controller).
 const RESERVED_IDS: &[&str] = &["scsi0"];
@@ -115,7 +124,130 @@ pub(crate) fn problems(spec: &VmSpec) -> Vec<Problem> {
     }
 
     check_devices(&mut p, spec);
+    check_host_integration(&mut p, spec);
     p.0
+}
+
+/// Autostart, shared folders and USB rules.
+fn check_host_integration(p: &mut Problems, spec: &VmSpec) {
+    if let Some(autostart) = &spec.autostart {
+        if autostart.order > MAX_AUTOSTART_ORDER {
+            p.add(
+                "autostart.order",
+                format!("must be 0 to {MAX_AUTOSTART_ORDER}"),
+            );
+        }
+        if autostart.delay_secs > MAX_AUTOSTART_DELAY_SECS {
+            p.add(
+                "autostart.delay_secs",
+                format!("must be 0 to {MAX_AUTOSTART_DELAY_SECS} seconds"),
+            );
+        }
+        if spec.template {
+            p.add("autostart", "a template is never started");
+        }
+    }
+
+    if spec.shared_folders.len() > MAX_SHARED_FOLDERS {
+        p.add(
+            "shared_folders",
+            format!("at most {MAX_SHARED_FOLDERS} shared folders"),
+        );
+    }
+    let mut names = HashSet::new();
+    for (i, folder) in spec.shared_folders.iter().enumerate() {
+        if !is_share_name(&folder.name) {
+            p.add(
+                format!("shared_folders[{i}].name"),
+                format!("must be 1 to {MAX_ID_LEN} letters, digits, '-' or '_', starting with a letter or digit"),
+            );
+        } else if !names.insert(folder.name.to_ascii_lowercase()) {
+            p.add(
+                format!("shared_folders[{i}].name"),
+                format!("another shared folder is named {:?}", folder.name),
+            );
+        }
+        if !is_absolute_host_path(&folder.host_path) {
+            p.add(
+                format!("shared_folders[{i}].host_path"),
+                "must be an absolute path of at most 4096 bytes without control characters",
+            );
+        }
+    }
+
+    if spec.usb.len() > MAX_USB_RULES {
+        p.add("usb", format!("at most {MAX_USB_RULES} USB devices"));
+    }
+    let mut rules = HashSet::new();
+    for (i, rule) in spec.usb.iter().enumerate() {
+        for (field, id) in [("vendor", &rule.vendor), ("product", &rule.product)] {
+            if !is_usb_id(id) {
+                p.add(
+                    format!("usb[{i}].{field}"),
+                    "must be four lowercase hex digits, such as 046d",
+                );
+            }
+        }
+        if let Some(serial) = &rule.serial
+            && (serial.is_empty()
+                || serial.len() > MAX_SERIAL_LEN
+                || !serial.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            p.add(
+                format!("usb[{i}].serial"),
+                format!("must be 1 to {MAX_SERIAL_LEN} printable characters without spaces"),
+            );
+        }
+        if let Some(label) = &rule.label
+            && (label.trim().is_empty()
+                || label.chars().count() > MAX_NAME_CHARS
+                || label.chars().any(char::is_control))
+        {
+            p.add(
+                format!("usb[{i}].label"),
+                format!("must be 1 to {MAX_NAME_CHARS} characters without control characters"),
+            );
+        }
+        if !rules.insert((&rule.vendor, &rule.product, &rule.serial)) {
+            p.add(format!("usb[{i}]"), "another rule names the same device");
+        }
+    }
+}
+
+/// A shared folder's name: 1 to 32 ASCII letters, digits, '-' or '_', starting with a
+/// letter or digit.
+pub(crate) fn is_share_name(name: &str) -> bool {
+    (1..=MAX_ID_LEN).contains(&name.len())
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// An absolute path on some host: `/...` (Linux, macOS) or `C:\...` (Windows), at most
+/// 4096 bytes, no control characters, no `..` part.
+fn is_absolute_host_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let posix = path.starts_with('/');
+    let windows = bytes.len() >= 3
+        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && bytes.get(2) == Some(&b'\\');
+    (posix || windows)
+        && path.len() <= MAX_HOST_PATH_LEN
+        && !path.chars().any(char::is_control)
+        && !path.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// Four lowercase hex digits.
+fn is_usb_id(id: &str) -> bool {
+    id.len() == 4
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn check_name(p: &mut Problems, name: &str) {

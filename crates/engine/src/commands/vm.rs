@@ -927,6 +927,9 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         tools_at_start: windows_virtio,
         virtio_gpu: false,
         virtio_at_next_start: false,
+        autostart: None,
+        shared_folders: Vec::new(),
+        usb: Vec::new(),
     };
 
     // The folder is made when missing, such as the New VM form's default (~/vmcraft).
