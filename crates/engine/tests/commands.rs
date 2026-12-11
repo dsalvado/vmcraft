@@ -267,6 +267,21 @@ fn a_catalog_windows_vm_given_its_iso_installs_unattended() {
     let spec = on_bundle("vm.info").unwrap()["spec"].clone();
     assert!(spec["cdroms"][0].get("image").is_none(), "{spec}");
 
+    // The user's own password is kept instead of a new one.
+    let own = run(
+        &mut engine,
+        json!({"name": "Own", "iso": "/isos/win11.iso", "password": "My own pass 1!"}),
+    )
+    .unwrap();
+    let shown = registry
+        .run(
+            &mut engine,
+            "vm.password",
+            &args(json!({"bundle": own["bundle"]})),
+        )
+        .unwrap();
+    assert_eq!(shown["password"], "My own pass 1!");
+
     // Turned off, or no iso: no install. Its options alone are refused.
     let plain = run(
         &mut engine,
@@ -281,6 +296,7 @@ fn a_catalog_windows_vm_given_its_iso_installs_unattended() {
         json!({"name": "B", "unattended": true}),
         json!({"name": "C", "iso": "/isos/win11.iso", "guest-user": "bad name!"}),
         json!({"name": "D", "os": "debian-13", "iso": "/isos/d.iso", "unattended": true}),
+        json!({"name": "E", "password": "x"}),
     ] {
         assert!(run(&mut engine, refused.clone()).is_err(), "{refused}");
     }

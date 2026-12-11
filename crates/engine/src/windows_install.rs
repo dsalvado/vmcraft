@@ -162,6 +162,12 @@ fn product_key_name(spec: &VmSpec) -> String {
 /// Makes a new password for the VM's account and keeps it in the keyring.
 pub fn new_password(host: &Host, spec: &VmSpec) -> Result<Zeroizing<String>, WindowsInstallError> {
     let password = unattend::generate_password()?;
+    keep_password(host, spec, &password)?;
+    Ok(password)
+}
+
+/// Keeps `password` in the keyring as the VM's Windows password.
+fn keep_password(host: &Host, spec: &VmSpec, password: &str) -> Result<(), WindowsInstallError> {
     host.secrets.store()?.set(
         &secret_name(spec),
         &format!(
@@ -169,9 +175,9 @@ pub fn new_password(host: &Host, spec: &VmSpec) -> Result<Zeroizing<String>, Win
             vm_core::branding::DISPLAY_NAME,
             spec.name
         ),
-        &password,
+        password,
     )?;
-    Ok(password)
+    Ok(())
 }
 
 /// The VM's Windows password, if one was made.
@@ -462,12 +468,13 @@ impl InstallState {
 }
 
 /// Starts an unattended install for the VM in `bundle`: checks the answers can be
-/// written, makes the account's password, keeps it (and any product key) in the
-/// keyring, and records the install in the bundle.
+/// written, keeps the account's password (`own`, the user's, else a new one) and any
+/// product key in the keyring, and records the install in the bundle.
 pub fn begin(
     host: &Host,
     bundle: &Bundle,
     choices: &Choices,
+    own: Option<Zeroizing<String>>,
 ) -> Result<InstallState, WindowsInstallError> {
     let spec = bundle.spec();
     let user = choices.user.clone().unwrap_or_else(default_user);
@@ -476,9 +483,12 @@ pub fn begin(
         ..choices.clone()
     };
     // Checks every answer before anything is kept.
-    let password = unattend::generate_password()?;
-    answer_files(&answers(host, spec, &settled, password)?)?;
-    new_password(host, spec)?;
+    let password = match own {
+        Some(own) => own,
+        None => unattend::generate_password()?,
+    };
+    answer_files(&answers(host, spec, &settled, password.clone())?)?;
+    keep_password(host, spec, &password)?;
     if let Some(key) = &choices.product_key {
         host.secrets.store()?.set(
             &product_key_name(spec),

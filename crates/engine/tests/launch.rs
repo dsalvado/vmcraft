@@ -689,7 +689,7 @@ fn an_install_gets_its_answer_disk_and_first_boot_key_presses() {
         user: Some("tester".into()),
         ..Default::default()
     };
-    windows_install::begin(&host, &bundle, &choices).unwrap();
+    windows_install::begin(&host, &bundle, &choices, None).unwrap();
 
     let keys_connected = |vm: &mut launcher::RunningVm| {
         let chardevs = vm.qmp().execute_raw("query-chardev", json!({})).unwrap();

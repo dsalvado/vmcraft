@@ -228,7 +228,7 @@ pub enum Open {
     Confirm(Confirm),
     Settings(NetworkSettings),
     Editor(NetworkEditor),
-    NewVm(NewVmForm),
+    NewVm(Box<NewVmForm>),
 }
 
 impl Vmcraft {
@@ -772,7 +772,15 @@ impl Vmcraft {
             Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Settings(dialog)) => dialog.show(ui),
             Some(Open::Editor(dialog)) => dialog.show(ui),
-            Some(Open::NewVm(dialog)) => dialog.show(ui),
+            Some(Open::NewVm(dialog)) => {
+                let answer = dialog.show(ui);
+                // The wizard's own requests: a download and its progress.
+                if let Some((id, arguments)) = dialog.take_request() {
+                    let result = self.backend.run(&id, &arguments);
+                    dialog.answer(&id, result);
+                }
+                answer
+            }
         };
         if let Some(answer) = answer {
             self.finish(answer);
@@ -878,7 +886,8 @@ impl Vmcraft {
                 self.back_to_manager = false;
                 self.back_to_editor = false;
                 let info = self.backend.run("host.info", &Map::new());
-                self.dialog = Some(Open::NewVm(NewVmForm::new(info)));
+                let catalog = self.backend.run("catalog.list", &Map::new());
+                self.dialog = Some(Open::NewVm(Box::new(NewVmForm::new(info, catalog))));
             }
             "edit.network-editor" => {
                 self.back_to_manager = false;

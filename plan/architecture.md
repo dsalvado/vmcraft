@@ -90,6 +90,16 @@ it over the REST API later.
   `host.info`, because the web build can't see the host. cloud-init is opt-in: the
   checkbox appears only for a disk image and a non-Windows guest, and is off until
   ticked. A refused request brings the form back as it was; a made VM opens in its tab.
+  M5.7 makes it a wizard (`Mode::{Typical, Custom}`, `Page::{Kind, System, Source,
+  Account, Hardware, Summary}`; Hardware only in Custom). It is given `catalog.list` with
+  `host.info` when opened, and never calls the backend itself: `take_request` hands the
+  app one command (`catalog.download`, `catalog.cancel-download`, or `catalog.downloads`
+  every second while the chosen image downloads, timed with egui's input time so the
+  web build works too) and the app passes the reply to `answer`. Choosing a catalog OS
+  fills its defaults (and the name, unless the user typed one); a catalog cloud image
+  sends `cloud-init` either way, a Windows ISO sends `unattended`, and the account page's
+  own password goes as `password` (kept in a `Secret` that is wiped on drop and prints as
+  `***`). Picking a footer button closes a craft dialog, so Back and Next reopen it.
 
 ## Library
 

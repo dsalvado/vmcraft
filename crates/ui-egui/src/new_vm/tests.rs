@@ -1,0 +1,255 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use super::*;
+
+fn catalog() -> Value {
+    let os = |id: &str, name: &str, family: &str, tpm: bool, cloud: bool, cached: bool| {
+        json!({
+            "id": id, "name": name, "family": family,
+            "defaults": {"cpus": 4, "memory-mib": 4096, "disk-gib": 80, "tpm": tpm},
+            "cloud_image": if cloud { json!({"url": "https://example.org/x.qcow2"}) } else { Value::Null },
+            "cached": if cached { json!("/cache/x.qcow2") } else { Value::Null },
+        })
+    };
+    json!({"oses": [
+        os("debian-13", "Debian 13", "linux", false, true, false),
+        os("fedora-45", "Fedora 45", "linux", false, true, true),
+        os("windows-11", "Windows 11", "windows", true, false, false),
+        os("freebsd-15", "FreeBSD 15", "bsd", false, true, false),
+    ]})
+}
+
+fn info() -> Value {
+    json!({"vm_folder": "/home/someone/vmcraft", "guest_user": "someone",
+           "swtpm": "/usr/bin/swtpm", "qemu_img": "/usr/bin/qemu-img",
+           "virtio_win": {"version": "0.1.285"}})
+}
+
+fn form() -> NewVmForm {
+    NewVmForm::new(Ok(info()), Ok(catalog()))
+}
+
+fn arguments(form: &NewVmForm) -> Map<String, Value> {
+    match form.accept() {
+        Ok(Outcome::Run { id, arguments }) if id == "vm.create" => arguments,
+        other => panic!("vm.create, not {other:?}"),
+    }
+}
+
+#[test]
+fn defaults_come_from_the_host_and_the_catalog() {
+    let form = form();
+    assert_eq!(form.folder, "/home/someone/vmcraft");
+    assert_eq!(form.default_user, "someone");
+    assert_eq!(form.catalog.len(), 4);
+    assert_eq!(form.page, Page::Kind);
+    assert!(form.host_notes().is_empty(), "{:?}", form.host_notes());
+    let fedora = form.catalog.iter().find(|os| os.id == "fedora-45").unwrap();
+    assert!(fedora.cloud_image && fedora.cached);
+    assert!(!form.cloud_init, "nothing assumed before an OS is chosen");
+
+    // What the host lacks is said up front.
+    let bare = NewVmForm::new(Ok(json!({})), Err("down".into()));
+    let notes = bare.host_notes().join(" ");
+    for lacking in ["qemu-img", "virtio-win", "swtpm", "down"] {
+        assert!(notes.contains(lacking), "{notes}");
+    }
+}
+
+#[test]
+fn typical_skips_the_hardware_page_and_custom_has_it() {
+    let mut form = form();
+    assert!(!form.pages().contains(&Page::Hardware));
+    form.mode = Mode::Custom;
+    assert_eq!(
+        form.pages(),
+        [
+            Page::Kind,
+            Page::System,
+            Page::Source,
+            Page::Account,
+            Page::Hardware,
+            Page::Summary
+        ]
+    );
+    form.go_next().unwrap();
+    assert_eq!(form.page, Page::System);
+    form.back();
+    form.back();
+    assert_eq!(form.page, Page::Kind, "no page before the first");
+}
+
+#[test]
+fn a_catalog_cloud_image_is_downloaded_here_then_made() {
+    let mut form = form();
+    form.choose("debian-13");
+    assert_eq!(
+        (form.source, form.cloud_init, form.name.as_str()),
+        (Source::CloudImage, true, "Debian 13")
+    );
+    assert_eq!(
+        (form.memory_mib.as_str(), form.disk_gib.as_str()),
+        ("4096", "80")
+    );
+    form.page = Page::Source;
+    assert!(form.check(Page::Source).unwrap_err().contains("Download"));
+    assert!(form.watching());
+
+    // The Download button asks for it; the progress comes back from the app.
+    form.ask("catalog.download");
+    let (id, sent) = form.take_request().unwrap();
+    assert_eq!(
+        (id.as_str(), &sent["os"]),
+        ("catalog.download", &json!("debian-13"))
+    );
+    assert!(form.take_request().is_none(), "asked once");
+    form.answer(
+        "catalog.downloads",
+        Ok(json!({"downloads": [
+            {"os": "fedora-45", "state": "done"},
+            {"os": "debian-13", "state": "downloading", "done": 50 << 20, "total": 200 << 20},
+        ]})),
+    );
+    let download = form.download.clone().unwrap();
+    assert_eq!(download.fraction(), Some(0.25));
+    assert!(download.sentence().contains("50 of 200 MiB"));
+    form.answer(
+        "catalog.downloads",
+        Ok(json!({"downloads": [{"os": "debian-13", "state": "done", "path": "/c/d"}]})),
+    );
+    assert!(form.chosen().unwrap().cached);
+    assert!(!form.watching());
+    form.check(Page::Source).unwrap();
+
+    let sent = arguments(&form);
+    assert_eq!(sent["os"], "debian-13");
+    assert_eq!(sent["cloud-init"], true);
+    assert!(!sent.contains_key("guest") && !sent.contains_key("iso"));
+    assert!(!sent.contains_key("guest-user"), "the host's own name");
+    form.guest_user = "tester".into();
+    assert_eq!(arguments(&form)["guest-user"], "tester");
+    // Turned off: said, since the catalog turns it on by default.
+    form.cloud_init = false;
+    let sent = arguments(&form);
+    assert_eq!(sent["cloud-init"], false);
+    assert!(!sent.contains_key("guest-user"));
+}
+
+#[test]
+fn a_failed_download_is_said() {
+    let mut form = form();
+    form.choose("freebsd-15");
+    form.answer("catalog.download", Err("no network".into()));
+    let download = form.download.clone().unwrap();
+    assert!(!download.running());
+    assert!(download.sentence().contains("no network"));
+    // Another OS's progress isn't taken for this one's.
+    form.answer(
+        "catalog.download",
+        Ok(json!({"os": "debian-13", "state": "downloading"})),
+    );
+    assert_eq!(form.download.unwrap().os, "freebsd-15");
+}
+
+#[test]
+fn a_linux_live_iso_can_run_without_a_disk() {
+    let mut form = form();
+    form.choose("debian-13");
+    form.source = Source::Installer;
+    assert!(form.check(Page::Source).unwrap_err().contains("ISO"));
+    form.image = "/isos/debian-live.iso".into();
+    form.no_disk = true;
+    let sent = arguments(&form);
+    assert_eq!(
+        (&sent["iso"], &sent["disk-gib"]),
+        (&json!("/isos/debian-live.iso"), &json!(0))
+    );
+    assert!(!sent.contains_key("cloud-init") || sent["cloud-init"] == false);
+    assert!(form.summary()[1].contains("no disk"));
+    assert!(!form.sets_up_account());
+}
+
+#[test]
+fn windows_installs_unattended_with_a_made_or_own_password() {
+    let mut form = form();
+    form.choose("windows-11");
+    assert_eq!(
+        (form.source, form.unattended, form.tpm),
+        (Source::Installer, true, true)
+    );
+    form.image = "/isos/win11.iso".into();
+    let sent = arguments(&form);
+    assert_eq!(
+        (&sent["iso"], &sent["unattended"], &sent["tpm"]),
+        (&json!("/isos/win11.iso"), &json!(true), &json!(true))
+    );
+    assert!(!sent.contains_key("password"), "made by vmcraft");
+    assert!(form.summary().join(" ").contains("keyring"));
+
+    form.own_password = true;
+    assert!(form.check(Page::Account).unwrap_err().contains("password"));
+    form.password = Secret(Zeroizing::new("My own pass 1!".into()));
+    assert_eq!(arguments(&form)["password"], "My own pass 1!");
+    assert_eq!(format!("{:?}", form.password), "\"***\"");
+    assert!(!format!("{form:?}").contains("My own pass"));
+
+    // Edition and key only in Custom.
+    form.edition = "Windows 11 Enterprise".into();
+    assert!(!arguments(&form).contains_key("edition"));
+    form.mode = Mode::Custom;
+    assert_eq!(arguments(&form)["edition"], "Windows 11 Enterprise");
+
+    // Turned off: Setup asks its questions.
+    form.unattended = false;
+    let sent = arguments(&form);
+    assert_eq!(sent["unattended"], false);
+    assert!(!sent.contains_key("password") && !sent.contains_key("edition"));
+    assert!(form.windows_note().unwrap().contains("Load driver"));
+
+    // Without swtpm, Windows 11 can't be chosen.
+    let mut bare = NewVmForm::new(Ok(json!({"qemu_img": "/q"})), Ok(catalog()));
+    bare.choose("windows-11");
+    assert!(bare.check(Page::System).unwrap_err().contains("swtpm"));
+}
+
+#[test]
+fn another_os_starts_as_before() {
+    let mut form = form();
+    form.name = "Mine".into();
+    form.choose("");
+    assert_eq!(form.source, Source::Empty);
+    assert_eq!(
+        arguments(&form),
+        *json!({"name": "Mine", "folder": "/home/someone/vmcraft", "guest": "linux",
+                "memory-mib": 2048, "cpus": 2, "disk-gib": 64})
+        .as_object()
+        .unwrap()
+    );
+    form.source = Source::DiskImage;
+    assert!(form.accept().unwrap_err().contains("disk image"));
+    form.image = "/images/debian.qcow2".into();
+    form.cloud_init = true;
+    let sent = arguments(&form);
+    assert_eq!(
+        (&sent["disk-image"], &sent["cloud-init"]),
+        (&json!("/images/debian.qcow2"), &json!(true))
+    );
+    form.guest = "windows".into();
+    assert!(!arguments(&form).contains_key("cloud-init"));
+    form.memory_mib = "lots".into();
+    assert!(form.accept().unwrap_err().contains("memory"));
+    form.memory_mib = "2048".into();
+    form.name = " ".into();
+    assert!(form.accept().unwrap_err().contains("name"));
+}
+
+#[test]
+fn choosing_another_os_renames_only_a_name_it_gave() {
+    let mut form = form();
+    form.choose("debian-13");
+    form.choose("fedora-45");
+    assert_eq!(form.name, "Fedora 45");
+    form.name = "My box".into();
+    form.choose("debian-13");
+    assert_eq!(form.name, "My box");
+}

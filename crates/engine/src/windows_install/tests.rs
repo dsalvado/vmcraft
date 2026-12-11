@@ -161,7 +161,7 @@ fn an_install_is_recorded_without_secrets_and_its_disk_made_from_the_keyring() {
         product_key: Some("ABCDE-FGHIJ-KLMNO-PQRST-UVWXY".into()),
         ..Choices::default()
     };
-    let begun = begin(&host, &bundle, &choices).unwrap();
+    let begun = begin(&host, &bundle, &choices, None).unwrap();
     assert_eq!(state(&bundle).unwrap().as_ref(), Some(&begun));
     assert_eq!(begun.user, "tester");
     assert!(begun.product_key && !begun.first_boot_done);
@@ -215,7 +215,7 @@ fn a_bad_choice_records_nothing() {
         user: Some("bad name!".into()),
         ..Choices::default()
     };
-    assert!(begin(&host, &bundle, &choices).is_err());
+    assert!(begin(&host, &bundle, &choices, None).is_err());
     assert_eq!(state(&bundle).unwrap(), None);
     assert_eq!(password(&host, bundle.spec()).unwrap(), None);
 }
@@ -270,7 +270,7 @@ fn an_ended_install_is_recorded_then_finished_once() {
         user: Some("tester".into()),
         ..Choices::default()
     };
-    let begun = begin(&host, &bundle, &choices).unwrap();
+    let begun = begin(&host, &bundle, &choices, None).unwrap();
     assert_eq!(begun.installer.as_deref(), Some("/isos/win11.iso"));
     assert_eq!(progress_when_off(&begun), Progress::NotStarted);
     // Nothing to finish before it ends.

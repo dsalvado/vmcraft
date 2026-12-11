@@ -204,6 +204,11 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         "With unattended, your product key (kept in your keyring); by default Microsoft's published setup key for the edition, which installs it unactivated.",
     ),
     ParamSpec::optional(
+        "password",
+        ParamKind::Text { max_len: 127 },
+        "With unattended, the account's password (kept in your keyring); by default a new random one.",
+    ),
+    ParamSpec::optional(
         "ui-language",
         ParamKind::Text { max_len: 20 },
         "With unattended, Setup's language, one the ISO has (such as en-US, the default).",
@@ -786,12 +791,12 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
                 "an unattended install needs the Windows iso to install from".into(),
             ));
         }
-    } else if ["edition", "product-key", "ui-language"]
+    } else if ["edition", "product-key", "password", "ui-language"]
         .iter()
         .any(|name| params.text(name).is_some())
     {
         return Err(CommandError::Failed(
-            "edition, product-key and ui-language are for an unattended install: give unattended too"
+            "edition, product-key, password and ui-language are for an unattended install: give unattended too"
                 .into(),
         ));
     }
@@ -926,8 +931,15 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         let begun = crate::cmdline::answer_drive(bundle.spec())
             .map_err(|why| CommandError::Failed(format!("no unattended install: {why}")))
             .and_then(|_| {
-                crate::windows_install::begin(&engine.host, &bundle, &unattended_choices)
-                    .map_err(CommandError::failed)
+                crate::windows_install::begin(
+                    &engine.host,
+                    &bundle,
+                    &unattended_choices,
+                    params
+                        .text("password")
+                        .map(|own| zeroize::Zeroizing::new(own.to_owned())),
+                )
+                .map_err(CommandError::failed)
             });
         match begun {
             Ok(state) => Some(state),
