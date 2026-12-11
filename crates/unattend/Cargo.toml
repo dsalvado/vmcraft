@@ -12,7 +12,6 @@ publish.workspace = true
 layer = "low"
 
 [dependencies]
-base64.workspace = true
 getrandom.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true

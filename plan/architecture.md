@@ -1235,8 +1235,9 @@ start fails), and attaches it read-only as `answer_cd` on the SATA port after th
 tools drive (`cmdline::answer_drive`; refused on Arm and when no port is left). The
 record outlives a suspend, so a resume gets the same devices. On the first boot only
 (never a resume), `cmdline` adds a second QMP monitor (`keys.sock`) and a thread
-presses Space through it every half second for 25 seconds, answering "Press any key to
-boot from CD or DVD"; `vm.power-on` then sets `first_boot_done`, since booting the ISO
+presses Enter through it every half second for 25 seconds, answering "Press any key to
+boot from CD or DVD" and, on Windows Server's media, Windows Boot Manager's menu (any
+other key stops its countdown; M5.9); `vm.power-on` then sets `first_boot_done`, since booting the ISO
 again would start Setup over.
 
 Install progress (M5.6): `vm.install-status` reads the first-logon script's marker
@@ -1261,6 +1262,15 @@ generalized source: an `InstallState` with `out_of_box` (no windowsPE pass:
 `existing_account` (`create_account` off: the template's account, its password copied to
 the clone's keyring entry). `vm.power-on` does the same for a generalized VM starting
 again, then removes its generalize record.
+
+Real Windows (M5.9): `unattend::first_logon_command` stays under `MAX_LOGON_COMMAND`
+(259): Windows runs first-logon commands from `RunOnce`, which skips longer command
+lines without a word. Without a product key (Home, or `evaluation` media, recorded in
+`InstallState::evaluation`) no `ProductKey` element is written. The out-of-box pass always
+gives `UserAccounts/AdministratorPassword` (Windows Server asks for it otherwise). A
+generalized Windows' answer disk names its file `UNATTEND.XML`
+(`windows_install::OUT_OF_BOX_FILE`): after sysprep Windows ignores `Autounattend.xml`.
+`tests/windows_install_real.rs` runs the whole path against a real ISO.
 
 `engine::image_cache` (M5.2c) looks after the cached images: `list`, `move_all` (when
 the user chooses another image folder, `HostSettings::image_cache`, read by

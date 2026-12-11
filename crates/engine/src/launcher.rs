@@ -1023,9 +1023,11 @@ fn start_swtpm(
     }
 }
 
-/// Presses Space every [`PRESS_EVERY`] for [`PRESS_FOR`] through QMP at `socket`,
-/// answering Windows' "Press any key to boot from CD or DVD"; stops early when QEMU
-/// goes away.
+/// Presses Enter every [`PRESS_EVERY`] for [`PRESS_FOR`] through QMP at `socket`,
+/// answering Windows' "Press any key to boot from CD or DVD" and then, on media that
+/// show it (Windows Server's, with the serial console's "EMS Enabled" entry), Windows
+/// Boot Manager's menu: any other key would stop its countdown and leave it waiting,
+/// while Enter starts its first entry, Setup. Stops early when QEMU goes away.
 fn press_any_key(socket: &Path) {
     let deadline = Instant::now() + PRESS_FOR;
     let mut client = None;
@@ -1036,7 +1038,7 @@ fn press_any_key(socket: &Path) {
         if let Some(qmp) = client.as_mut() {
             let pressed = qmp.execute_raw(
                 "send-key",
-                serde_json::json!({"keys": [{"type": "qcode", "data": "spc"}]}),
+                serde_json::json!({"keys": [{"type": "qcode", "data": "ret"}]}),
             );
             if pressed.is_err() {
                 return;

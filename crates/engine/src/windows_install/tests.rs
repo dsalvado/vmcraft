@@ -412,6 +412,8 @@ fn a_clone_of_a_generalized_windows_gets_its_first_start_answered() {
     let has = |needle: &str| disk.windows(needle.len()).any(|w| w == needle.as_bytes());
     assert!(!has("windowsPE") && !has("WillWipeDisk") && !has("LocalAccount"));
     assert!(has("oobeSystem") && has("<ComputerName>CLONE-OF-WIN</ComputerName>"));
+    // After sysprep Windows reads removable media's Unattend.xml, not Autounattend.xml.
+    assert!(has(OUT_OF_BOX_FILE) && !has(ANSWER_FILE));
 
     // A new account: made, with a new password.
     let fresh = GeneralizeState {

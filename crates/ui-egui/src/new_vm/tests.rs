@@ -199,11 +199,27 @@ fn windows_installs_unattended_with_a_made_or_own_password() {
     form.mode = Mode::Custom;
     assert_eq!(arguments(&form)["edition"], "Windows 11 Enterprise");
 
+    // Evaluation media: said, and no key is sent even if one was typed.
+    form.product_key = "ABCDE-FGHJK-LMNPQ-RSTVW-XYZ23".into();
+    form.evaluation = true;
+    let sent = arguments(&form);
+    assert_eq!(sent["evaluation"], true);
+    assert!(!sent.contains_key("product-key"));
+    form.evaluation = false;
+    assert_eq!(
+        arguments(&form)["product-key"],
+        "ABCDE-FGHJK-LMNPQ-RSTVW-XYZ23"
+    );
+    form.product_key.clear();
+
     // Turned off: Setup asks its questions.
     form.unattended = false;
     let sent = arguments(&form);
     assert_eq!(sent["unattended"], false);
     assert!(!sent.contains_key("password") && !sent.contains_key("edition"));
+    form.evaluation = true;
+    assert!(!arguments(&form).contains_key("evaluation"));
+    form.evaluation = false;
     assert!(form.windows_note().unwrap().contains("Load driver"));
 
     // Without swtpm, Windows 11 can't be chosen.

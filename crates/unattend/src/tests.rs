@@ -16,6 +16,7 @@ fn answers() -> Answers {
         firmware: Firmware::Uefi,
         edition: "Windows 11 Pro".into(),
         product_key: None,
+        evaluation: false,
         ui_language: "en-US".into(),
         locale: "de-DE".into(),
         time_zone: "W. Europe Standard Time".into(),
@@ -52,6 +53,11 @@ fn text<'a>(parent: roxmltree::Node<'a, 'a>, path: &[&str]) -> &'a str {
         node = child(node, name);
     }
     node.text().unwrap_or_default()
+}
+
+/// The out-of-box pass's Shell-Setup component.
+fn oobe_of<'a>(doc: &'a roxmltree::Document<'a>) -> roxmltree::Node<'a, 'a> {
+    find(doc, "oobeSystem", "Microsoft-Windows-Shell-Setup")
 }
 
 /// The component `name` in pass `pass`.
@@ -177,22 +183,23 @@ fn the_answer_file_has_setups_structure() {
     );
     assert_eq!(text(account, &["Name"]), "dsal");
     assert_eq!(text(account, &["Password", "Value"]), "Pa55-word.x");
+    // Windows Server asks for the built-in Administrator's password unless given it.
+    assert_eq!(
+        text(oobe, &["UserAccounts", "AdministratorPassword", "Value"]),
+        "Pa55-word.x"
+    );
     assert_eq!(text(oobe, &["AutoLogon", "LogonCount"]), "1");
     let command = text(
         oobe,
         &["FirstLogonCommands", "SynchronousCommand", "CommandLine"],
     );
-    assert!(command.len() < 1024, "Setup's limit for a command line");
-    let encoded = command.rsplit(' ').next().unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .unwrap();
-    let utf16: Vec<u16> = bytes
-        .chunks(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
-    let launcher = String::from_utf16(&utf16).unwrap();
-    assert!(launcher.contains("'firstlogon.ps1'"), "{launcher}");
+    // Windows runs it from RunOnce, which skips command lines of 260 characters or more.
+    assert!(command.len() <= MAX_LOGON_COMMAND, "{} long", command.len());
+    assert!(command.starts_with("powershell.exe "), "{command}");
+    assert!(command.contains("+'firstlogon.ps1';"), "{command}");
+    // The longest name that still fits is refused past that.
+    assert!(first_logon_command(&"x".repeat(200)).is_err());
+    assert!(first_logon_command("first logon.ps1").is_err());
 }
 
 #[test]
@@ -233,7 +240,15 @@ fn a_generalized_windows_gets_only_its_specialize_and_out_of_box_passes() {
     };
     let xml = autounattend(&existing).unwrap();
     let doc = roxmltree::Document::parse(&xml).unwrap();
-    assert!(!xml.contains("UserAccounts") && !xml.contains("LocalAccount"));
+    assert!(!xml.contains("LocalAccount"));
+    assert_eq!(
+        text(
+            oobe_of(&doc),
+            &["UserAccounts", "AdministratorPassword", "Value"]
+        ),
+        "Pa55-word.x",
+        "a generalized Windows Server asks again"
+    );
     let oobe = find(&doc, "oobeSystem", "Microsoft-Windows-Shell-Setup");
     assert_eq!(text(oobe, &["AutoLogon", "Username"]), "dsal");
     assert_eq!(
@@ -267,8 +282,24 @@ fn bios_gets_mbr_and_no_drivers_means_no_driver_paths() {
         "2"
     );
     assert!(!xml.contains("PnpCustomizationsWinPE"));
-    // Home has no published code: left empty, so Setup asks only if it must.
-    assert_eq!(text(child(setup, "UserData"), &["ProductKey", "Key"]), "");
+    // Home has no published code, and evaluation media take none: no ProductKey at
+    // all (an empty one leaves Setup with "No images are available").
+    let user_data = child(setup, "UserData");
+    assert!(
+        !user_data
+            .children()
+            .any(|n| n.has_tag_name((NS, "ProductKey")))
+    );
+    assert_eq!(text(user_data, &["AcceptEula"]), "true");
+
+    // Evaluation media: no key even where Microsoft publishes one for the edition.
+    let mut eval = answers.clone();
+    eval.edition = "Windows Server 2019 SERVERSTANDARD".into();
+    assert!(autounattend(&eval).unwrap().contains("<ProductKey>"));
+    eval.evaluation = true;
+    let xml = autounattend(&eval).unwrap();
+    assert!(!xml.contains("<ProductKey>"));
+    assert!(xml.contains("<AcceptEula>true</AcceptEula>"));
 }
 
 #[test]

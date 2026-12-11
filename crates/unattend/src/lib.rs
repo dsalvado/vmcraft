@@ -22,7 +22,6 @@
 
 pub mod zones;
 
-use base64::Engine as _;
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -80,6 +79,9 @@ pub struct Answers {
     pub edition: String,
     /// The user's own product key; when `None`, [`generic_setup_code`]'s, if any.
     pub product_key: Option<String>,
+    /// Microsoft's evaluation media: no product key at all. Evaluation editions take
+    /// none, and Setup given one finds "No images are available".
+    pub evaluation: bool,
     /// Setup's language: one the installation media has (`en-US` for most).
     pub ui_language: String,
     /// Formats and keyboard, such as the host's (`de-DE`).
@@ -126,6 +128,14 @@ const SETUP_CODES: &[(&str, &str)] = &[
     ("Windows 10 Pro Education", "6TP4R-GNPTD-KYYHQ-7B7DP-J447Y"),
     ("Windows 10 Education", "NW6C2-QMPVW-D7KKK-3GKT6-VCFB2"),
     ("Windows 10 Enterprise", "NPPR9-FWDCX-D2C8J-H872K-2YT43"),
+    (
+        "Windows 10 Enterprise LTSC 2021",
+        "M7XTQ-FN8P6-TTKYV-9D4CC-J462D",
+    ),
+    (
+        "Windows 10 Enterprise N LTSC 2021",
+        "92NFX-8DJQP-P6BBQ-THF9C-7CG2H",
+    ),
     (
         "Windows Server 2025 SERVERSTANDARD",
         "TVRH6-WHNXV-R9WG3-9XRFY-MY832",
@@ -447,27 +457,36 @@ fn locales(out: &mut String, answers: &Answers) {
 }
 
 fn password(out: &mut String, indent: usize, password: &str) {
-    let pad = " ".repeat(indent);
-    out.push_str(&format!("{pad}<Password>\n"));
-    element(out, indent + 2, "Value", password);
-    element(out, indent + 2, "PlainText", "true");
-    out.push_str(&format!("{pad}</Password>\n"));
+    secret(out, indent, "Password", password);
 }
 
+/// `<tag>` holding `password` as plain text (Setup hides it once read).
+fn secret(out: &mut String, indent: usize, tag: &str, password: &str) {
+    let pad = " ".repeat(indent);
+    out.push_str(&format!("{pad}<{tag}>\n"));
+    element(out, indent + 2, "Value", password);
+    element(out, indent + 2, "PlainText", "true");
+    out.push_str(&format!("{pad}</{tag}>\n"));
+}
+
+/// The longest first-logon command line Windows runs: it runs them from the `RunOnce`
+/// key, which silently skips a command line of 260 characters or more.
+pub const MAX_LOGON_COMMAND: usize = 259;
+
 /// The command the first logon runs: PowerShell, finding the drive that holds the
-/// script and running it. Encoded (base64 of UTF-16LE), so nothing needs quoting.
+/// script and running it. Kept under [`MAX_LOGON_COMMAND`]; the script's name (letters,
+/// digits, `.`, `_`, `-`) needs no quoting.
 pub fn first_logon_command(script: &str) -> Result<String, Error> {
-    if !valid_plain(script) || script.contains(['\\', ':']) {
+    if !valid_plain(script) || script.contains(['\\', ':', ' ']) {
         return Err(Error::Invalid("first-logon script name"));
     }
-    let launcher = format!(
-        "$d = Get-PSDrive -PSProvider FileSystem | Where-Object {{ Test-Path -LiteralPath ($_.Root + '{script}') }} | Select-Object -First 1; if ($d) {{ & ($d.Root + '{script}') }}"
+    let command = format!(
+        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"Get-PSDrive -PSProvider FileSystem|ForEach-Object{{$s=$_.Root+'{script}';if(Test-Path -LiteralPath $s){{& $s}}}}\""
     );
-    let utf16: Vec<u8> = launcher.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    Ok(format!(
-        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}"
-    ))
+    if command.len() > MAX_LOGON_COMMAND {
+        return Err(Error::Invalid("first-logon script name (too long)"));
+    }
+    Ok(command)
 }
 
 /// The answer file.
@@ -570,15 +589,21 @@ fn windows_pe(out: &mut String, answers: &Answers) -> Result<(), Error> {
     element(out, 12, "DiskID", "0");
     element(out, 12, "PartitionID", &windows);
     out.push_str("          </InstallTo>\n        </OSImage>\n      </ImageInstall>\n");
-    out.push_str("      <UserData>\n        <ProductKey>\n");
-    let code = answers
+    out.push_str("      <UserData>\n");
+    // Without a key (evaluation media, which take none, or Home) the element is left
+    // out: an empty one, or one for another edition, leaves Setup with "No images are
+    // available".
+    if let Some(code) = answers
         .product_key
         .as_deref()
         .or_else(|| generic_setup_code(&answers.edition))
-        .unwrap_or_default();
-    element(out, 10, "Key", code);
-    element(out, 10, "WillShowUI", "OnError");
-    out.push_str("        </ProductKey>\n");
+        .filter(|code| !code.is_empty() && !answers.evaluation)
+    {
+        out.push_str("        <ProductKey>\n");
+        element(out, 10, "Key", code);
+        element(out, 10, "WillShowUI", "OnError");
+        out.push_str("        </ProductKey>\n");
+    }
     element(out, 8, "AcceptEula", "true");
     out.push_str("      </UserData>\n    </component>\n  </settings>\n");
     Ok(())
@@ -611,15 +636,19 @@ fn specialize_and_oobe(out: &mut String, answers: &Answers) -> Result<(), Error>
     }
     element(out, 8, "ProtectYourPC", "3");
     out.push_str("      </OOBE>\n");
+    // The built-in Administrator gets the account's password too: Windows Server asks
+    // for one at every out-of-box start (a generalized clone's as well) unless given
+    // it, and client Windows keeps that account turned off.
+    out.push_str("      <UserAccounts>\n");
+    secret(out, 8, "AdministratorPassword", &answers.password);
     if answers.create_account {
-        out.push_str("      <UserAccounts>\n        <LocalAccounts>\n          <LocalAccount wcm:action=\"add\">\n");
+        out.push_str("        <LocalAccounts>\n          <LocalAccount wcm:action=\"add\">\n");
         element(out, 12, "Name", &answers.user);
         element(out, 12, "Group", "Administrators");
         password(out, 12, &answers.password);
-        out.push_str(
-            "          </LocalAccount>\n        </LocalAccounts>\n      </UserAccounts>\n",
-        );
+        out.push_str("          </LocalAccount>\n        </LocalAccounts>\n");
     }
+    out.push_str("      </UserAccounts>\n");
     out.push_str("      <AutoLogon>\n");
     element(out, 8, "Enabled", "true");
     element(out, 8, "LogonCount", "1");

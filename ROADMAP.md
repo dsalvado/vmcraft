@@ -11,8 +11,8 @@ Estimates are for one experienced developer; details are in
 | M2 | Networking phase 1 | Done (9 Dec 2026) |
 | M3 | Viewer and desktop integration | Done (9 Dec 2026) |
 | M4 | Guest tools package | Done (10 Dec 2026) |
-| M5 | Unattended installs | Next |
-| M6 | Host integration | |
+| M5 | Unattended installs | Done (11 Dec 2026) |
+| M6 | Host integration | Next |
 | M7 | Moves and interchange | |
 | M8 | Isolation presets | |
 | M9 | Polish and hardening, packaging, first release | |

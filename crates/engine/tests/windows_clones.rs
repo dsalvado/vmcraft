@@ -101,6 +101,14 @@ fn a_generalized_windows_template_gives_answered_clones() {
                 .any(|w| w == computer.as_bytes())
         );
         assert!(!disk.windows(9).any(|w| w == b"windowsPE"));
+        // Its first start installs nothing: no edition is claimed for it.
+        let status = run(
+            &mut engine,
+            "vm.install-status",
+            json!({"bundle": cloned["bundle"]}),
+        );
+        assert_eq!(status["user"], "tester", "{status}");
+        assert!(status.get("edition").is_none(), "{status}");
     }
     // The template stays generalized for the next clones.
     let gold_bundle = Bundle::open(&gold).unwrap();

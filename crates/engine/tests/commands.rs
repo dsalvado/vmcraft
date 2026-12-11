@@ -282,6 +282,28 @@ fn a_catalog_windows_vm_given_its_iso_installs_unattended() {
         .unwrap();
     assert_eq!(shown["password"], "My own pass 1!");
 
+    // Microsoft's evaluation media: recorded, and the answers give no product key.
+    let eval = run(
+        &mut engine,
+        json!({"name": "Eval", "iso": "/isos/eval.iso", "evaluation": true}),
+    )
+    .unwrap();
+    let eval =
+        bundle::Bundle::open(std::path::Path::new(eval["bundle"].as_str().unwrap())).unwrap();
+    let state = engine::windows_install::state(&eval).unwrap().unwrap();
+    assert!(state.evaluation && !state.product_key);
+    let disk = engine::windows_install::answer_disk(&engine.host, &eval, &state).unwrap();
+    assert!(!disk.windows(12).any(|w| w == b"<ProductKey>"));
+    assert!(disk.windows(9).any(|w| w == b"AcceptEul"));
+    let both = run(
+        &mut engine,
+        json!({"name": "Both", "iso": "/isos/eval.iso", "evaluation": true,
+               "product-key": "ABCDE-FGHJK-LMNPQ-RSTVW-XYZ23"}),
+    )
+    .unwrap_err();
+    assert!(both.to_string().contains("not both"), "{both}");
+    assert!(!dir.path().join("Both").exists());
+
     // Turned off, or no iso: no install. Its options alone are refused.
     let plain = run(
         &mut engine,

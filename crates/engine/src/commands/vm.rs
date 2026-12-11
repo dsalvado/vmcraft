@@ -212,6 +212,11 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         "With unattended, your product key (kept in your keyring); by default Microsoft's published setup key for the edition, which installs it unactivated.",
     ),
     ParamSpec::optional(
+        "evaluation",
+        ParamKind::Bool,
+        "With unattended, the ISO is Microsoft's evaluation media (from its Evaluation Center): no product key is given, since evaluation editions take none.",
+    ),
+    ParamSpec::optional(
         "password",
         ParamKind::Text { max_len: 127 },
         "With unattended, the account's password (kept in your keyring); by default a new random one.",
@@ -793,6 +798,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
     let unattended_choices = crate::windows_install::Choices {
         edition: params.text("edition").map(str::to_owned),
         product_key: params.text("product-key").map(str::to_owned),
+        evaluation: params.flag("evaluation").unwrap_or(false),
         user: params.text("guest-user").map(str::to_owned),
         ui_language: params.text("ui-language").map(str::to_owned),
     };
@@ -808,12 +814,19 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
                 "an unattended install needs the Windows iso to install from".into(),
             ));
         }
+        if unattended_choices.evaluation && unattended_choices.product_key.is_some() {
+            return Err(CommandError::Failed(
+                "evaluation media take no product key: give evaluation or product-key, not both"
+                    .into(),
+            ));
+        }
     } else if ["edition", "product-key", "password", "ui-language"]
         .iter()
         .any(|name| params.text(name).is_some())
+        || params.flag("evaluation") == Some(true)
     {
         return Err(CommandError::Failed(
-            "edition, product-key, password and ui-language are for an unattended install: give unattended too"
+            "edition, product-key, evaluation, password and ui-language are for an unattended install: give unattended too"
                 .into(),
         ));
     }
@@ -1806,7 +1819,9 @@ fn install_status(engine: &mut Engine, params: &Params) -> Output {
             None if !vm.agent_connected().map_err(CommandError::failed)? => Progress::Setup,
             None => match vm.guest_agent(AGENT_WAIT) {
                 Ok(mut agent) => w::read_progress(&mut agent),
-                Err(e) => Progress::Unknown(format!("The guest agent doesn't answer: {e}.")),
+                // Its port can look open while the firmware or Setup runs: the agent
+                // only starts once the first logon has installed the tools.
+                Err(_) => Progress::Setup,
             },
         }
     } else {
@@ -1825,6 +1840,10 @@ fn install_status(engine: &mut Engine, params: &Params) -> Output {
     if let Some(fields) = report.as_object_mut() {
         if let Progress::Failed(why) = &progress {
             fields.insert("why".into(), json!(why));
+        }
+        // A clone's first start installs nothing: its edition is its template's.
+        if state.out_of_box {
+            fields.remove("edition");
         }
         match generalize {
             Some(generalize) => {

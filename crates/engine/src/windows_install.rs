@@ -53,6 +53,8 @@ pub struct Choices {
     pub edition: Option<String>,
     /// The user's own product key, if any.
     pub product_key: Option<String>,
+    /// The ISO is Microsoft's evaluation media: no product key is given.
+    pub evaluation: bool,
     /// The account; by default the host user's name ([`default_user`]).
     pub user: Option<String>,
     /// Setup's language, one the ISO has; by default `en-US`.
@@ -62,6 +64,11 @@ pub struct Choices {
 /// The answer file's name, which Setup looks for on every drive (in any case: the
 /// answer disk's names are upper case).
 pub const ANSWER_FILE: &str = "AUTOUNATTEND.XML";
+
+/// The answer file's name for a generalized Windows' first start (a clone's): after
+/// sysprep, Windows reads removable media's `Unattend.xml`, never `Autounattend.xml`,
+/// which is only Setup's (windowsPE).
+pub const OUT_OF_BOX_FILE: &str = "UNATTEND.XML";
 
 /// The answer disk's volume label.
 pub const ANSWER_LABEL: &str = "ANSWERS";
@@ -234,6 +241,7 @@ pub fn answers(
             .clone()
             .unwrap_or_else(|| default_edition(variant).to_owned()),
         product_key: choices.product_key.clone(),
+        evaluation: choices.evaluation,
         ui_language: choices
             .ui_language
             .clone()
@@ -253,16 +261,19 @@ pub fn answers(
 /// A file for the answer disk: its name and bytes.
 pub type AnswerFile = (String, Zeroizing<Vec<u8>>);
 
-/// The answer disk's files, by name: `autounattend.xml` (it holds the password) and the
-/// first-logon script.
+/// The answer disk's files, by name: the answer file (it holds the password;
+/// [`ANSWER_FILE`] for an install, [`OUT_OF_BOX_FILE`] for a generalized Windows' first
+/// start) and the first-logon script.
 pub fn answer_files(answers: &unattend::Answers) -> Result<Vec<AnswerFile>, WindowsInstallError> {
     let xml = unattend::autounattend(answers)?;
     let script = unattend::first_logon_script(crate::guest_tools::INSTALLER, &marker_folder())?;
+    let name = if answers.install {
+        ANSWER_FILE
+    } else {
+        OUT_OF_BOX_FILE
+    };
     Ok(vec![
-        (
-            ANSWER_FILE.to_owned(),
-            Zeroizing::new(xml.as_bytes().to_vec()),
-        ),
+        (name.to_owned(), Zeroizing::new(xml.as_bytes().to_vec())),
         (
             answers.first_logon.clone(),
             Zeroizing::new(script.into_bytes()),
@@ -285,6 +296,9 @@ pub struct InstallState {
     /// Whether the user gave a product key (kept in the keyring).
     #[serde(default)]
     pub product_key: bool,
+    /// Microsoft's evaluation media: the answers give no product key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub evaluation: bool,
     /// Whether the install's first boot has happened: only then does vmcraft press a
     /// key for Windows' "Press any key to boot from CD or DVD".
     #[serde(default)]
@@ -700,6 +714,7 @@ pub fn begin_out_of_box(
         ui_language: None,
         user: source.user.clone(),
         product_key: false,
+        evaluation: false,
         first_boot_done: true,
         installer: None,
         outcome: None,
@@ -718,6 +733,7 @@ impl InstallState {
         Choices {
             edition: self.edition.clone(),
             product_key,
+            evaluation: self.evaluation,
             user: Some(self.user.clone()),
             ui_language: self.ui_language.clone(),
         }
@@ -763,6 +779,7 @@ pub fn begin(
         ui_language: choices.ui_language.clone(),
         user,
         product_key: choices.product_key.is_some(),
+        evaluation: choices.evaluation,
         first_boot_done: false,
         installer: spec.cdroms.iter().find_map(|cdrom| cdrom.image.clone()),
         outcome: None,

@@ -248,6 +248,9 @@ pub struct NewVmForm {
     pub edition: String,
     pub product_key: String,
     pub ui_language: String,
+    /// Windows unattended: the ISO is Microsoft's evaluation media, which takes no
+    /// product key.
+    pub evaluation: bool,
     /// The host's virtio-win version, if it has one.
     pub virtio_win: Option<String>,
     /// Whether the host has swtpm (a TPM for Windows 11), and qemu-img (disks).
@@ -315,6 +318,7 @@ impl NewVmForm {
             password: Secret::default(),
             edition: String::new(),
             product_key: String::new(),
+            evaluation: false,
             ui_language: String::new(),
             virtio_win: info
                 .get("virtio_win")
@@ -578,10 +582,19 @@ impl NewVmForm {
             if self.own_password {
                 arguments.insert("password".into(), json!(self.password.0.as_str()));
             }
+            if self.evaluation {
+                arguments.insert("evaluation".into(), json!(true));
+            }
             if self.mode == Mode::Custom {
+                // Evaluation media take no key.
+                let key = if self.evaluation {
+                    String::new()
+                } else {
+                    self.product_key.clone()
+                };
                 for (key, value) in [
                     ("edition", &self.edition),
-                    ("product-key", &self.product_key),
+                    ("product-key", &key),
                     ("ui-language", &self.ui_language),
                 ] {
                     if !value.trim().is_empty() {
@@ -938,6 +951,11 @@ impl NewVmForm {
             Checkbox::new(Bind::bound(&mut self.unattended))
                 .label("Install Windows by itself (unattended)")
                 .show(ui);
+            if self.unattended {
+                Checkbox::new(Bind::bound(&mut self.evaluation))
+                    .label("Microsoft's evaluation ISO (takes no product key)")
+                    .show(ui);
+            }
         }
         if let Some(note) = self.windows_note() {
             Text::new(note).shade(Shade::Faint).show(ui);
@@ -1024,9 +1042,11 @@ impl NewVmForm {
                 TextField::new("Edition", Bind::bound(&mut self.edition))
                     .placeholder("As the ISO names it, such as Windows 11 Pro")
                     .show(ui);
-                TextField::new("Product key", Bind::bound(&mut self.product_key))
-                    .placeholder("Blank: installs without activating")
-                    .show(ui);
+                if !self.evaluation {
+                    TextField::new("Product key", Bind::bound(&mut self.product_key))
+                        .placeholder("Blank: installs without activating")
+                        .show(ui);
+                }
                 TextField::new("Setup language", Bind::bound(&mut self.ui_language))
                     .placeholder("en-US")
                     .show(ui);

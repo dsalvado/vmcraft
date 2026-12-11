@@ -407,17 +407,14 @@ fn a_catalog_vm_installs_its_tools_at_first_boot() {
     assert_eq!(spec.spec().guest.variant.as_deref(), Some("debian-12"));
 }
 
-/// M5.3 on FreeBSD, from end to end: the catalog's FreeBSD 15.1 image is downloaded
-/// (xz, unpacked) into the image cache in `VMCRAFT_TEST_IMAGE_CACHE` (kept between runs),
-/// a VM is made from it, and nuageinit runs the tools installer at its first boot (pkg,
-/// the guest agent over virtio-console), until the badge reads `installed`. Watched
-/// through the guest agent alone: FreeBSD's base system has no sudo for SSH.
-#[test]
-#[ignore = "needs QEMU, the internet and an image cache folder in VMCRAFT_TEST_IMAGE_CACHE; run with --ignored"]
-fn a_catalog_freebsd_vm_installs_its_tools_at_first_boot() {
+/// A lab whose image cache is the folder in `VMCRAFT_TEST_IMAGE_CACHE` (kept between
+/// runs), with catalog entry `os` downloaded into it (verified as `catalog.download`
+/// always does) and a VM made from it and started; `None` when the folder isn't given.
+/// The download is given `limit`; what was fetched is kept, so a later run resumes.
+fn from_catalog(os: &str, name: &str, memory_mib: u32, limit: Duration) -> Option<Lab> {
     let Some(cache) = std::env::var_os("VMCRAFT_TEST_IMAGE_CACHE").map(PathBuf::from) else {
         eprintln!("VMCRAFT_TEST_IMAGE_CACHE is not set: skipped");
-        return;
+        return None;
     };
     let dir = TempDir::new().unwrap();
     let mut host = Host::detect();
@@ -431,33 +428,41 @@ fn a_catalog_freebsd_vm_installs_its_tools_at_first_boot() {
     host.settings = dir.path().join("settings.json");
     let mut engine = Engine::new(host);
     let registry = Registry::default();
-    let os = json!({"os": "freebsd-15.1"});
+    let started = Instant::now();
     registry
-        .run(&mut engine, "catalog.download", &args(os.clone()))
+        .run(&mut engine, "catalog.download", &args(json!({"os": os})))
         .unwrap();
-    // FreeBSD's server can be slow (about 120 KB/s from some places: 1.5 hours for
-    // its 634 MB); what was fetched is kept, so a later run resumes.
-    let end = Instant::now() + Duration::from_secs(2 * 60 * 60);
+    let end = Instant::now() + limit;
     loop {
         let all = registry
             .run(&mut engine, "catalog.downloads", &args(json!({})))
             .unwrap();
-        let state = all["downloads"][0].clone();
+        let state = all["downloads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["os"] == os)
+            .cloned()
+            .unwrap();
         match state["state"].as_str() {
             Some("done") => break,
             Some("failed" | "cancelled") => panic!("{state}"),
             _ => {}
         }
-        assert!(Instant::now() < end, "not downloaded in 2 hours: {state}");
+        assert!(Instant::now() < end, "not downloaded in time: {state}");
         std::thread::sleep(Duration::from_secs(5));
     }
+    eprintln!(
+        "{os}: downloaded and verified in {} s",
+        started.elapsed().as_secs()
+    );
     let created = registry
         .run(
             &mut engine,
             "vm.create",
             &args(
-                json!({"folder": dir.path(), "name": "FreeBSD Test", "os": "freebsd-15.1",
-                         "disk-gib": 8, "memory-mib": 2048, "guest-user": "tester"}),
+                json!({"folder": dir.path(), "name": name, "os": os, "disk-gib": 8,
+                         "memory-mib": memory_mib, "guest-user": "tester"}),
             ),
         )
         .unwrap();
@@ -471,14 +476,56 @@ fn a_catalog_freebsd_vm_installs_its_tools_at_first_boot() {
         port: 0,
     };
     lab.run("vm.power-on", json!({})).unwrap();
+    Some(lab)
+}
+
+/// Waits for the tools badge to read `installed` at vmcraft's version.
+fn until_installed(lab: &mut Lab, limit: Duration) {
     let tools = lab
-        .until("vm.tools", Duration::from_secs(900), |said| {
-            said["state"] == "installed"
-        })
+        .until("vm.tools", limit, |said| said["state"] == "installed")
         .unwrap_or_else(|said| panic!("never installed: {said}"));
     assert_eq!(
         tools["tools_version"],
         engine::guest_tools::TOOLS_VERSION,
         "{tools}"
     );
+}
+
+/// M5.9: the catalog's Debian 12, from end to end as the New VM wizard does it: its
+/// cloud image downloaded (checked against Debian's SHA-512 list) into the image cache
+/// in `VMCRAFT_TEST_IMAGE_CACHE`, a VM made from it, and the tools installed at its first
+/// boot, watched through the guest agent, until the badge reads `installed`.
+#[test]
+#[ignore = "needs QEMU, the internet and an image cache folder in VMCRAFT_TEST_IMAGE_CACHE; run with --ignored"]
+fn a_downloaded_catalog_debian_vm_installs_its_tools() {
+    let Some(mut lab) = from_catalog(
+        "debian-12",
+        "Debian Test",
+        1024,
+        Duration::from_secs(30 * 60),
+    ) else {
+        return;
+    };
+    until_installed(&mut lab, Duration::from_secs(600));
+}
+
+/// M5.3 on FreeBSD, from end to end: the catalog's FreeBSD 15.1 image is downloaded
+/// (xz, unpacked) into the image cache, a VM is made from it, and nuageinit runs the
+/// tools installer at its first boot (pkg, the guest agent over virtio-console), until
+/// the badge reads `installed`. Watched through the guest agent alone: FreeBSD's base
+/// system has no sudo for SSH.
+#[test]
+#[ignore = "needs QEMU, the internet and an image cache folder in VMCRAFT_TEST_IMAGE_CACHE; run with --ignored"]
+fn a_catalog_freebsd_vm_installs_its_tools_at_first_boot() {
+    // FreeBSD's server can be slow (about 120 KB/s from some places: 1.5 hours for
+    // its 634 MB).
+    let Some(mut lab) = from_catalog(
+        "freebsd-15.1",
+        "FreeBSD Test",
+        2048,
+        Duration::from_secs(2 * 60 * 60),
+    ) else {
+        return;
+    };
+    until_installed(&mut lab, Duration::from_secs(900));
 }
