@@ -1249,6 +1249,19 @@ sets `finished`, after which `launcher::launch` makes no answer disk; it does no
 for a suspended VM. `vm.connect` passes the install's account to the RDP client
 (`connect::rdp_command`), never the password; `vm.password` reads it from the keyring.
 
+Install once, clone many (M5.8): `vm.generalize` runs `windows_install::generalize_script`
+through `guest-exec` (deletes `C:\Windows\Panther`'s kept answer files, the marker and
+sysprep's old success tag, runs sysprep, exits 0 only when `Sysprep_succeeded.tag`
+appears) and writes `GeneralizeState` (`user`, `existing_account`, `step`: running with
+the pid, failed, done) to `install/generalize.json`. `follow_generalize` reads
+`guest-exec-status` while the VM runs; `generalize_stopped` makes a running step done
+once the VM is off. `vm.clone` (current state only) calls `begin_out_of_box` for a
+generalized source: an `InstallState` with `out_of_box` (no windowsPE pass:
+`unattend::Answers::install` off), `first_boot_done` (no key presses) and
+`existing_account` (`create_account` off: the template's account, its password copied to
+the clone's keyring entry). `vm.power-on` does the same for a generalized VM starting
+again, then removes its generalize record.
+
 `engine::image_cache` (M5.2c) looks after the cached images: `list`, `move_all` (when
 the user chooses another image folder, `HostSettings::image_cache`, read by
 `Host::find_image_cache`; `Host::image_cache_default` is the folder used otherwise, kept
