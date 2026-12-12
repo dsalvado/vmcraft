@@ -64,14 +64,42 @@ pub trait HostClipboard {
     fn read_text(&mut self) -> Option<String>;
 }
 
-/// Asks the user for a folder, without blocking the window: the desktop app's native
-/// dialog. The web build has none, and Open VM Bundle is disabled there.
-pub trait FolderPicker {
-    /// Asks for a folder; the answer comes from [`poll`](Self::poll) on a later frame.
-    fn ask(&mut self, title: &str);
+/// What a path is picked for, so its answer goes back to what asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickFor {
+    /// Open VM Bundle: a bundle folder.
+    OpenBundle,
+    /// The New VM wizard's installer ISO or disk image.
+    WizardImage,
+    /// The New VM wizard's folder for the bundle.
+    WizardFolder,
+    /// VM Settings' new shared folder.
+    ShareFolder,
+}
 
-    /// Shows a dialog asked for, and returns the answers that came in: `Ok(Some(path))`
-    /// for a folder, `Ok(None)` when the user cancelled, `Err(why)` when no dialog could
-    /// be shown. Called every frame.
-    fn poll(&mut self) -> Vec<Result<Option<String>, String>>;
+/// What kind of path a dialog picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// A folder.
+    Folder,
+    /// A file, shown filtered to `extensions` (without dots) under `filter`'s name;
+    /// the dialog also offers every file.
+    File {
+        filter: &'static str,
+        extensions: &'static [&'static str],
+    },
+}
+
+/// Asks the user for a folder or a file, without blocking the window: the desktop
+/// app's native dialog (the XDG portal on Linux). The web build has none: there Open
+/// VM Bundle is disabled and paths are typed.
+pub trait PathPicker {
+    /// Asks for `pick` for `purpose`; the answer comes from [`poll`](Self::poll) on a
+    /// later frame.
+    fn ask(&mut self, purpose: PickFor, title: &str, pick: Pick);
+
+    /// Shows a dialog asked for, and returns the answers that came in with what each
+    /// was for: `Ok(Some(path))` for a path, `Ok(None)` when the user cancelled,
+    /// `Err(why)` when no dialog could be shown. Called every frame.
+    fn poll(&mut self) -> Vec<(PickFor, Result<Option<String>, String>)>;
 }

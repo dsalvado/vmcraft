@@ -134,9 +134,10 @@ mod unix {
     }
 }
 
-/// The native folder dialog (the XDG portal on Linux), through craft's non-blocking queue.
+/// The native file and folder dialogs (the XDG portal on Linux), through craft's
+/// non-blocking queue.
 pub struct NativePicker {
-    dialogs: craft::dialogs::Dialogs<()>,
+    dialogs: craft::dialogs::Dialogs<ui_egui::backend::PickFor>,
 }
 
 impl NativePicker {
@@ -150,34 +151,48 @@ impl NativePicker {
     }
 }
 
-impl ui_egui::backend::FolderPicker for NativePicker {
-    fn ask(&mut self, title: &str) {
-        self.dialogs
-            .ask(craft::dialogs::FileDialog::folder().title(title), ());
+impl ui_egui::backend::PathPicker for NativePicker {
+    fn ask(
+        &mut self,
+        purpose: ui_egui::backend::PickFor,
+        title: &str,
+        pick: ui_egui::backend::Pick,
+    ) {
+        use craft::dialogs::FileDialog;
+        let dialog = match pick {
+            ui_egui::backend::Pick::Folder => FileDialog::folder(),
+            ui_egui::backend::Pick::File { filter, extensions } => {
+                FileDialog::open().filter(filter, extensions)
+            }
+        };
+        self.dialogs.ask(dialog.title(title), purpose);
     }
 
-    fn poll(&mut self) -> Vec<Result<Option<String>, String>> {
+    fn poll(&mut self) -> Vec<(ui_egui::backend::PickFor, Result<Option<String>, String>)> {
         // No parent: Linux shows the portal's dialog on its own; macOS (v1.2) will want the window.
         self.dialogs.show_pending(None::<&eframe::Frame>);
         self.dialogs
             .take_answers()
             .into_iter()
-            .map(|((), answer)| match answer {
-                craft::dialogs::Answer::Paths(paths) => {
-                    match paths.first() {
+            .map(|(purpose, answer)| {
+                let answer = match answer {
+                    craft::dialogs::Answer::Paths(paths) => match paths.first() {
                         None => Ok(None),
-                        Some(path) => path.to_str().map(|path| Some(path.to_owned())).ok_or_else(
-                            || {
-                                format!(
-                                    "{} is not valid UTF-8, which vmcraft needs for bundle paths",
-                                    path.display()
-                                )
-                            },
-                        ),
-                    }
-                }
-                craft::dialogs::Answer::Unavailable(why) => Err(why),
-                _ => Ok(None),
+                        Some(path) => {
+                            path.to_str()
+                                .map(|path| Some(path.to_owned()))
+                                .ok_or_else(|| {
+                                    format!(
+                                        "{} is not valid UTF-8, which vmcraft needs for paths",
+                                        path.display()
+                                    )
+                                })
+                        }
+                    },
+                    craft::dialogs::Answer::Unavailable(why) => Err(why),
+                    _ => Ok(None),
+                };
+                (purpose, answer)
             })
             .collect()
     }

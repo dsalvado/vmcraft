@@ -32,6 +32,10 @@ use egui::Ui;
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
+use craft::ui::form::{Field, Help};
+use craft::ui::patterns::form_dialogs::PathRow;
+
+use crate::backend::{Pick, PickFor};
 use crate::dialogs::Outcome;
 
 /// The longest text kept from the backend.
@@ -261,6 +265,56 @@ pub struct NewVmForm {
     request: Option<(String, Map<String, Value>)>,
     last_poll: Option<f64>,
     open: bool,
+    /// The window can show file dialogs (the desktop app; not the web build).
+    can_browse: bool,
+    /// Browse was pressed: what the window is asked to pick.
+    browse: Option<(PickFor, &'static str, Pick)>,
+}
+
+/// What the Browse button of the image field picks: an installer ISO.
+const ISO_PICK: Pick = Pick::File {
+    filter: "Disc images",
+    extensions: &["iso", "img"],
+};
+
+/// What the Browse button of the image field picks: a disk image.
+const DISK_PICK: Pick = Pick::File {
+    filter: "Disk images",
+    extensions: &["qcow2", "img", "raw"],
+};
+
+/// A path as pasted or typed, cleaned up: blanks around it, quotes a file manager or
+/// a shell put around it, and a `file://` URI's prefix and percent-escapes, so a path
+/// copied from a file manager works as well as one typed.
+pub fn clean_path(text: &str) -> String {
+    let mut path = text.trim();
+    for quote in ['"', '\'', '`'] {
+        if path.len() >= 2 && path.starts_with(quote) && path.ends_with(quote) {
+            path = path.get(1..path.len() - 1).unwrap_or(path).trim();
+        }
+    }
+    let Some(rest) = path.strip_prefix("file://") else {
+        return path.to_owned();
+    };
+    // `file://host/path`: only the local host's, `file:///path` or `file://localhost/path`.
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let hex = |i: usize| bytes.get(i).and_then(|b| char::from(*b).to_digit(16));
+        match (byte, hex(at + 1), hex(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                decoded.push(u8::try_from(high * 16 + low).unwrap_or(b'?'));
+                at += 3;
+            }
+            _ => {
+                decoded.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| rest.to_owned())
 }
 
 impl NewVmForm {
@@ -331,6 +385,8 @@ impl NewVmForm {
             request: None,
             last_poll: None,
             open: true,
+            can_browse: false,
+            browse: None,
         }
     }
 
@@ -346,6 +402,29 @@ impl NewVmForm {
     }
 
     /// Chooses catalog OS `id` (empty: one outside the catalog), with its defaults.
+    /// Lets the image and folder fields' Browse buttons ask the window for a file
+    /// dialog (the desktop app has one; the web build doesn't).
+    #[must_use]
+    pub fn browsable(mut self, can: bool) -> Self {
+        self.can_browse = can;
+        self
+    }
+
+    /// What Browse asked the window to pick, once: what for, the dialog's title and
+    /// the kind of path.
+    pub fn take_browse(&mut self) -> Option<(PickFor, &'static str, Pick)> {
+        self.browse.take()
+    }
+
+    /// The path a file dialog picked for `purpose`.
+    pub fn picked(&mut self, purpose: PickFor, path: &str) {
+        match purpose {
+            PickFor::WizardImage => self.image = clean_path(path),
+            PickFor::WizardFolder => self.folder = clean_path(path),
+            PickFor::OpenBundle | PickFor::ShareFolder => {}
+        }
+    }
+
     pub fn choose(&mut self, id: &str) {
         let previous = self.chosen().map(|os| os.name.clone());
         self.os = id.to_owned();
@@ -486,10 +565,10 @@ impl NewVmForm {
                     }
                     Ok(())
                 }
-                Source::Installer if self.image.trim().is_empty() => {
+                Source::Installer if clean_path(&self.image).is_empty() => {
                     Err("Give the ISO's path on this computer.".into())
                 }
-                Source::DiskImage if self.image.trim().is_empty() => {
+                Source::DiskImage if clean_path(&self.image).is_empty() => {
                     Err("Give the disk image (a .qcow2 or .img file).".into())
                 }
                 _ if !self.qemu_img && !self.no_disk && self.disk_gib.trim() != "0" => Err(
@@ -538,7 +617,8 @@ impl NewVmForm {
             self.check(page)?;
         }
         let (memory, cpus, disk) = self.numbers()?;
-        let image = self.image.trim();
+        let image = clean_path(&self.image);
+        let image = image.as_str();
         let mut arguments = Map::new();
         arguments.insert("name".into(), json!(self.name.trim()));
         arguments.insert("folder".into(), json!(self.folder.trim()));
@@ -626,11 +706,11 @@ impl NewVmForm {
                 "Starts from the downloaded cloud image, copied into the VM.".into()
             }
             Source::Installer if self.no_disk && self.guest != "windows" => {
-                format!("Boots {} with no disk.", self.image.trim())
+                format!("Boots {} with no disk.", clean_path(&self.image))
             }
-            Source::Installer => format!("Boots {} in the CD/DVD drive.", self.image.trim()),
+            Source::Installer => format!("Boots {} in the CD/DVD drive.", clean_path(&self.image)),
             Source::Empty => "Starts with an empty disk.".into(),
-            Source::DiskImage => format!("Starts from a copy of {}.", self.image.trim()),
+            Source::DiskImage => format!("Starts from a copy of {}.", clean_path(&self.image)),
         });
         let user = if self.guest_user.trim().is_empty() {
             self.default_user.as_str()
@@ -936,9 +1016,37 @@ impl NewVmForm {
         match self.source {
             Source::CloudImage => self.download_part(ui, chosen.as_ref()),
             Source::Installer | Source::DiskImage => {
-                TextField::new("Image", Bind::bound(&mut self.image))
-                    .placeholder("The image's path on this computer")
-                    .show(ui);
+                let (label, title, pick, placeholder) = if self.source == Source::Installer {
+                    (
+                        "ISO image",
+                        "Choose an ISO Image",
+                        ISO_PICK,
+                        "/home/me/Downloads/installer.iso",
+                    )
+                } else {
+                    (
+                        "Disk image",
+                        "Choose a Disk Image",
+                        DISK_PICK,
+                        "/home/me/Downloads/disk.qcow2",
+                    )
+                };
+                let can_browse = self.can_browse;
+                let shown = Field::new(label)
+                    .help(Help::Text("Browse for it, or paste its path.".into()))
+                    .show(ui, |ui, _| {
+                        let mut row = PathRow::new(label, Bind::bound(&mut self.image))
+                            .placeholder(placeholder);
+                        if !can_browse {
+                            row = row.browse_reason(
+                                "This window can't show file dialogs: type the path.",
+                            );
+                        }
+                        row.show(ui)
+                    });
+                if shown.inner.is_some_and(|row| row.browse) {
+                    self.browse = Some((PickFor::WizardImage, title, pick));
+                }
             }
             Source::Empty => {}
         }
@@ -1059,9 +1167,32 @@ impl NewVmForm {
     }
 
     fn hardware_page(&mut self, ui: &mut Ui) {
-        TextField::new("Memory (MiB)", Bind::bound(&mut self.memory_mib)).show(ui);
-        TextField::new("Processors", Bind::bound(&mut self.cpus)).show(ui);
-        TextField::new("Disk size (GiB)", Bind::bound(&mut self.disk_gib)).show(ui);
+        let memory = self
+            .memory_mib
+            .trim()
+            .parse::<u64>()
+            .map(crate::hardware::memory_words)
+            .unwrap_or_else(|_| "a number of MiB".into());
+        Field::new("Memory (MiB)")
+            .help(Help::Text(
+                format!("System memory for the VM: {memory}. 1024 MiB is 1 GiB.").into(),
+            ))
+            .show(ui, |ui, _| {
+                TextField::new("Memory (MiB)", Bind::bound(&mut self.memory_mib)).show(ui)
+            });
+        Field::new("Processors")
+            .help(Help::Text("Virtual CPUs the VM gets.".into()))
+            .show(ui, |ui, _| {
+                TextField::new("Processors", Bind::bound(&mut self.cpus)).show(ui)
+            });
+        Field::new("Hard disk (GiB)")
+            .help(Help::Text(
+                "The size of the VM's disk. It takes room on this computer only as the guest fills it."
+                    .into(),
+            ))
+            .show(ui, |ui, _| {
+                TextField::new("Hard disk (GiB)", Bind::bound(&mut self.disk_gib)).show(ui)
+            });
         if self.swtpm {
             Checkbox::new(Bind::bound(&mut self.tpm))
                 .label("TPM 2.0 (Windows 11 needs one)")
@@ -1070,10 +1201,26 @@ impl NewVmForm {
     }
 
     fn summary_page(&mut self, ui: &mut Ui) {
-        TextField::new("Name", Bind::bound(&mut self.name))
-            .placeholder("Debian 12, Windows 11 and so on")
-            .show(ui);
-        TextField::new("Folder", Bind::bound(&mut self.folder)).show(ui);
+        Field::new("Name").show(ui, |ui, _| {
+            TextField::new("Name", Bind::bound(&mut self.name))
+                .placeholder("Debian 12, Windows 11 and so on")
+                .show(ui)
+        });
+        let can_browse = self.can_browse;
+        let shown = Field::new("Folder")
+            .help(Help::Text(
+                "The VM's own folder is made in this one.".into(),
+            ))
+            .show(ui, |ui, _| {
+                let mut row = PathRow::new("Folder", Bind::bound(&mut self.folder));
+                if !can_browse {
+                    row = row.browse_reason("This window can't show file dialogs: type the path.");
+                }
+                row.show(ui)
+            });
+        if shown.inner.is_some_and(|row| row.browse) {
+            self.browse = Some((PickFor::WizardFolder, "Folder for the VM", Pick::Folder));
+        }
         for line in self.summary() {
             Text::new(line).show(ui);
         }

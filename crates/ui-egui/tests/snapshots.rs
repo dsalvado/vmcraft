@@ -186,7 +186,12 @@ fn a_template_is_badged_and_only_cloned() {
     assert!(commands.state("vm.clone", &context).is_ok());
     assert!(commands.state("template.to-vm", &context).is_ok());
     let fixture = draw(&app);
-    assert!(fixture.by_label("Alpine (template)").is_some());
+    // The library lists it with "template" at the end of its row.
+    assert!(fixture.by_label("Alpine").is_some());
+    assert!(
+        fixture.texts().iter().any(|run| run.text == "template"),
+        "the row says template"
+    );
 }
 
 #[test]

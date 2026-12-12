@@ -13,17 +13,27 @@
 
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Radio, RadioGroup};
-use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{
+    Bind, Gap, Props as _, Show as _, ShowCollection as _, ShowContainer as _,
+};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::sections::{DialogRole, FooterButton};
-use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use egui::Ui;
 use serde_json::{Map, Value, json};
 
+use craft::behavior::{ColumnWidth, keyed};
+use craft::ui::form::{Field, Help};
+use craft::ui::layout::CellAlign;
+use craft::ui::layout_components::Grid;
+use craft::ui::patterns::form_dialogs::PathRow;
+use craft::ui::tabs::{Tab, TabStrip};
+
 use crate::dialogs::{Outcome, Target};
+use crate::hardware::Device;
+use crate::look::{self, Entry};
 
 /// The longest text kept from a backend answer.
 const MAX_TEXT: usize = 300;
@@ -122,6 +132,25 @@ impl UsbRuleRow {
 pub const HARDWARE: usize = 0;
 pub const OPTIONS: usize = 1;
 
+/// What one entry of a page's list shows on the right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    /// A device the VM was made with (memory, processors, a disk, a drive, firmware,
+    /// TPM): what it has, by `devices` index.
+    Readout(usize),
+    /// A network adapter, by index.
+    Adapter(usize),
+    Usb,
+    Sound,
+    Display,
+    Clipboard,
+    Autostart,
+    Shares,
+}
+
+/// The list's width beside the pane.
+const LIST_COLUMNS: &[ColumnWidth] = &[ColumnWidth::Fixed(250.0), ColumnWidth::fill(1.0)];
+
 /// The highest autostart order and delay the backend takes.
 const MAX_ORDER: u32 = 999;
 const MAX_DELAY: u32 = 3600;
@@ -192,6 +221,14 @@ pub struct NetworkSettings {
     pub share_read_only: bool,
     /// The VM's USB rules.
     pub usb_rules: Vec<UsbRuleRow>,
+    /// The VM's devices in words, for the Hardware page's list.
+    pub devices: Vec<Device>,
+    /// The entry of the page's list shown on the right, by index.
+    pub entry: usize,
+    /// The window can show file dialogs (Add Folder's Browse).
+    pub can_browse: bool,
+    /// Browse was pressed for a folder to share.
+    browse: bool,
     open: bool,
 }
 
@@ -502,7 +539,12 @@ impl NetworkSettings {
         });
         let spec = info.get("spec").cloned().unwrap_or(Value::Null);
         let autostart = autostart(&spec);
+        let devices = crate::hardware::devices(&info);
         Self {
+            devices,
+            entry: 0,
+            can_browse: false,
+            browse: false,
             page: HARDWARE,
             autostart_on: autostart.on,
             autostart_order: autostart.order.to_string(),
@@ -539,6 +581,101 @@ impl NetworkSettings {
             udp: false,
             open: true,
         }
+        .showing_adapter(at, adapter.is_some())
+    }
+
+    /// With `asked`, shows adapter `at` in the list.
+    fn showing_adapter(mut self, at: usize, asked: bool) -> Self {
+        if asked
+            && let Some(entry) = self
+                .panes()
+                .iter()
+                .position(|(pane, _)| *pane == Pane::Adapter(at))
+        {
+            self.entry = entry;
+        }
+        self
+    }
+
+    /// The page's list: each entry's pane and how the list shows it.
+    pub fn panes(&self) -> Vec<(Pane, Entry)> {
+        if self.page == OPTIONS {
+            let mut panes = Vec::new();
+            if self.clipboard.is_some() {
+                let on = if self.clipboard_wanted || self.clipboard.is_some_and(|c| c.always) {
+                    "Shared"
+                } else {
+                    "Not shared"
+                };
+                panes.push((Pane::Clipboard, Entry::new("copy", "Clipboard").value(on)));
+            }
+            panes.push((
+                Pane::Autostart,
+                Entry::new("play", "Start with this computer").value(if self.autostart.on {
+                    "On"
+                } else {
+                    "Off"
+                }),
+            ));
+            panes.push((
+                Pane::Shares,
+                Entry::new("folder", "Shared folders").value(self.shares.len().to_string()),
+            ));
+            return panes;
+        }
+        let mut adapter = 0;
+        self.devices
+            .iter()
+            .enumerate()
+            .map(|(at, device)| {
+                let pane = match device.icon {
+                    "network" => {
+                        adapter += 1;
+                        Pane::Adapter(adapter - 1)
+                    }
+                    "link" => Pane::Usb,
+                    "volume" => Pane::Sound,
+                    "monitor" => Pane::Display,
+                    _ => Pane::Readout(at),
+                };
+                (
+                    pane,
+                    Entry::new(device.icon, device.label.clone()).value(device.value.clone()),
+                )
+            })
+            .collect()
+    }
+
+    /// The pane of the entry shown.
+    pub fn pane(&self) -> Option<Pane> {
+        self.panes().get(self.entry).map(|(pane, _)| *pane)
+    }
+
+    /// Shows the entry whose pane is `pane`, if the page has it.
+    pub fn show_pane(&mut self, pane: Pane) {
+        if let Some(entry) = self.panes().iter().position(|(p, _)| *p == pane) {
+            self.entry = entry;
+            if let Pane::Adapter(at) = pane {
+                self.adapter = at;
+            }
+        }
+    }
+
+    /// Lets Add Folder's Browse button ask the window for a folder dialog.
+    #[must_use]
+    pub fn browsable(mut self, can: bool) -> Self {
+        self.can_browse = can;
+        self
+    }
+
+    /// Whether Browse was pressed for a folder to share, once.
+    pub fn take_browse(&mut self) -> bool {
+        std::mem::take(&mut self.browse)
+    }
+
+    /// The folder a file dialog picked to share.
+    pub fn picked_share_folder(&mut self, path: &str) {
+        self.share_path = crate::new_vm::clean_path(path);
     }
 
     /// Adds what `vm.shares` says about the shared folders: whether each host folder is
@@ -566,7 +703,11 @@ impl NetworkSettings {
 
     /// Shows `page` ([`HARDWARE`] or [`OPTIONS`]).
     pub fn on_page(mut self, page: usize) -> Self {
-        self.page = page.min(OPTIONS);
+        let page = page.min(OPTIONS);
+        if page != self.page {
+            self.page = page;
+            self.entry = 0;
+        }
         self
     }
 
@@ -616,7 +757,8 @@ impl NetworkSettings {
         if let Some(why) = &self.locked {
             return Err(why.clone());
         }
-        let path = self.share_path.trim();
+        let cleaned = crate::new_vm::clean_path(&self.share_path);
+        let path = cleaned.as_str();
         if !path.starts_with('/') {
             return Err("Type the folder's full path, starting with /.".into());
         }
@@ -750,28 +892,11 @@ impl NetworkSettings {
         ))
     }
 
-    /// The hardware sections after the network adapters; what a control there asks,
-    /// when one changed.
-    fn hardware(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
-        let display = self.display_section(ui, changeable);
-        let sound = self.sound_section(ui, changeable);
-        let usb = self.usb_section(ui);
-        display.or(sound).or(usb)
-    }
-
-    /// The Options page; what a control there asks, when one changed.
-    fn options(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
-        let clipboard = self.clipboard_section(ui, changeable);
-        let autostart = self.autostart_section(ui);
-        let shares = self.shares_section(ui, changeable);
-        clipboard.or(autostart).or(shares)
-    }
-
     /// The USB devices section: the VM's rules, each with its auto-connect checkbox.
     fn usb_section(&mut self, ui: &mut Ui) -> Option<Result<Outcome, String>> {
         let mut answer = None;
         let changeable = self.options_locked().is_ok();
-        Text::new("USB devices").role(TypeRole::Title).show(ui);
+        look::section(ui, "USB devices");
         if self.usb_rules.is_empty() {
             Text::new("None yet. Connect a device of this computer's in VM > Removable Devices, where it can also be set to connect automatically.")
                 .shade(Shade::Faint)
@@ -804,22 +929,28 @@ impl NetworkSettings {
     fn autostart_section(&mut self, ui: &mut Ui) -> Option<Result<Outcome, String>> {
         let mut answer = None;
         let changeable = self.options_locked().is_ok();
-        Text::new("Start with this computer")
-            .role(TypeRole::Title)
-            .show(ui);
+        look::section(ui, "Start with this computer");
         craft::ui::choice::Checkbox::new(Bind::bound(&mut self.autostart_on))
             .label("Start this VM when the computer starts")
             .enabled(changeable)
             .show(ui);
         if self.autostart_on {
-            Row::new().wrap(true).show(ui, |ui, _| {
-                TextField::new("Start order", Bind::bound(&mut self.autostart_order))
-                    .placeholder("10")
-                    .show(ui);
-                TextField::new("Delay (seconds)", Bind::bound(&mut self.autostart_delay))
-                    .placeholder("0")
-                    .show(ui);
-            });
+            Field::new("Start order")
+                .help(Help::Text("Lower orders start first.".into()))
+                .show(ui, |ui, _| {
+                    TextField::new("Start order", Bind::bound(&mut self.autostart_order))
+                        .placeholder("10")
+                        .show(ui)
+                });
+            Field::new("Delay (seconds)")
+                .help(Help::Text(
+                    "How long to wait after this VM before starting the next.".into(),
+                ))
+                .show(ui, |ui, _| {
+                    TextField::new("Delay (seconds)", Bind::bound(&mut self.autostart_delay))
+                        .placeholder("0")
+                        .show(ui)
+                });
             craft::ui::choice::Checkbox::new(Bind::bound(&mut self.autostart_wait))
                 .label("Start the next VM only once this one's guest agent answers")
                 .enabled(changeable)
@@ -846,7 +977,7 @@ impl NetworkSettings {
     /// The Shared Folders section.
     fn shares_section(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
         let mut answer = None;
-        Text::new("Shared folders").role(TypeRole::Title).show(ui);
+        look::section(ui, "Shared folders");
         if self.virtiofsd == Some(false) {
             Text::new("This computer has no virtiofsd, which shared folders need: install it with vmcraft's other system packages.")
                 .shade(Shade::Muted)
@@ -874,13 +1005,28 @@ impl NetworkSettings {
                 }
             });
         }
+        look::section(ui, "Add a folder");
+        let can_browse = self.can_browse;
+        let shown = Field::new("Folder on this computer").show(ui, |ui, _| {
+            let mut row =
+                PathRow::new("Folder on this computer", Bind::bound(&mut self.share_path))
+                    .placeholder("/home/me/Projects");
+            if !can_browse {
+                row = row.browse_reason("This window can't show file dialogs: type the path.");
+            }
+            row.show(ui)
+        });
+        if shown.inner.is_some_and(|row| row.browse) {
+            self.browse = true;
+        }
+        Field::new("Name in the guest")
+            .help(Help::Text("Blank: the folder's own name.".into()))
+            .show(ui, |ui, _| {
+                TextField::new("Name in the guest", Bind::bound(&mut self.share_name))
+                    .placeholder("its own name")
+                    .show(ui)
+            });
         Row::new().wrap(true).show(ui, |ui, _| {
-            TextField::new("Folder on this computer", Bind::bound(&mut self.share_path))
-                .placeholder("/home/me/Projects")
-                .show(ui);
-            TextField::new("Name in the guest", Bind::bound(&mut self.share_name))
-                .placeholder("its own name")
-                .show(ui);
             craft::ui::choice::Checkbox::new(Bind::bound(&mut self.share_read_only))
                 .label("Read-only")
                 .show(ui);
@@ -926,7 +1072,7 @@ impl NetworkSettings {
         changeable: bool,
     ) -> Option<Result<Outcome, String>> {
         let display = self.display?;
-        Text::new("Display").role(TypeRole::Title).show(ui);
+        look::section(ui, "Display");
         if !display.multihead {
             Text::new("This VM has one display: Windows and other guests use the standard VGA until vmcraft's guest tools install virtio-gpu drivers.")
                 .shade(Shade::Faint)
@@ -963,7 +1109,7 @@ impl NetworkSettings {
     /// the checkbox asks, when it changed.
     fn sound_section(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
         let output = self.sound.as_ref()?.output.clone();
-        Text::new("Sound").role(TypeRole::Title).show(ui);
+        look::section(ui, "Sound");
         Text::new(sound_words(&output)).shade(Shade::Faint).show(ui);
         let before = self.microphone_wanted;
         craft::ui::choice::Checkbox::new(Bind::bound(&mut self.microphone_wanted))
@@ -980,7 +1126,7 @@ impl NetworkSettings {
         changeable: bool,
     ) -> Option<Result<Outcome, String>> {
         let clipboard = self.clipboard?;
-        Text::new("Clipboard").role(TypeRole::Title).show(ui);
+        look::section(ui, "Clipboard");
         if clipboard.always {
             Text::new("This VM shares the clipboard with its console, and its memory can still be saved. Share Clipboard in the View menu turns sharing off in this window.")
                 .shade(Shade::Faint)
@@ -996,6 +1142,151 @@ impl NetworkSettings {
             .shade(Shade::Faint)
             .show(ui);
         (self.clipboard_wanted != before).then(|| self.set_clipboard())
+    }
+
+    /// The pane of the entry shown; what a control there asks, when one changed.
+    fn pane_ui(
+        &mut self,
+        ui: &mut Ui,
+        pane: Option<Pane>,
+        changeable: bool,
+        saved: Option<&str>,
+        current: Option<&AdapterRow>,
+    ) -> Option<Result<Outcome, String>> {
+        match pane? {
+            Pane::Readout(at) => {
+                let device = self.devices.get(at)?.clone();
+                look::section(ui, &device.label);
+                let help = match device.icon {
+                    "layers" => "The system memory the guest sees, set when the VM was made.",
+                    "gauge" => "The virtual CPUs the guest gets, set when the VM was made.",
+                    "drive" => {
+                        "The disk's size as the guest sees it. On this computer it takes only the room the guest has filled."
+                    }
+                    "file" => {
+                        "The image in the drive; the VM boots from it when its disk has no system."
+                    }
+                    "settings" => "How the VM boots: UEFI (most systems today) or the older BIOS.",
+                    "lock" => "A TPM 2.0 for the guest (Windows 11 needs one), kept with the VM.",
+                    _ => "",
+                };
+                let mut field = Field::new(device.label.clone()).value(device.value.clone());
+                if !help.is_empty() {
+                    field = field.help(Help::Text(help.into()));
+                }
+                field.show(ui, |ui, _| Text::new(device.value.clone()).show(ui));
+                None
+            }
+            Pane::Adapter(_) => self.network_pane(ui, changeable, saved, current),
+            Pane::Usb => self.usb_section(ui),
+            Pane::Sound => self.sound_section(ui, changeable),
+            Pane::Display => {
+                if self.display.is_none() {
+                    look::section(ui, "Display");
+                    Text::new("Unknown").shade(Shade::Muted).show(ui);
+                }
+                self.display_section(ui, changeable)
+            }
+            Pane::Clipboard => self.clipboard_section(ui, changeable),
+            Pane::Autostart => self.autostart_section(ui),
+            Pane::Shares => self.shares_section(ui, changeable),
+        }
+    }
+
+    /// The network adapter shown: what it is connected to, and its port forwards.
+    fn network_pane(
+        &mut self,
+        ui: &mut Ui,
+        changeable: bool,
+        saved: Option<&str>,
+        current: Option<&AdapterRow>,
+    ) -> Option<Result<Outcome, String>> {
+        let mut answer = None;
+        let title = match current {
+            Some(adapter) if self.adapters.len() > 1 => format!("Network adapter ({})", adapter.id),
+            _ => "Network adapter".to_owned(),
+        };
+        look::section(ui, &title);
+        RadioGroup::new("Connected to", Bind::bound(&mut self.chosen)).show(ui, |ui, _| {
+            for choice in &self.choices {
+                let detail = match &choice.blocked {
+                    Some(why) => format!("{} {why}", choice.detail),
+                    None => choice.detail.clone(),
+                };
+                Radio::new(choice.value.clone())
+                    .label(choice.label.clone())
+                    .detail(detail)
+                    .enabled(changeable && !choice.value.is_empty() && choice.blocked.is_none())
+                    .show(ui);
+            }
+        });
+        Row::new().wrap(true).show(ui, |ui, _| {
+            let changed = saved != Some(self.chosen.as_str());
+            if Button::new("Connect")
+                .enabled(changeable && changed)
+                .show(ui)
+                .clicked()
+            {
+                answer = Some(self.connect());
+            }
+            if self.offer_setup && Button::new("Install System Components").show(ui).clicked() {
+                answer = Some(Ok(self.set_up()));
+            }
+        });
+        if let Some(why) = &self.setup_blocked {
+            Text::new(why.clone()).shade(Shade::Faint).show(ui);
+        }
+        if let Some(adapter) = current
+            && adapter.attached == "nat"
+        {
+            look::section(ui, "Port forwards");
+            if adapter.forwards.is_empty() {
+                Text::new("None yet: nothing outside the VM can reach it.")
+                    .shade(Shade::Faint)
+                    .show(ui);
+            }
+            for forward in &adapter.forwards {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(format!(
+                        "{}:{} → guest port {} ({})",
+                        forward.host_address,
+                        forward.host_port,
+                        forward.guest_port,
+                        forward.protocol.to_uppercase()
+                    ))
+                    .show(ui);
+                    if Button::new("Remove").enabled(changeable).show(ui).clicked() {
+                        answer = Some(self.remove_forward(forward));
+                    }
+                });
+            }
+            Field::new("Port on this computer").show(ui, |ui, _| {
+                TextField::new("Port on this computer", Bind::bound(&mut self.host_port))
+                    .placeholder("2222")
+                    .show(ui)
+            });
+            Field::new("Port in the guest").show(ui, |ui, _| {
+                TextField::new("Port in the guest", Bind::bound(&mut self.guest_port))
+                    .placeholder("22")
+                    .show(ui)
+            });
+            Row::new().wrap(true).show(ui, |ui, _| {
+                craft::ui::choice::Checkbox::new(Bind::bound(&mut self.udp))
+                    .label("UDP")
+                    .show(ui);
+                if Button::new("Add Forward")
+                    .enabled(changeable)
+                    .show(ui)
+                    .clicked()
+                {
+                    answer = Some(self.add_forward());
+                }
+            });
+            Text::new("Forwards listen on 127.0.0.1, so only this computer reaches them.")
+                .shade(Shade::Faint)
+                .show(ui);
+        }
+        answer
     }
 
     /// Runs the system components' setup.
@@ -1017,144 +1308,78 @@ impl NetworkSettings {
         let current = self.current().cloned();
         let saved = current.as_ref().map(|a| a.attached.clone());
         let mut open = self.open;
+        let panes = self.panes();
+        let entries: Vec<Entry> = panes.iter().map(|(_, entry)| entry.clone()).collect();
+        let pane = panes.get(self.entry).map(|(pane, _)| *pane);
+        let mut picked_page = None;
+        let mut picked_entry = None;
         let shown = Dialog::new(format!("Settings for {}", self.target.name))
             .opened(Bind::bound(&mut open))
             .resizable(true)
             .buttons([FooterButton::new("Close", DialogRole::Cancel)])
             .show(ui, |ui, _| {
                 Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
-                    RadioGroup::new("Page", Bind::bound(&mut self.page)).show(ui, |ui, _| {
-                        Radio::new(HARDWARE).label("Hardware").show(ui);
-                        Radio::new(OPTIONS).label("Options").show(ui);
-                    });
-                    if self.page == OPTIONS {
-                        if let Some(why) = &locked {
-                            Text::new(format!("{why} (Start with this computer can change now.)"))
-                                .shade(Shade::Muted)
-                                .show(ui);
-                        }
-                        if let Some(asked) = self.options(ui, changeable) {
-                            answer.get_or_insert(asked);
-                        }
-                        return;
-                    }
-                    Text::new("Network adapters").role(TypeRole::Title).show(ui);
+                    let keys = [HARDWARE, OPTIONS];
+                    let source = keyed(&keys, |key: &usize| *key);
+                    let out = TabStrip::new("Settings pages").shown(self.page).show_items(
+                        ui,
+                        &source,
+                        &mut |key, _| {
+                            Tab::new(if *key == OPTIONS {
+                                "Options"
+                            } else {
+                                "Hardware"
+                            })
+                            .closable(false)
+                        },
+                    );
+                    picked_page = out.picked;
                     if let Some(error) = &self.error {
                         Text::new(error.clone()).shade(Shade::Muted).show(ui);
                     }
                     if let Some(why) = &locked {
-                        Text::new(why.clone()).shade(Shade::Muted).show(ui);
+                        let why = if self.page == OPTIONS {
+                            format!("{why} (Start with this computer can change now.)")
+                        } else {
+                            why.clone()
+                        };
+                        Text::new(why).shade(Shade::Muted).show(ui);
                     }
-                    if self.adapters.is_empty() {
-                        Text::new("The VM has no network adapter.")
-                            .shade(Shade::Muted)
-                            .show(ui);
-                        if let Some(asked) = self.hardware(ui, changeable) {
-                            answer.get_or_insert(asked);
-                        }
-                        return;
-                    }
-                    if self.adapters.len() > 1 {
-                        RadioGroup::new("Adapter", Bind::bound(&mut self.adapter)).show(
-                            ui,
-                            |ui, _| {
-                                for (at, adapter) in self.adapters.iter().enumerate() {
-                                    Radio::new(at).label(adapter.id.clone()).show(ui);
-                                }
-                            },
-                        );
-                    }
-                    RadioGroup::new("Connected to", Bind::bound(&mut self.chosen)).show(
-                        ui,
-                        |ui, _| {
-                            for choice in &self.choices {
-                                let detail = match &choice.blocked {
-                                    Some(why) => format!("{} {why}", choice.detail),
-                                    None => choice.detail.clone(),
-                                };
-                                Radio::new(choice.value.clone())
-                                    .label(choice.label.clone())
-                                    .detail(detail)
-                                    .enabled(
-                                        changeable
-                                            && !choice.value.is_empty()
-                                            && choice.blocked.is_none(),
-                                    )
-                                    .show(ui);
-                            }
-                        },
-                    );
-                    Row::new().wrap(true).show(ui, |ui, _| {
-                        let changed = saved.as_deref() != Some(self.chosen.as_str());
-                        if Button::new("Connect")
-                            .enabled(changeable && changed)
-                            .show(ui)
-                            .clicked()
-                        {
-                            answer = Some(self.connect());
-                        }
-                        if self.offer_setup
-                            && Button::new("Install System Components").show(ui).clicked()
-                        {
-                            answer = Some(Ok(self.set_up()));
-                        }
-                    });
-                    if let Some(why) = &self.setup_blocked {
-                        Text::new(why.clone()).shade(Shade::Faint).show(ui);
-                    }
-                    if let Some(adapter) = &current
-                        && adapter.attached == "nat"
-                    {
-                        Text::new("Port forwards").role(TypeRole::Label).show(ui);
-                        if adapter.forwards.is_empty() {
-                            Text::new("None yet: nothing outside the VM can reach it.")
-                                .shade(Shade::Faint)
-                                .show(ui);
-                        }
-                        for forward in &adapter.forwards {
-                            Row::new().show(ui, |ui, _| {
-                                Text::new(format!(
-                                    "{}:{} → guest port {} ({})",
-                                    forward.host_address,
-                                    forward.host_port,
-                                    forward.guest_port,
-                                    forward.protocol.to_uppercase()
-                                ))
-                                .show(ui);
-                                if Button::new("Remove").enabled(changeable).show(ui).clicked() {
-                                    answer = Some(self.remove_forward(forward));
+                    Grid::new(LIST_COLUMNS)
+                        .gap(Gap::Section)
+                        .cells(CellAlign::Top)
+                        .fill_width()
+                        .show(ui, |ui, _| {
+                            let name = if self.page == OPTIONS {
+                                "Options"
+                            } else {
+                                "Devices"
+                            };
+                            picked_entry = look::pick_list(ui, name, &entries, self.entry);
+                            Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+                                if let Some(asked) = self.pane_ui(
+                                    ui,
+                                    pane,
+                                    changeable,
+                                    saved.as_deref(),
+                                    current.as_ref(),
+                                ) {
+                                    answer.get_or_insert(asked);
                                 }
                             });
-                        }
-                        Row::new().wrap(true).show(ui, |ui, _| {
-                            TextField::new("Host port", Bind::bound(&mut self.host_port))
-                                .placeholder("2222")
-                                .show(ui);
-                            TextField::new("Guest port", Bind::bound(&mut self.guest_port))
-                                .placeholder("22")
-                                .show(ui);
-                            craft::ui::choice::Checkbox::new(Bind::bound(&mut self.udp))
-                                .label("UDP")
-                                .show(ui);
-                            if Button::new("Add Forward")
-                                .enabled(changeable)
-                                .show(ui)
-                                .clicked()
-                            {
-                                answer = Some(self.add_forward());
-                            }
                         });
-                        Text::new(
-                            "Forwards listen on 127.0.0.1, so only this computer reaches them.",
-                        )
-                        .shade(Shade::Faint)
-                        .show(ui);
-                    }
-                    if let Some(asked) = self.hardware(ui, changeable) {
-                        answer.get_or_insert(asked);
-                    }
                 });
             });
+        if let Some(page) = picked_page.filter(|page| *page != self.page) {
+            self.page = page.min(OPTIONS);
+            self.entry = 0;
+        }
+        if let Some(entry) = picked_entry {
+            self.entry = entry;
+            if let Some(Pane::Adapter(at)) = self.pane() {
+                self.adapter = at;
+            }
+        }
         self.open = open;
         if self.adapter != adapter_before {
             // Another adapter: show what it is on.

@@ -6,15 +6,18 @@
 //! this module runs the interface's own.
 
 use craft::behavior::keyed;
+use craft::behavior::{ColumnWidth, IconId};
 use craft::menu::{ItemState, LayoutOptions, MenuBar, MenuBarUi, Target, apply_state};
 use craft::ui::bars::{BarItem, BarItems, ItemDisplay};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
-    BodyCx, Gap, Pad, Props as _, Revision, SaveKey, Show as _, ShowCollection as _,
+    BodyCx, Gap, Pad, Props as _, Revision, SaveKey, Scroll, Show as _, ShowCollection as _,
     ShowContainer as _, Tracked,
 };
-use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::display::{Icon, Shade, Text};
+use craft::ui::layout::{CellAlign, GridFit};
+use craft::ui::layout_components::{Grid, Row, Stack};
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{
     ClipItem, ClipboardHandle, CommandGate, CommandInput, CommandStates,
 };
@@ -28,7 +31,7 @@ use egui::Ui;
 use serde_json::{Map, Value};
 
 use crate::about::{About, BuildInfo};
-use crate::backend::{Backend, FolderPicker, HostClipboard};
+use crate::backend::{Backend, HostClipboard, PathPicker, Pick, PickFor};
 use crate::commands::{CommandInfo, Commands, Context};
 use crate::console_view::{ConsoleView, Polled, Scale};
 use crate::serial_view::SerialView;
@@ -45,6 +48,7 @@ use crate::dialogs::{
     CloneForm, Confirm, MakeTemplate, Manager, Outcome, TakeSnapshot, Target as DialogTarget,
 };
 use crate::editor::NetworkEditor;
+use crate::look;
 use crate::menus;
 use crate::network;
 use crate::new_vm::NewVmForm;
@@ -166,7 +170,7 @@ pub struct Vmcraft {
     library: Vec<VmTab>,
     /// Why the library couldn't be listed, if it couldn't.
     library_error: Option<String>,
-    picker: Option<Box<dyn FolderPicker>>,
+    picker: Option<Box<dyn PathPicker>>,
     /// Reads the host's clipboard, for the guest.
     host_clipboard: Option<Box<dyn HostClipboard>>,
     /// The open VM tabs; the Home tab is always first and is not in the list.
@@ -189,6 +193,9 @@ pub struct Vmcraft {
     network: Option<NetworkPanel>,
     /// The Guest tools panel's report for the VM in front.
     tools: Option<ToolsPanel>,
+    /// `vm.info` of the VM in front, by bundle, for its device list; read again after
+    /// a dialog changed something.
+    hardware: Option<(String, Value)>,
     /// The status bar's line about the VM in front's USB devices and shared folders.
     devices_line: Option<String>,
     /// Text to put on the clipboard on the next pass.
@@ -279,6 +286,7 @@ impl Vmcraft {
             scale: Scale::Fit,
             autofit: true,
             share_clipboard: true,
+            hardware: None,
             clipboard_agent: None,
             full_screen: false,
             full_screen_applied: false,
@@ -295,7 +303,7 @@ impl Vmcraft {
     }
 
     /// Lets Open VM Bundle ask for a folder through `picker`.
-    pub fn with_picker(mut self, picker: Box<dyn FolderPicker>) -> Self {
+    pub fn with_picker(mut self, picker: Box<dyn PathPicker>) -> Self {
         self.picker = Some(picker);
         self.states_for = None;
         self
@@ -612,7 +620,8 @@ impl Vmcraft {
         self.dialog = Some(Open::Settings(Box::new(
             NetworkSettings::new(target, info, networks, setup, adapter.as_deref())
                 .with_shares(shares)
-                .on_page(page),
+                .on_page(page)
+                .browsable(self.picker.is_some()),
         )));
     }
 
@@ -683,6 +692,8 @@ impl Vmcraft {
     /// Acts on what a dialog answered: runs its command, opens the next dialog, or brings
     /// the Snapshot Manager back. A form that can't run yet stays open, saying why.
     fn finish(&mut self, outcome: Result<Outcome, String>) {
+        // Whatever the dialog did may have changed the VM: read its devices again.
+        self.hardware = None;
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(why) => {
@@ -821,7 +832,15 @@ impl Vmcraft {
             Some(Open::Clone(dialog)) => dialog.show(ui),
             Some(Open::Template(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
-            Some(Open::Settings(dialog)) => dialog.show(ui),
+            Some(Open::Settings(dialog)) => {
+                let answer = dialog.show(ui);
+                if dialog.take_browse()
+                    && let Some(picker) = &mut self.picker
+                {
+                    picker.ask(PickFor::ShareFolder, "Folder to Share", Pick::Folder);
+                }
+                answer
+            }
             Some(Open::Editor(dialog)) => dialog.show(ui),
             Some(Open::Devices(dialog)) => dialog.show(ui),
             Some(Open::NewVm(dialog)) => {
@@ -830,6 +849,11 @@ impl Vmcraft {
                 if let Some((id, arguments)) = dialog.take_request() {
                     let result = self.backend.run(&id, &arguments);
                     dialog.answer(&id, result);
+                }
+                if let Some((purpose, title, pick)) = dialog.take_browse()
+                    && let Some(picker) = &mut self.picker
+                {
+                    picker.ask(purpose, title, pick);
                 }
                 answer
             }
@@ -915,7 +939,7 @@ impl Vmcraft {
             "help.about" => self.about_open = true,
             "vm.open" => {
                 if let Some(picker) = &mut self.picker {
-                    picker.ask("Open VM Bundle");
+                    picker.ask(PickFor::OpenBundle, "Open VM Bundle", Pick::Folder);
                 }
             }
             "vm.snapshot" | "vm.snapshot-manager" | "vm.clone" | "vm.make-template" => {
@@ -943,7 +967,9 @@ impl Vmcraft {
                 self.back_to_editor = false;
                 let info = self.backend.run("host.info", &Map::new());
                 let catalog = self.backend.run("catalog.list", &Map::new());
-                self.dialog = Some(Open::NewVm(Box::new(NewVmForm::new(info, catalog))));
+                self.dialog = Some(Open::NewVm(Box::new(
+                    NewVmForm::new(info, catalog).browsable(self.picker.is_some()),
+                )));
             }
             "edit.network-editor" => {
                 self.back_to_manager = false;
@@ -1086,20 +1112,30 @@ impl Vmcraft {
         }
     }
 
-    /// Takes the folder dialog's answers.
+    /// Takes the file and folder dialogs' answers, each to what asked for it.
     fn poll_picker(&mut self) {
         let answers = self
             .picker
             .as_mut()
             .map(|picker| picker.poll())
             .unwrap_or_default();
-        for answer in answers {
+        for (purpose, answer) in answers {
             match answer {
-                Ok(Some(folder)) => self.open_bundle(&folder),
+                Ok(Some(path)) => match (purpose, &mut self.dialog) {
+                    (PickFor::OpenBundle, _) => self.open_bundle(&path),
+                    (PickFor::WizardImage | PickFor::WizardFolder, Some(Open::NewVm(form))) => {
+                        form.picked(purpose, &path)
+                    }
+                    (PickFor::ShareFolder, Some(Open::Settings(settings))) => {
+                        settings.picked_share_folder(&path);
+                    }
+                    // The dialog that asked was closed meanwhile.
+                    _ => {}
+                },
                 Ok(None) => {}
                 Err(why) => self
                     .notes
-                    .push(format!("The folder dialog couldn't be shown: {why}")),
+                    .push(format!("The file dialog couldn't be shown: {why}")),
             }
         }
     }
@@ -1294,34 +1330,49 @@ impl Vmcraft {
             .map(|(section, id)| {
                 BarItem::new(id)
                     .section(u16::try_from(section).unwrap_or(0))
-                    .display(ItemDisplay::Icon)
+                    .display(ItemDisplay::IconText)
             })
             .collect();
         BarItems::new(items).show(ui);
     }
 
     fn library(&mut self, ui: &mut Ui) {
-        let mut opened = None;
         ui.set_min_width(LIBRARY_WIDTH);
-        Stack::new().pad(Pad::Regular).show(ui, |ui, _| {
-            Text::new("Library").role(TypeRole::Title).show(ui);
-            if let Some(error) = &self.library_error {
-                Text::new(error.clone()).shade(Shade::Muted).show(ui);
-            } else if self.library.is_empty() {
-                Text::new("No VMs yet").shade(Shade::Muted).show(ui);
-            }
-            for (at, vm) in self.library.iter().enumerate() {
-                let label = match (vm.present, vm.running) {
-                    (false, _) => format!("{} (missing)", vm.name),
-                    (true, Some(true)) => format!("{} (running)", vm.name),
-                    _ if vm.template => format!("{} (template)", vm.name),
-                    _ => vm.name.clone(),
+        let shown = self.current().map(|tab| tab.bundle.clone());
+        let entries: Vec<look::Entry> = self
+            .library
+            .iter()
+            .map(|vm| {
+                let (icon, state) = match (vm.present, vm.running) {
+                    (false, _) => ("warning", Some("missing")),
+                    (true, Some(true)) => ("play", Some("running")),
+                    _ if vm.template => ("layers", Some("template")),
+                    _ => ("monitor", None),
                 };
-                if Button::new(label).show(ui).clicked() {
-                    opened = Some(at);
+                let entry = look::Entry::new(icon, vm.name.clone());
+                match state {
+                    Some(state) => entry.value(state),
+                    None => entry,
                 }
-            }
-        });
+            })
+            .collect();
+        let picked = shown
+            .and_then(|bundle| self.library.iter().position(|vm| vm.bundle == bundle))
+            .unwrap_or(usize::MAX);
+        let mut opened = None;
+        Stack::new()
+            .pad(Pad::Regular)
+            .gap(Gap::Stack)
+            .show(ui, |ui, _| {
+                look::section(ui, "Library");
+                if let Some(error) = &self.library_error {
+                    Text::new(error.clone()).shade(Shade::Muted).show(ui);
+                } else if self.library.is_empty() {
+                    Text::new("No VMs yet").shade(Shade::Muted).show(ui);
+                } else {
+                    opened = look::pick_list(ui, "Library", &entries, picked);
+                }
+            });
         if let Some(at) = opened {
             self.show_vm(at);
         }
@@ -1724,8 +1775,12 @@ impl Vmcraft {
         };
         let mut open_console = false;
         let mut tools_action = None;
+        let info = self.hardware_of(&tab.bundle);
+        let devices = crate::hardware::devices(&info);
+        let details = crate::hardware::details(&info, &tab.bundle);
         Stack::new()
             .pad(Pad::Page)
+            .scroll(Scroll::vertical())
             .gap(Gap::Stack)
             .show(ui, |ui, _| {
                 Text::new(tab.name.clone()).role(TypeRole::Heading).show(ui);
@@ -1735,30 +1790,58 @@ impl Vmcraft {
                         Button::command(*id).show(ui);
                     }
                 });
-                let thumbnail = self
-                    .console
-                    .as_ref()
-                    .filter(|view| view.bundle() == tab.bundle && view.size().is_some());
-                if let Some(view) = thumbnail {
-                    Text::new("Console").role(TypeRole::Title).show(ui);
-                    if view.thumbnail(ui, THUMBNAIL_WIDTH) {
-                        open_console = true;
-                    }
-                }
-                if let Some(copy) = self.network_panel(ui) {
-                    self.to_copy.push(copy);
-                }
-                if tab.running == Some(true)
-                    && let Some(id) = self.tools_panel(ui)
-                {
-                    tools_action = Some(id);
-                }
-                Text::new("Devices").role(TypeRole::Title).show(ui);
-                Text::new("The device list comes with VM settings (M1).")
-                    .shade(Shade::Faint)
-                    .show(ui);
-                Text::new("Details").role(TypeRole::Title).show(ui);
-                Text::new(format!("Bundle: {}", tab.bundle)).show(ui);
+                Grid::new(SUMMARY_COLUMNS)
+                    .gap(Gap::Section)
+                    .cells(CellAlign::Top)
+                    .fill_width()
+                    .show(ui, |ui, _| {
+                        Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
+                            look::section(ui, "Devices");
+                            Grid::new(DEVICE_COLUMNS)
+                                .gap(Gap::Item)
+                                .fit(GridFit::Fixed)
+                                .fill_width()
+                                .show(ui, |ui, _| {
+                                    for device in &devices {
+                                        Icon::new(IconSpec::svg(IconId::new(device.icon))).show(ui);
+                                        Text::new(device.label.clone()).show(ui);
+                                        Text::new(device.value.clone())
+                                            .shade(Shade::Muted)
+                                            .show(ui);
+                                    }
+                                });
+                            look::section(ui, "Details");
+                            Grid::new(DETAIL_COLUMNS)
+                                .gap(Gap::Item)
+                                .fit(GridFit::Fixed)
+                                .fill_width()
+                                .show(ui, |ui, _| {
+                                    for (name, value) in &details {
+                                        Text::new(name.clone()).show(ui);
+                                        Text::new(value.clone()).shade(Shade::Muted).show(ui);
+                                    }
+                                });
+                        });
+                        Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
+                            let thumbnail = self.console.as_ref().filter(|view| {
+                                view.bundle() == tab.bundle && view.size().is_some()
+                            });
+                            if let Some(view) = thumbnail {
+                                look::section(ui, "Console");
+                                if view.thumbnail(ui, THUMBNAIL_WIDTH) {
+                                    open_console = true;
+                                }
+                            }
+                            if let Some(copy) = self.network_panel(ui) {
+                                self.to_copy.push(copy);
+                            }
+                            if tab.running == Some(true)
+                                && let Some(id) = self.tools_panel(ui)
+                            {
+                                tools_action = Some(id);
+                            }
+                        });
+                    });
             });
         if open_console {
             self.fire("vm.console");
@@ -1769,7 +1852,37 @@ impl Vmcraft {
     }
 }
 
+/// The summary page's two columns: devices and details, then console, network and
+/// guest tools.
+const SUMMARY_COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+/// A device line: its icon, what it is, what it has.
+const DEVICE_COLUMNS: &[ColumnWidth] = &[
+    ColumnWidth::Content,
+    ColumnWidth::Content,
+    ColumnWidth::fill(1.0),
+];
+/// A detail line: its name and value.
+const DETAIL_COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
+
 impl Vmcraft {
+    /// `vm.info` of the VM at `bundle`, read once and kept until a dialog changes
+    /// something or another VM comes in front; `Null` when it couldn't be read.
+    fn hardware_of(&mut self, bundle: &str) -> Value {
+        if let Some((read, info)) = &self.hardware
+            && read == bundle
+        {
+            return info.clone();
+        }
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle.to_owned()));
+        let info = self
+            .backend
+            .run("vm.info", &arguments)
+            .unwrap_or(Value::Null);
+        self.hardware = Some((bundle.to_owned(), info.clone()));
+        info
+    }
+
     /// The Guest tools panel: the badge, why, an install's progress, and Install or
     /// Update Guest Tools when that is what the VM needs. While the tools aren't seen
     /// yet or an install runs, it looks again every few seconds. Once the virtio drivers
@@ -1796,7 +1909,7 @@ impl Vmcraft {
         }
         let panel = self.tools.as_ref()?;
         let mut pressed = None;
-        Text::new("Guest tools").role(TypeRole::Title).show(ui);
+        look::section(ui, "Guest tools");
         match &panel.report {
             Err(error) => {
                 Text::new(error.clone()).shade(Shade::Muted).show(ui);
@@ -1865,7 +1978,7 @@ impl Vmcraft {
         }
         let panel = self.network.as_ref()?;
         let mut copy = None;
-        Text::new("Network").role(TypeRole::Title).show(ui);
+        look::section(ui, "Network");
         match &panel.report {
             Err(error) => {
                 Text::new(error.clone()).shade(Shade::Muted).show(ui);

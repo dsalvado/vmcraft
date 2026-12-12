@@ -19,7 +19,7 @@ use engine::commands::Registry;
 use engine::host::Host;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
-use ui_egui::backend::{Backend, FolderPicker};
+use ui_egui::backend::{Backend, PathPicker, Pick, PickFor};
 use ui_egui::{BuildInfo, Vmcraft};
 
 /// The engine in this process, as the desktop app runs it without an agent.
@@ -42,21 +42,21 @@ impl Backend for Local {
     }
 }
 
-/// What the picker answers: a folder, a cancel, or why no dialog showed.
-type Answer = Result<Option<String>, String>;
+/// What the picker answers: what for, and a path, a cancel, or why no dialog showed.
+type Answer = (PickFor, Result<Option<String>, String>);
 
-/// A picker that answers with the folders queued in `answers`.
+/// A picker that records what it was asked and answers with what `answers` holds.
 #[derive(Clone, Default)]
-struct Picker {
-    asked: Rc<RefCell<usize>>,
-    answers: Rc<RefCell<Vec<Answer>>>,
+pub struct Picker {
+    pub asked: Rc<RefCell<Vec<(PickFor, Pick)>>>,
+    pub answers: Rc<RefCell<Vec<Answer>>>,
 }
 
-impl FolderPicker for Picker {
-    fn ask(&mut self, _title: &str) {
-        *self.asked.borrow_mut() += 1;
+impl PathPicker for Picker {
+    fn ask(&mut self, purpose: PickFor, _title: &str, pick: Pick) {
+        self.asked.borrow_mut().push((purpose, pick));
     }
-    fn poll(&mut self) -> Vec<Result<Option<String>, String>> {
+    fn poll(&mut self) -> Vec<Answer> {
         std::mem::take(&mut self.answers.borrow_mut())
     }
 }
@@ -104,8 +104,15 @@ fn a_bundle_opened_through_the_picker_joins_the_library() {
     assert!(draw(Rc::clone(&app)).by_label("No VMs yet").is_some());
 
     app.borrow_mut().fire("vm.open");
-    assert_eq!(*picker.asked.borrow(), 1, "Open asks for a folder");
-    picker.answers.borrow_mut().push(Ok(Some(folder.clone())));
+    assert_eq!(
+        *picker.asked.borrow(),
+        [(PickFor::OpenBundle, Pick::Folder)],
+        "Open asks for a folder"
+    );
+    picker
+        .answers
+        .borrow_mut()
+        .push((PickFor::OpenBundle, Ok(Some(folder.clone()))));
     let fixture = draw(Rc::clone(&app));
     assert!(
         fixture.by_label("Debian").is_some(),
@@ -136,9 +143,14 @@ fn a_cancelled_or_bad_pick_changes_nothing() {
     let not_a_bundle = dir.path().join("Photos");
     std::fs::create_dir(&not_a_bundle).unwrap();
     picker.answers.borrow_mut().extend([
-        Ok(None),
-        Ok(Some(not_a_bundle.to_str().unwrap().to_owned())),
-        Err("no portal".into()),
+        (PickFor::OpenBundle, Ok(None)),
+        (
+            PickFor::OpenBundle,
+            Ok(Some(not_a_bundle.to_str().unwrap().to_owned())),
+        ),
+        (PickFor::OpenBundle, Err("no portal".into())),
+        // An answer for a wizard that isn't open is dropped.
+        (PickFor::WizardImage, Ok(Some("/isos/a.iso".into()))),
     ]);
     let fixture = draw(Rc::clone(&app));
     assert!(fixture.by_label("No VMs yet").is_some());

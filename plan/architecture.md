@@ -1403,3 +1403,13 @@ and unplug. Nothing is installed on the real host, and no hardware is needed. It
 found that a device just plugged in must settle first: the agent waits until each
 interface has a driver (`usb::settled`, at most `usb_watch::SETTLE`, 5 s), so no
 host driver binds after QEMU opened the device.
+
+UI polish (M6.10): `ui-egui::hardware` turns `vm.info` into the device list ("Memory
+4 GiB", "Hard disk (SCSI) 32 GiB", from `disk_sizes`, which `vm.info` reads from each
+qcow2 header or a raw file's length) and the details; the VM page and Settings' Hardware
+page show it. `ui-egui::look` holds the shared pieces: `section` (a title with a rule)
+and `pick_list` (a craft `List` with one entry picked, icons and values, used by the
+library and Settings). File and folder dialogs go through `backend::PathPicker`
+(`PickFor` says what asked, `Pick` folder or file with extensions); the desktop app's
+`NativePicker` is craft's portal dialogs. eframe's `clipboard` feature gives text fields
+paste, since craft's shell installs no system clipboard.

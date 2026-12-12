@@ -285,7 +285,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "vm.info",
             label: "Details",
-            description: "Shows the VM's spec and whether it is running.",
+            description: "Shows the VM's spec, whether it is running, and each disk's size (disk_sizes, in bytes by disk id).",
             shortcut: None,
             params: &[BUNDLE],
             enabled: always,
@@ -1096,7 +1096,28 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
             "microphone": bundle.spec().microphone,
         },
         "display": display_report(bundle.spec()),
+        "disk_sizes": disk_sizes(&bundle),
     }))
+}
+
+/// Each disk's size as the guest sees it, in bytes, by id: a qcow2 disk's from its
+/// header, a raw one's from its length; `null` when it can't be read (missing).
+fn disk_sizes(bundle: &Bundle) -> Value {
+    let sizes: Map<String, Value> = bundle
+        .spec()
+        .disks
+        .iter()
+        .map(|disk| {
+            let path = bundle.path_of(&disk.file);
+            let size = match bundle::read_header(&path) {
+                Ok(header) => Some(header.size),
+                Err(bundle::Qcow2Error::NotQcow2) => std::fs::metadata(&path).ok().map(|m| m.len()),
+                Err(_) => None,
+            };
+            (disk.id.clone(), json!(size))
+        })
+        .collect();
+    Value::Object(sizes)
 }
 
 /// The VM's displays: how many it has, and whether it can have more than one.

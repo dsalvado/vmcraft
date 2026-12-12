@@ -89,6 +89,57 @@ fn create_writes_a_bundle_with_sensible_defaults() {
 }
 
 #[test]
+fn info_reports_each_disks_size() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let qemu_img = dir.path().join("qemu-img");
+    std::fs::write(
+        &qemu_img,
+        "#!/bin/sh\nfor a; do file=$prev; prev=$a; done\n: > \"$file\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&qemu_img, std::fs::Permissions::from_mode(0o755)).unwrap();
+    engine.host.qemu_img = Some(qemu_img);
+    let made = registry
+        .run(
+            &mut engine,
+            "vm.create",
+            &args(json!({"folder": dir.path().to_str().unwrap(), "name": "Sized", "disk-gib": 32})),
+        )
+        .unwrap();
+    let bundle = PathBuf::from(made["bundle"].as_str().unwrap());
+    let info = |engine: &mut Engine| {
+        registry
+            .run(engine, "vm.info", &args(json!({"bundle": made["bundle"]})))
+            .unwrap()
+    };
+    let disk = bundle.join("disks").join("disk0.qcow2");
+
+    // A qcow2 disk: its size as the guest sees it, from the header.
+    let mut header = vec![0_u8; 80];
+    header[..4].copy_from_slice(b"QFI\xfb");
+    header[4..8].copy_from_slice(&2_u32.to_be_bytes());
+    header[24..32].copy_from_slice(&(32_u64 << 30).to_be_bytes());
+    std::fs::write(&disk, &header).unwrap();
+    assert_eq!(info(&mut engine)["disk_sizes"]["disk0"], 32_u64 << 30);
+
+    // A raw disk: its length.
+    std::fs::write(&disk, vec![0_u8; 4096]).unwrap();
+    assert_eq!(info(&mut engine)["disk_sizes"]["disk0"], 4096);
+
+    // A damaged or missing one: unknown, and the rest of the answer still comes.
+    header[4..8].copy_from_slice(&9_u32.to_be_bytes());
+    std::fs::write(&disk, &header).unwrap();
+    assert_eq!(info(&mut engine)["disk_sizes"]["disk0"], Value::Null);
+    std::fs::remove_file(&disk).unwrap();
+    let answer = info(&mut engine);
+    assert_eq!(answer["disk_sizes"]["disk0"], Value::Null);
+    assert_eq!(answer["spec"]["name"], "Sized");
+}
+
+#[test]
 fn windows_vms_get_virtio_devices_only_with_virtio_win() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new().unwrap();

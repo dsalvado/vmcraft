@@ -21,8 +21,8 @@ use engine::host::Host;
 use serde_json::{Map, Value};
 use tempfile::TempDir;
 use ui_egui::app::Open;
-use ui_egui::backend::Backend;
-use ui_egui::new_vm::{Mode, NewVmForm, Page, Source};
+use ui_egui::backend::{Backend, PathPicker, Pick, PickFor};
+use ui_egui::new_vm::{Mode, NewVmForm, Page, Source, clean_path};
 use ui_egui::{BuildInfo, Vmcraft};
 
 struct Local(Engine, Registry);
@@ -108,8 +108,11 @@ fn a_vm_is_made_from_the_form() {
         ),
         (Page::Source, &["An empty disk", "An installer image"][..]),
         (Page::Account, &[][..]),
-        (Page::Hardware, &["Memory (MiB)", "Processors"][..]),
-        (Page::Summary, &["Name", "Folder"][..]),
+        (
+            Page::Hardware,
+            &["Memory (MiB)", "Processors", "Hard disk (GiB)"][..],
+        ),
+        (Page::Summary, &["Name", "Folder", "Browse…"][..]),
     ] {
         fill(&app, |f| {
             f.mode = Mode::Custom;
@@ -210,4 +213,100 @@ fn next_and_back_move_through_the_pages() {
     let cancel = fixture.by_label("Cancel").unwrap();
     fixture.click(&cancel).idle(4);
     assert!(app.borrow_mut().dialog().is_none());
+}
+
+/// What the picker answers: what for, and a path, a cancel, or why no dialog showed.
+type Answer = (PickFor, Result<Option<String>, String>);
+
+/// A picker that records what it was asked and answers with what `answers` holds.
+#[derive(Clone, Default)]
+struct Picker {
+    asked: Rc<RefCell<Vec<(PickFor, Pick)>>>,
+    answers: Rc<RefCell<Vec<Answer>>>,
+}
+
+impl PathPicker for Picker {
+    fn ask(&mut self, purpose: PickFor, _title: &str, pick: Pick) {
+        self.asked.borrow_mut().push((purpose, pick));
+    }
+    fn poll(&mut self) -> Vec<Answer> {
+        std::mem::take(&mut self.answers.borrow_mut())
+    }
+}
+
+#[test]
+fn browse_picks_the_iso_with_the_systems_dialog() {
+    let dir = TempDir::new().unwrap();
+    let mut host = Host::empty(dir.path().join("run"));
+    host.qemu_version = Some((8, 2));
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    let picker = Picker::default();
+    let app = Rc::new(RefCell::new(
+        Vmcraft::new(
+            Box::new(Local(Engine::new(host), Registry::default())),
+            BuildInfo::UNKNOWN,
+            false,
+        )
+        .with_picker(Box::new(picker.clone())),
+    ));
+    app.borrow_mut().fire("vm.create");
+    fill(&app, |f| {
+        f.page = Page::Source;
+        f.source = Source::Installer;
+    });
+    {
+        let shown = Rc::clone(&app);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+        fixture.room(Vec2::new(1200.0, 1600.0)).idle(30);
+        assert!(
+            fixture.by_label("ISO image").is_some(),
+            "the field is labelled"
+        );
+        let browse = fixture.by_label("Browse…").expect("a Browse button");
+        fixture.click(&browse);
+    }
+    let asked = picker.asked.borrow().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, PickFor::WizardImage);
+    assert!(
+        matches!(asked[0].1, Pick::File { extensions, .. } if extensions.contains(&"iso")),
+        "{asked:?}"
+    );
+
+    // The answer goes into the field, cleaned of what a file manager adds.
+    picker.answers.borrow_mut().push((
+        PickFor::WizardImage,
+        Ok(Some("file:///home/me/My%20ISOs/alpine.iso".into())),
+    ));
+    shows(&app, &["ISO image"]);
+    assert_eq!(form(&app).image, "/home/me/My ISOs/alpine.iso");
+
+    // A cancel changes nothing.
+    picker
+        .answers
+        .borrow_mut()
+        .push((PickFor::WizardImage, Ok(None)));
+    shows(&app, &["ISO image"]);
+    assert_eq!(form(&app).image, "/home/me/My ISOs/alpine.iso");
+}
+
+#[test]
+fn pasted_paths_are_cleaned_up() {
+    for (pasted, path) in [
+        ("  /isos/a.iso \n", "/isos/a.iso"),
+        ("'/isos/my file.iso'", "/isos/my file.iso"),
+        ("\"/isos/my file.iso\"", "/isos/my file.iso"),
+        ("file:///isos/my%20file.iso", "/isos/my file.iso"),
+        ("file://localhost/isos/a.iso", "/isos/a.iso"),
+        ("file:///isos/%E2%9C%93.iso", "/isos/✓.iso"),
+        // Bad escapes stay as they are; a bad decoding keeps the text.
+        ("file:///isos/100%.iso", "/isos/100%.iso"),
+        ("file:///isos/%FF.iso", "/isos/%FF.iso"),
+        ("/plain/path.iso", "/plain/path.iso"),
+        ("'", "'"),
+        ("", ""),
+    ] {
+        assert_eq!(clean_path(pasted), path, "{pasted:?}");
+    }
 }

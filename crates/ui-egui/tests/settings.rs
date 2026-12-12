@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use ui_egui::app::Open;
 use ui_egui::backend::Backend;
-use ui_egui::settings::NetworkSettings;
+use ui_egui::settings::{NetworkSettings, Pane};
 use ui_egui::{BuildInfo, Vmcraft};
 
 struct Local(Engine, Registry);
@@ -74,6 +74,14 @@ fn window(dir: &TempDir) -> Rc<RefCell<Vmcraft>> {
     app
 }
 
+/// Shows `pane` in the open Settings dialog, as a click on its entry does.
+fn show_pane(app: &Rc<RefCell<Vmcraft>>, pane: Pane) {
+    match app.borrow_mut().dialog() {
+        Some(Open::Settings(settings)) => settings.show_pane(pane),
+        other => panic!("Settings is open, not {other:?}"),
+    }
+}
+
 fn settings(app: &Rc<RefCell<Vmcraft>>) -> NetworkSettings {
     match app.borrow_mut().dialog() {
         Some(Open::Settings(settings)) => (**settings).clone(),
@@ -112,6 +120,23 @@ fn an_adapter_moves_between_networks_and_gets_forwards() {
         "{:?}",
         opened.choices
     );
+    // The Hardware page lists every device, labelled, with what it has.
+    let labels: Vec<String> = opened
+        .panes()
+        .iter()
+        .map(|(_, e)| e.label.clone())
+        .collect();
+    for label in [
+        "Memory",
+        "Processors",
+        "Network adapter",
+        "Display",
+        "Firmware",
+    ] {
+        assert!(labels.iter().any(|l| l == label), "{label} in {labels:?}");
+    }
+    assert_eq!(opened.pane(), Some(Pane::Readout(0)), "memory comes first");
+    show_pane(&app, Pane::Adapter(0));
     let fixture = {
         let input = app.borrow_mut().command_input();
         let shown = Rc::clone(&app);
@@ -126,7 +151,10 @@ fn an_adapter_moves_between_networks_and_gets_forwards() {
         "Settings for Alpine",
         "Private network quiet",
         "Port forwards",
+        "Port on this computer",
         "Add Forward",
+        "Memory",
+        "Options",
     ] {
         assert!(fixture.by_label(label).is_some(), "{label} is shown");
     }
@@ -217,10 +245,32 @@ fn options_set_autostart_and_shared_folders_and_usb_rules_change_on_hardware() {
             .idle(30);
         fixture
     };
-    for label in ["Start this VM when the computer starts", "Add Folder"] {
-        assert!(fixture.by_label(label).is_some(), "{label} is shown");
+    for label in ["Clipboard", "Start with this computer", "Shared folders"] {
+        assert!(fixture.by_label(label).is_some(), "{label} is listed");
     }
     drop(fixture);
+    for (pane, labels) in [
+        (
+            Pane::Autostart,
+            &["Start this VM when the computer starts"][..],
+        ),
+        (
+            Pane::Shares,
+            &["Add Folder", "Folder on this computer", "Name in the guest"][..],
+        ),
+    ] {
+        show_pane(&app, pane);
+        let input = app.borrow_mut().command_input();
+        let shown = Rc::clone(&app);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+        fixture
+            .commands(input)
+            .room(Vec2::new(1200.0, 1000.0))
+            .idle(30);
+        for label in labels {
+            assert!(fixture.by_label(label).is_some(), "{label} is shown");
+        }
+    }
 
     // Starting with the computer, then a bad delay refused in the dialog.
     act(

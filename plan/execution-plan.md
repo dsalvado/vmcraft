@@ -254,6 +254,7 @@ does it, so the Windows and macOS ports (M10, M11) can choose their own mechanis
 | M6.7 | USB attach: attach and detach while the VM runs (QMP `device_add` on a `qemu-xhci` controller); rules connect matching devices at start and when plugged in (netlink in Rust, no libudev). Done 12 Dec 2026 (`vm.usb`, `vm.usb-attach`, `vm.usb-detach`, `vm.usb-rule-add`, `vm.usb-rule-remove`; `usb::uevent`, the agent's `usb_watch`; USB devices block Suspend while connected). | M6.6 |
 | M6.8 | UI: autostart and shared folders on the Settings dialog's Options tab; VM > Removable Devices for USB; the status bar shows the VM's devices. Done 12 Dec 2026 (Settings' Hardware and Options pages; `vm.removable-devices`; `devices::status_line`). | M6.2, M6.4, M6.7 |
 | M6.9 | Real tests: ignored tests for a shared folder read and written from a Debian guest, the autostart order of two VMs, and USB attach with a QEMU-emulated USB device (no hardware needed). Done 12 Dec 2026 (`usb_nested_real` in a throwaway Debian 13 VM; the agent's autostart test). | M6.2 to M6.8 |
+| M6.10 | UI polish asked for after M6.9: labels on every field and device, a device list on the VM page and in Settings, Browse for ISOs, disk images and folders, and paste in text fields. Done 12 Dec 2026 (`ui-egui::hardware`, `ui-egui::look`, `backend::PathPicker`; `vm.info` reports `disk_sizes`). | M6.8 |
 
 Order: M6.1 first; M6.2, M6.3 to M6.4 and M6.5 to M6.7 can go in any order; M6.8 and
 M6.9 last.
