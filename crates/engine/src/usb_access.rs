@@ -96,9 +96,17 @@ pub fn forget(socket: &Path, id: &UsbId) -> Result<(), UsbError> {
 
 /// Opens the allowed device at `port` (`1-4.2`), through the helper.
 pub fn open(socket: &Path, port: &str) -> Result<Opened, UsbError> {
-    let (result, device) = connect(socket)?.call_with_device(&Request::UsbOpen {
-        port: port.to_owned(),
-    })?;
+    let (result, device) = connect(socket)?
+        .call_with_device(&Request::UsbOpen {
+            port: port.to_owned(),
+        })
+        .map_err(|error| match UsbError::from(error) {
+            // The helper names its own request; people allow devices with the command.
+            UsbError::Refused(message) => {
+                UsbError::Refused(message.replace("(usb.allow)", "(host.usb-allow)"))
+            }
+            other => other,
+        })?;
     let device =
         device.ok_or_else(|| UsbError::Helper(format!("no device came for port {port}")))?;
     let number = |name: &str| {

@@ -1352,3 +1352,22 @@ needing protocol 4), and `RunningVm::add_fd` hands the device to QEMU with QMP
 own copy once QEMU has one. `host.usb-allow` and `host.usb-forget` change the list
 (the password prompt comes from polkit); `host.usb` says whether each device is
 allowed, or why that can't be said (no helper).
+
+USB attach (M6.7, `engine::usb_attach`): `RunningVm::attach_usb` puts the opened
+device in a file set (`add-fd`) and adds `usb-host,id=usbhost-<port>,bus=usb_ctl.0,
+hostdevice=/dev/fdset/<n>` on the VM's `qemu-xhci` controller (there since device
+layout 4); if QEMU refuses, the file set is removed. `detach_usb` runs `device_del`
+and `remove-fd` (a device QEMU already dropped counts as detached). One VM of the
+engine's has a device at a time (`usb_attach::holder`). A VM's `UsbRule`s with
+`auto_connect` connect matching devices when `vm.power-on` starts or resumes it (each
+failure a warning, such as a device not allowed yet) and whenever one is plugged in:
+the agent's `usb_watch` thread reads the kernel's uevents (`usb::uevent::Listener`, a
+`NETLINK_KOBJECT_UEVENT` socket on the kernel's group via rustix; messages accepted
+only from the kernel, port id 0, and only `SUBSYSTEM=usb`, `DEVTYPE=usb_device`, with
+the port and numbers checked) and calls `usb_attach::plugged` (the first running VM by
+name whose rule matches) or `unplugged` (the VM that had that port, bus and address).
+A VM with host USB devices can't be suspended or have snapshots with memory
+(`usb_attach::memory_blocker`, at run time). Commands: `vm.usb` (attached devices and
+rules), `vm.usb-attach` and `vm.usb-detach` by port, `vm.usb-rule-add` (ids, serial,
+label, auto-connect on by default; the same device again changes its rule) and
+`vm.usb-rule-remove`; `host.usb` names the VM that has each device.

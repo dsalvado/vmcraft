@@ -102,7 +102,8 @@ fn take(engine: &mut Engine, params: &Params) -> Output {
     };
     let id = bundle.spec().id;
     let qemu_img = engine.host.qemu_img.clone();
-    let blocker = memory_blocker(bundle.spec(), engine.host.qemu_version);
+    let blocker = memory_blocker(bundle.spec(), engine.host.qemu_version)
+        .or_else(|| crate::usb_attach::memory_blocker(engine, &id));
     let asked = params.flag("memory");
     let mut skipped = None;
     let taken = match engine.running_mut(&id) {

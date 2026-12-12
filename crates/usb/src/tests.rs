@@ -240,3 +240,70 @@ fn one_device_and_its_numbers_are_read_by_port() {
         assert_eq!(device_numbers(sysfs.root(), "1-2"), None, "{bad}");
     }
 }
+
+fn uevent(fields: &[&str]) -> Vec<u8> {
+    let mut message = Vec::new();
+    for field in fields {
+        message.extend_from_slice(field.as_bytes());
+        message.push(0);
+    }
+    message
+}
+
+#[test]
+fn usb_device_uevents_are_read() {
+    use uevent::{Action, Event, parse};
+    let devpath = "/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1.4";
+    let add = uevent(&[
+        &format!("add@{devpath}"),
+        "ACTION=add",
+        &format!("DEVPATH={devpath}"),
+        "SUBSYSTEM=usb",
+        "MAJOR=189",
+        "MINOR=132",
+        "DEVNAME=bus/usb/002/005",
+        "DEVTYPE=usb_device",
+        "PRODUCT=781/5583/100",
+        "BUSNUM=002",
+        "DEVNUM=005",
+        "SEQNUM=4242",
+    ]);
+    assert_eq!(
+        parse(&add),
+        Some(Event {
+            action: Action::Add,
+            port: "2-1.4".into(),
+            bus: 2,
+            address: 5
+        })
+    );
+    let text = String::from_utf8(add.clone()).unwrap();
+    let remove = text.replace("add", "remove").into_bytes();
+    assert_eq!(parse(&remove).unwrap().action, Action::Remove);
+
+    // Interfaces, other subsystems and actions, bad ports and numbers, mismatched
+    // paths and udev's own messages: nothing.
+    for (from, to) in [
+        ("DEVTYPE=usb_device", "DEVTYPE=usb_interface"),
+        ("SUBSYSTEM=usb", "SUBSYSTEM=block"),
+        ("ACTION=add", "ACTION=bind"),
+        ("BUSNUM=002", "BUSNUM=-2"),
+        ("DEVNUM=005", "DEVNUM=99999999"),
+        ("DEVPATH=/devices", "DEVPATH=/other"),
+        ("2-1/2-1.4\0", "2-1/usb9\0"),
+        ("add@", "libudev\0add@"),
+    ] {
+        let changed = text.replace(from, to).into_bytes();
+        assert_eq!(parse(&changed), None, "{from} -> {to}");
+    }
+    assert_eq!(parse(b""), None);
+    assert_eq!(parse(&[0xff; 64]), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_kernels_uevents_can_be_listened_to() {
+    // Any user may listen; nothing need come in the time given.
+    let listener = uevent::Listener::open().unwrap();
+    let _ = listener.next(std::time::Duration::from_millis(50)).unwrap();
+}

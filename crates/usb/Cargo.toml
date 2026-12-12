@@ -1,6 +1,6 @@
 [package]
 name = "usb"
-description = "Lists the host's USB devices from sysfs, every file read as hostile; no libusb or libudev."
+description = "Lists the host's USB devices from sysfs and hears them come and go (kernel uevents over netlink), everything read as hostile; no libusb or libudev."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,10 @@ layer = "low"
 
 [dependencies]
 serde.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The kernel's uevent netlink socket, for devices plugged in and out.
+rustix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

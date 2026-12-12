@@ -80,7 +80,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "host.usb",
             label: "USB Devices",
-            description: "Lists this computer's USB devices (hubs left out), read from the system: each one's name, vendor and product ids, serial number, speed, kinds (storage, input, audio, camera, ...), port, and the library VMs with a rule for it.",
+            description: "Lists this computer's USB devices (hubs left out), read from the system: each one's name, vendor and product ids, serial number, speed, kinds (storage, input, audio, camera, ...), port, the library VMs with a rule for it, the running VM that has it, and whether an administrator allowed it for VMs.",
             shortcut: None,
             params: &[],
             enabled: always,
@@ -200,6 +200,8 @@ fn usb_devices(engine: &mut Engine, _params: &Params) -> Output {
                 "speed_mbps": device.speed_mbps,
                 "kinds": device.kinds,
                 "rules": wanted,
+                "vm": crate::usb_attach::holder_named(engine, &device.port)
+                    .map(|(id, name)| json!({"id": id, "name": name})),
                 "allowed": allowed.as_ref().ok().map(|ids| ids.iter().any(|id| id.matches(device))),
             })
         })

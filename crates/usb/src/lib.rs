@@ -8,6 +8,8 @@
 //! control characters and shortened. A device that can't be read whole is left out.
 //!
 //! Hubs are left out too: a VM is given the devices on them, never a hub itself.
+//!
+//! Devices plugged in and out are heard from the kernel's uevents ([`uevent`]).
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -286,6 +288,8 @@ fn port_key(port: &str) -> Vec<u32> {
         .map(|n| n.parse().unwrap_or(u32::MAX))
         .collect()
 }
+
+pub mod uevent;
 
 #[cfg(test)]
 mod tests;

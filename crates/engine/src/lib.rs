@@ -49,6 +49,7 @@ pub mod tools_status;
 #[cfg(unix)]
 pub mod transfer;
 pub mod usb_access;
+pub mod usb_attach;
 pub mod virtiofs;
 pub mod windows_install;
 
@@ -153,6 +154,11 @@ mod engine_state {
             Some(vm.agent_connected().unwrap_or(false))
         }
 
+        /// The VMs this engine is running, in no particular order.
+        pub fn running_ids(&self) -> Vec<Uuid> {
+            self.running.keys().copied().collect()
+        }
+
         /// How many VMs this engine is running.
         pub fn running_count(&self) -> usize {
             self.running.len()
@@ -247,6 +253,10 @@ mod engine_state {
             self.running_mut(&id)
                 .ok_or(LaunchError::NotRunning)?
                 .open_display()
+        }
+
+        pub(crate) fn running(&self, id: &Uuid) -> Option<&RunningVm> {
+            self.running.get(id)
         }
 
         pub(crate) fn running_mut(&mut self, id: &Uuid) -> Option<&mut RunningVm> {

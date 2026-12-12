@@ -30,6 +30,7 @@ pub mod protocol;
 pub mod rest;
 pub mod server;
 pub mod service;
+pub mod usb_watch;
 
 use std::path::{Path, PathBuf};
 

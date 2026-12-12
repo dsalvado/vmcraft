@@ -24,6 +24,7 @@ mod release;
 mod shares;
 mod snapshot;
 mod template;
+mod usb;
 mod vm;
 
 use serde_json::{Map, Value, json};
@@ -120,6 +121,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(clone::commands());
     commands.extend(network::commands());
     commands.extend(shares::commands());
+    commands.extend(usb::commands());
     commands.extend(autostart::commands());
     commands.extend(library::commands());
     commands.extend(host::commands());

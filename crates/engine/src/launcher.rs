@@ -157,9 +157,36 @@ pub struct RunningVm {
     tools_seen: Option<crate::tools_status::Seen>,
     /// The guest's clock being set after its memory was restored, if it was.
     clock: Option<crate::clock::ClockSync>,
+    /// The host's USB devices given to the VM ([`crate::usb_attach`]).
+    usb: Vec<AttachedUsb>,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
+}
+
+/// A host USB device the VM has: QEMU's `usb-host` device on the VM's USB controller,
+/// opened from a file set holding the device the network helper opened.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AttachedUsb {
+    pub port: String,
+    pub bus: u16,
+    pub address: u16,
+    pub vendor: String,
+    pub product: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    pub name: String,
+    /// QEMU's id for the device.
+    #[serde(skip)]
+    pub qdev: String,
+    /// The file set holding the open device.
+    #[serde(skip)]
+    pub fdset: u64,
+}
+
+/// QEMU's id for the host USB device at `port`: `usbhost-2-1.4`.
+pub fn usb_qdev(port: &str) -> String {
+    format!("usbhost-{port}")
 }
 
 /// The named networks `spec`'s adapters are on, each once.
@@ -459,6 +486,7 @@ fn launch(
         vnc_socket: runtime_dir.join(VNC_SOCKET),
         tools_seen: None,
         clock: None,
+        usb: Vec::new(),
         runtime_dir,
         disk_nodes,
         networks: named_networks(spec),
@@ -511,6 +539,80 @@ impl RunningVm {
             .get("fdset-id")
             .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| LaunchError::Qmp(qmp::QmpError::Io("add-fd gave no file set".into())))
+    }
+
+    /// The host USB devices the VM has.
+    pub fn usb(&self) -> &[AttachedUsb] {
+        &self.usb
+    }
+
+    /// Gives the VM the device the network helper opened, described by `device`: QEMU
+    /// takes a copy of it into a file set and opens that as a `usb-host` device on the
+    /// VM's USB controller. Our copy is closed when this returns.
+    pub fn attach_usb(
+        &mut self,
+        opened: crate::usb_access::Opened,
+        device: &usb::Device,
+    ) -> Result<&AttachedUsb, LaunchError> {
+        use std::os::fd::AsFd;
+        let qdev = usb_qdev(&opened.port);
+        let fdset = self.add_fd(opened.device.as_fd(), &format!("usb {}", opened.port))?;
+        drop(opened.device);
+        let added = self.qmp.execute_raw(
+            "device_add",
+            serde_json::json!({
+                "driver": "usb-host",
+                "id": qdev,
+                "bus": format!("{}.0", crate::cmdline::USB_CONTROLLER),
+                "hostdevice": crate::usb_access::fdset_path(fdset),
+            }),
+        );
+        if let Err(error) = added {
+            let _ = self
+                .qmp
+                .execute_raw("remove-fd", serde_json::json!({"fdset-id": fdset}));
+            return Err(error.into());
+        }
+        self.usb.retain(|u| u.port != opened.port);
+        self.usb.push(AttachedUsb {
+            port: opened.port,
+            bus: opened.bus,
+            address: opened.address,
+            vendor: opened.vendor,
+            product: opened.product,
+            serial: device.serial.clone(),
+            name: device.display_name(),
+            qdev,
+            fdset,
+        });
+        self.usb
+            .last()
+            .ok_or_else(|| LaunchError::Network("the attached device went missing".into()))
+    }
+
+    /// Takes the host USB device at `port` away from the VM (it may already be gone,
+    /// unplugged). Returns what it was, or `None` when the VM didn't have it.
+    pub fn detach_usb(&mut self, port: &str) -> Result<Option<AttachedUsb>, LaunchError> {
+        let Some(index) = self.usb.iter().position(|u| u.port == port) else {
+            return Ok(None);
+        };
+        let attached = self.usb.remove(index);
+        let deleted = self
+            .qmp
+            .execute_raw("device_del", serde_json::json!({"id": attached.qdev}));
+        // The file set goes once nothing in QEMU uses it.
+        let _ = self
+            .qmp
+            .execute_raw("remove-fd", serde_json::json!({"fdset-id": attached.fdset}));
+        match deleted {
+            Ok(_) => Ok(Some(attached)),
+            // Already gone from QEMU (the device was unplugged): nothing to undo.
+            Err(QmpError::Command { class, .. }) if class == "DeviceNotFound" => Ok(Some(attached)),
+            Err(error) => {
+                self.usb.insert(index, attached);
+                Err(error.into())
+            }
+        }
     }
 
     /// A connection to the VM's serial port (COM1), for a terminal: what the guest

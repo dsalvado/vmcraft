@@ -621,7 +621,9 @@ fn when_suspendable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(
         return Ok(());
     };
     match Bundle::open(Path::new(path)) {
-        Ok(bundle) => match memory_blocker(bundle.spec(), engine.host.qemu_version) {
+        Ok(bundle) => match memory_blocker(bundle.spec(), engine.host.qemu_version)
+            .or_else(|| crate::usb_attach::memory_blocker(engine, &bundle.spec().id))
+        {
             Some(why) => Err(format!("Can't be suspended: {why}")),
             None => Ok(()),
         },
@@ -638,7 +640,9 @@ fn suspend(engine: &mut Engine, params: &Params) -> Output {
         .host
         .qemu_version
         .ok_or_else(|| CommandError::Failed("QEMU's version is not known".into()))?;
-    if let Some(why) = memory_blocker(bundle.spec(), Some(qemu)) {
+    if let Some(why) = memory_blocker(bundle.spec(), Some(qemu))
+        .or_else(|| crate::usb_attach::memory_blocker(engine, &id))
+    {
         return Err(CommandError::Disabled(format!("Can't be suspended: {why}")));
     }
     let vm = engine
@@ -693,7 +697,7 @@ pub(super) fn when_stopped(engine: &Engine, arguments: &Map<String, Value>) -> R
     }
 }
 
-fn when_running(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+pub(super) fn when_running(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
     match vm_id(arguments) {
         Some(id) if engine.is_running(&id) => Ok(()),
         Some(id) if engine.is_running_elsewhere(&id) => Err(ELSEWHERE.into()),
@@ -1229,9 +1233,10 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
         vm.sync_clock();
         let pid = vm.pid();
         engine.insert_running(id, vm);
-        return Ok(with_warnings(
-            json!({"id": id, "pid": pid, "resumed": true}),
-        ));
+        let usb = crate::usb_attach::auto_connect(engine, &id, &bundle.spec().usb);
+        let mut result = with_warnings(json!({"id": id, "pid": pid, "resumed": true}));
+        add_warnings(&mut result, usb);
+        return Ok(result);
     }
     // A fresh start after an unattended install ended: the installer ISO comes out and
     // the answer disk is no longer made.
@@ -1258,11 +1263,21 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
         .err()
         .map(|e| format!("{e}; the next start may begin Setup again"));
     engine.insert_running(id, vm);
+    let usb = crate::usb_attach::auto_connect(engine, &id, &bundle.spec().usb);
     let mut result = with_warnings(json!({"id": id, "pid": pid}));
-    for why in [finish_failed, regeneralized, tools, first_boot]
-        .into_iter()
-        .flatten()
-    {
+    add_warnings(
+        &mut result,
+        [finish_failed, regeneralized, tools, first_boot]
+            .into_iter()
+            .flatten()
+            .chain(usb),
+    );
+    Ok(result)
+}
+
+/// Adds `more` to `result`'s warnings.
+fn add_warnings(result: &mut Value, more: impl IntoIterator<Item = String>) {
+    for why in more {
         if let Some(object) = result.as_object_mut() {
             let warnings = object.entry("warnings").or_insert_with(|| json!([]));
             if let Some(list) = warnings.as_array_mut() {
@@ -1270,7 +1285,6 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
             }
         }
     }
-    Ok(result)
 }
 
 /// The tools disk for a guest: the host's virtio-win ISO for Windows, the Linux and BSD

@@ -122,6 +122,18 @@ mod app {
                 })
                 .map_err(|e| format!("can't start VMs with the host: {e}"))?
         };
+        // USB devices plugged in go to the running VMs whose rules connect them.
+        let usb = {
+            let (server, stop) = (Arc::clone(&server), Arc::clone(&stop));
+            std::thread::Builder::new()
+                .name("agent-usb".into())
+                .spawn(move || {
+                    agent::usb_watch::watch(&server, &stop, &mut |line| {
+                        eprintln!("{PROGRAM}: {line}");
+                    });
+                })
+                .map_err(|e| format!("can't watch USB devices: {e}"))?
+        };
         let api = {
             let (server, stop) = (Arc::clone(&server), Arc::clone(&stop));
             std::thread::Builder::new()
@@ -133,6 +145,7 @@ mod app {
         let _ = api.join();
         // Before shutting down: nothing may start after the VMs are asked to stop.
         let _ = autostart.join();
+        let _ = usb.join();
 
         let running = server.engine().running_count();
         if running > 0 {

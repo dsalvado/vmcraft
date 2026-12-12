@@ -132,7 +132,7 @@ fn an_allowed_device_is_opened_by_the_helper_and_handed_over() {
     assert_eq!(listed["devices"][0]["allowed"], false, "{listed}");
     assert_eq!(listed["allowed"], json!([]));
     match usb_access::open(&socket, "2-1") {
-        Err(UsbError::Refused(message)) => assert!(message.contains("usb.allow"), "{message}"),
+        Err(UsbError::Refused(message)) => assert!(message.contains("host.usb-allow"), "{message}"),
         other => panic!("{other:?}"),
     }
 
@@ -269,4 +269,183 @@ fn qemu_takes_the_opened_device_into_a_file_set() {
         .unwrap_or_else(|| panic!("{sets}"));
     assert_eq!(ours["fds"][0]["opaque"], "usb 2-1", "{sets}");
     vm.power_off().unwrap();
+}
+
+fn create_vm(engine: &mut Engine, folder: &Path, name: &str) -> String {
+    let created = run(
+        engine,
+        "vm.create",
+        json!({"folder": folder, "name": name, "disk-gib": 0, "memory-mib": 256,
+               "cpus": 1, "cpu-model": "x86-64-v2"}),
+    )
+    .unwrap();
+    created["bundle"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn usb_rules_are_kept_with_the_vm() {
+    let lab = lab();
+    let mut host = lab.host.clone();
+    host.qemu_img = Some(PathBuf::from("/nonexistent/qemu-img"));
+    host.qemu_version = Some((8, 2));
+    let mut engine = Engine::new(host);
+    let bundle = create_vm(&mut engine, lab.dir.path(), "Backup");
+
+    let added = run(
+        &mut engine,
+        "vm.usb-rule-add",
+        json!({"bundle": bundle, "vendor": "0781", "product": "5583", "label": " Stick "}),
+    )
+    .unwrap();
+    assert_eq!(
+        added["rules"],
+        json!([{"vendor": "0781", "product": "5583", "label": "Stick", "auto_connect": true}])
+    );
+    assert_eq!(added["running"], false);
+    assert_eq!(added["attached"], json!([]));
+    // The same device again changes the rule; uppercase ids are the same ids.
+    let changed = run(
+        &mut engine,
+        "vm.usb-rule-add",
+        json!({"bundle": bundle, "vendor": "0781", "product": "5583", "auto-connect": false}),
+    )
+    .unwrap();
+    assert_eq!(
+        changed["rules"],
+        json!([{"vendor": "0781", "product": "5583"}])
+    );
+    let serial = run(
+        &mut engine,
+        "vm.usb-rule-add",
+        json!({"bundle": bundle, "vendor": "0781", "product": "5583", "serial": "4C530001"}),
+    )
+    .unwrap();
+    assert_eq!(serial["rules"].as_array().unwrap().len(), 2);
+
+    let listed = run(&mut engine, "host.usb", json!({})).unwrap();
+    let stick = &listed["devices"][0];
+    assert_eq!(stick["rules"].as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(stick["vm"], Value::Null, "no VM has it");
+
+    for bad in [
+        json!({"bundle": bundle, "vendor": "zz81", "product": "5583"}),
+        json!({"bundle": bundle, "vendor": "0781", "product": "5583", "serial": "a b"}),
+    ] {
+        assert!(matches!(
+            run(&mut engine, "vm.usb-rule-add", bad),
+            Err(CommandError::BadArguments(_))
+        ));
+    }
+    // Connecting needs the VM running.
+    assert!(
+        run(
+            &mut engine,
+            "vm.usb-attach",
+            json!({"bundle": bundle, "port": "2-1"})
+        )
+        .is_err()
+    );
+
+    let removed = run(
+        &mut engine,
+        "vm.usb-rule-remove",
+        json!({"bundle": bundle, "vendor": "0781", "product": "5583"}),
+    )
+    .unwrap();
+    assert_eq!(
+        removed["rules"],
+        json!([{"vendor": "0781", "product": "5583", "serial": "4C530001", "auto_connect": true}])
+    );
+    assert!(matches!(
+        run(
+            &mut engine,
+            "vm.usb-rule-remove",
+            json!({"bundle": bundle, "vendor": "0781", "product": "5583"})
+        ),
+        Err(CommandError::Disabled(_))
+    ));
+    let listed = run(&mut engine, "vm.usb", json!({"bundle": bundle})).unwrap();
+    assert_eq!(listed["rules"].as_array().unwrap().len(), 1);
+}
+
+/// A VM tries the devices its rules connect when it starts and when one is plugged in.
+/// Opening a real device takes root, so the helper here hands over a plain file, which
+/// QEMU's `usb-host` refuses once it gets to opening it: the attempt reaches QEMU,
+/// becomes a warning, and leaves no file set behind.
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_vm_tries_its_rules_devices_at_start_and_when_plugged_in() {
+    let lab = lab();
+    let mut host = Host::detect();
+    host.runtime_root = lab.dir.path().join("run");
+    host.library = lab.dir.path().join("library.json");
+    host.networks = lab.dir.path().join("networks.json");
+    host.settings = lab.dir.path().join("settings.json");
+    host.secrets = engine::host::Secrets::Folder(lab.dir.path().join("secrets"));
+    host.image_cache = lab.dir.path().join("images");
+    host.image_cache_default = host.image_cache.clone();
+    host.image_cache_chosen = false;
+    host.vm_folder = lab.dir.path().join("vms");
+    host.virtiofsd = None;
+    host.sysfs = lab.host.sysfs.clone();
+    host.netd_socket = lab.host.netd_socket.clone();
+    let mut engine = Engine::new(host);
+    let bundle = create_vm(&mut engine, lab.dir.path(), "Backup");
+    run(
+        &mut engine,
+        "vm.usb-rule-add",
+        json!({"bundle": bundle, "vendor": "0781", "product": "5583"}),
+    )
+    .unwrap();
+
+    // Not allowed yet: the warning says how to allow it.
+    let started = run(&mut engine, "vm.power-on", json!({"bundle": bundle})).unwrap();
+    let warnings = started["warnings"].to_string();
+    assert!(warnings.contains("host.usb-allow"), "{started}");
+    run(
+        &mut engine,
+        "host.usb-allow",
+        json!({"vendor": "0781", "product": "5583"}),
+    )
+    .unwrap();
+
+    // Plugged in while it runs: the helper opens it and QEMU tries it.
+    let lines = engine::usb_attach::plugged(&mut engine, "2-1");
+    eprintln!("plugged in: {lines:?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("Backup") && lines[0].contains("wasn't connected"),
+        "{lines:?}"
+    );
+    // QEMU took the arguments and the file set, and refused only the file itself.
+    assert!(
+        lines[0].contains("failed to open host usb device /dev/fdset/"),
+        "{lines:?}"
+    );
+    let listed = run(&mut engine, "vm.usb", json!({"bundle": bundle})).unwrap();
+    assert_eq!(listed["attached"], json!([]));
+    assert!(engine::usb_attach::holder(&engine, "2-1").is_none());
+    assert!(engine::usb_attach::unplugged(&mut engine, "2-1", 2, 5).is_empty());
+    assert!(
+        run(
+            &mut engine,
+            "vm.usb-detach",
+            json!({"bundle": bundle, "port": "2-1"})
+        )
+        .is_err()
+    );
+    let attached = run(
+        &mut engine,
+        "vm.usb-attach",
+        json!({"bundle": bundle, "port": "2-1"}),
+    );
+    assert!(attached.is_err(), "{attached:?}");
+    let bad = run(
+        &mut engine,
+        "vm.usb-attach",
+        json!({"bundle": bundle, "port": "../2-1"}),
+    );
+    assert!(matches!(bad, Err(CommandError::BadArguments(_))), "{bad:?}");
+
+    run(&mut engine, "vm.power-off", json!({"bundle": bundle})).unwrap();
 }
