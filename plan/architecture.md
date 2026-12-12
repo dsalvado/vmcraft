@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs), `package` (move packages) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
@@ -1413,3 +1413,35 @@ library and Settings). File and folder dialogs go through `backend::PathPicker`
 (`PickFor` says what asked, `Pick` folder or file with extensions); the desktop app's
 `NativePicker` is craft's portal dialogs. eframe's `clipboard` feature gives text fields
 paste, since craft's shell installs no system clipboard.
+
+## Moves and interchange
+
+### Move packages
+
+A move package (`<name>.vmcraftpkg`, `branding::PACKAGE_EXTENSION`) is one ustar
+archive, written and read by the `package` crate (layer low; no tar program, no tar
+crate). Entries, in order:
+
+1. `header.json` (`package::Header`): the package format, the VM's id, name and
+   architecture, the template's when a linked clone brings it, the network definitions
+   its adapters name, and how many files and bytes follow. It comes first so `peek` can
+   describe a package (and an import can check free space) without unpacking it.
+2. The VM's bundle files under `vm/`, the template's under `template/`, each a
+   `BundlePath` below its folder.
+3. `manifest.json` (`package::Manifest`): every entry's path, size and SHA-256 (the
+   header's too). It comes last, so `write` reads each file once, hashing as it copies.
+
+Only regular files are written; a size of 8 GiB or more is written in base-256 (GNU tar
+and bsdtar read it). `write` refuses links, files listed twice and template files with
+no template in the header; it writes to a hidden `.<name>.partial` beside the
+destination, syncs it and renames it into place, and fails (`Changed`) if a file
+changes size while packed. `extract` makes a new staging folder and reads the package
+as hostile: header first, manifest last, only zeros (at most 1 MiB) after it; only
+regular ustar entries with a valid header checksum; names under `vm/` or `template/`
+that are valid bundle paths; no entry twice; no more files or bytes than the header
+announced (and exactly that many in the end); header and manifest size caps; then the
+manifest must list exactly the entries read, with matching sizes and checksums. Runs of
+zeros are skipped rather than written, so sparse disks stay sparse. Any failure, or a
+cancel from the progress callback, removes the staging folder. The manifest catches
+damage, not tampering: anyone can write a matching one, so everything in a package is
+still checked as it is used (M7.4).

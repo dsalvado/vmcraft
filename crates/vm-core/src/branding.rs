@@ -22,6 +22,10 @@ pub const URL_SCHEME: &str = "vmcraft";
 /// Extension of a VM bundle folder (for example `Windows 11.vmcraft`).
 pub const BUNDLE_EXTENSION: &str = "vmcraft";
 
+/// Extension of a move package, the one file a VM travels to another host in (for example
+/// `Windows 11.vmcraftpkg`).
+pub const PACKAGE_EXTENSION: &str = "vmcraftpkg";
+
 /// Prefix of the host network interfaces vmcraft makes (bridges and taps). The network
 /// helper touches no other interface. Kept short: Linux allows 15 characters a name.
 pub const INTERFACE_PREFIX: &str = "vmc";

@@ -270,6 +270,29 @@ needs them):
 - Host shutdown (M6.2): decided 12 Dec 2026: running VMs are shut down cleanly (ACPI
   power button, then forced off after a timeout). No suspend at host shutdown.
 
+## M7: moves and interchange (about 2 developer-months)
+
+Shut-down VMs move between hosts as a package file, and VMs come in from and go out to
+other VM software as OVA/OVF. Decided 12 Dec 2026: a move writes one checksummed
+package to a folder the user chooses (a USB drive, a NAS, a synced folder); hosts never
+talk to each other over the network (the API stays local), so the route works between
+any hosts, Windows and macOS included later. Snapshots always travel with the VM; a
+linked clone asks whether to flatten it into a standalone disk (the default) or bring
+its template along. OVA/OVF import and export are both in M7.
+
+| Id | Task | Depends on |
+| --- | --- | --- |
+| M7.1 | Package format (`package` crate): a ustar archive written and read in Rust (no tar program, no tar crate) holding `manifest.json` (format version, the VM's id, name and architecture, the networks its adapters name with their definitions, the template when it comes too, and every file with its size and SHA-256) and the bundle's files. Read as hostile: plain relative paths only, no links or devices, size and count caps, only files the manifest lists, every checksum verified before anything is kept. Done 12 Dec 2026 (`header.json` first, so a package can be described without unpacking it; sizes of 8 GiB and up in base-256; GNU tar reads the packages). | M1 |
+| M7.2 | Jobs: long commands (moves, imports, OVA export and import) run as jobs in the engine and the host agent, with progress, cancel and a result the window polls; the status bar shows them. (M1.9 deferred job progress to here.) | M0 |
+| M7.3 | Move out (`vm.move`): the VM must be shut down (a suspended one is asked to discard its saved state, which another host's QEMU can't load). A linked clone is flattened into a standalone disk (qemu-img) or its template comes along, as asked. The package is written to a staging file and renamed into place. The source VM is kept but marked moved away (it can't start, so two copies never run with one MAC) until the user deletes it or takes the move back. | M7.1, M7.2 |
+| M7.4 | Move in (`vm.import` of a package): checksums verified, then the architecture, the machine version (this host's QEMU must have it), the firmware and swtpm checked. Each adapter's network is matched by name and mode; a missing one can be made here from the package's definition, mapped to another network, or left disconnected. MACs travel unchanged. Report as SSD is checked again on this host's storage. A template that came along is imported first, or one already here with the same id is used. | M7.1, M7.2 |
+| M7.5 | OVA/OVF import (`vm.import-ovf`): the OVF XML read in Rust (quick-xml) into a spec (CPU, memory, firmware, disks, CD/DVD, adapters, as VirtualBox and VMware write them), its `.mf` manifest checked (SHA-1 or SHA-256), the OVA's tar read with M7.1's reader, and each VMDK converted to qcow2 by qemu-img with its format given, never guessed. What can't be mapped is reported, never silently dropped. | M7.1, M7.2 |
+| M7.6 | OVA export (`vm.export-ovf`): a shut-down VM written as an OVA (OVF 1.0 that VirtualBox and VMware open, streamOptimized VMDKs from qemu-img, a SHA-256 `.mf`), snapshots merged into the exported disks (the VM itself keeps them). | M7.1, M7.2 |
+| M7.7 | UI: File > Move to Another Host (folder, the linked clone question, progress), Import of a package with the network mapping page, Import OVA or OVF, Export to OVA, and job progress in the status bar. | M7.3 to M7.6 |
+| M7.8 | Real tests: a VM with snapshots and a linked clone moved by package and booted on a second library; an OVA exported and imported back and booted; the exported OVA read by `VBoxManage import --dry-run` when VirtualBox is installed (read-only; no VirtualBox VM is touched). | M7.3 to M7.7 |
+
+Order: M7.1 and M7.2 first; then M7.3 to M7.6 in any order; M7.7 and M7.8 last.
+
 ## Done
 
 Step 0 (skeleton): see status.md. M0 (foundation, M0.1 to M0.11): done 8 Dec 2026, see
