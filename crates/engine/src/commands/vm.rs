@@ -1779,6 +1779,12 @@ fn tools(engine: &mut Engine, params: &Params) -> Output {
         .tools_seen()
         .map(|seen| assess(seen, windows, virtio_win))
         .unwrap_or_else(|| Report::new(ToolsState::Unknown, "The guest agent said nothing."));
+    // A Linux or BSD guest's marker is written after the guest agent starts (installing
+    // the agent's package starts it), so an answer without one is read again next time
+    // rather than kept until the agent goes away.
+    if !windows && vm.tools_seen().is_some_and(|seen| seen.marker.is_none()) {
+        vm.set_tools_seen(None);
+    }
     let mut value = report.to_json();
     if let (Some(offer), Some(fields)) =
         (virtio_offer(bundle.spec(), &report), value.as_object_mut())
