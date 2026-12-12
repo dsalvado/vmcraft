@@ -12,8 +12,8 @@ Estimates are for one experienced developer; details are in
 | M3 | Viewer and desktop integration | Done (9 Dec 2026) |
 | M4 | Guest tools package | Done (10 Dec 2026) |
 | M5 | Unattended installs | Done (11 Dec 2026) |
-| M6 | Host integration | Next |
-| M7 | Moves and interchange | |
+| M6 | Host integration | Done (12 Dec 2026) |
+| M7 | Moves and interchange | Next |
 | M8 | Isolation presets | |
 | M9 | Polish and hardening, packaging, first release | |
 | **v1.0** | **Linux hosts, about 29 developer-months** | |

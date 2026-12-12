@@ -262,6 +262,38 @@ pub fn at(sysfs: &Path, port: &str) -> Option<Device> {
     device(&devices_folder(sysfs).join(port), port)
 }
 
+/// Whether the kernel is done with the device just plugged in at `port`: it has
+/// interfaces and each has a driver (its `driver` link). Until then a driver may still
+/// bind (a module being loaded for it) after a VM was given the device, so the host and
+/// the VM would both use it. A device that is gone, or a bad name, is settled: there is
+/// nothing to wait for. Interfaces no driver wants stay unsettled, so callers wait only
+/// so long.
+pub fn settled(sysfs: &Path, port: &str) -> bool {
+    if !is_device_name(port) {
+        return true;
+    }
+    let dir = devices_folder(sysfs).join(port);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return true;
+    };
+    let prefix = format!("{port}:");
+    let mut interfaces = 0;
+    for entry in entries.take(MAX_ENTRIES).flatten() {
+        let named = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(&prefix));
+        if !named {
+            continue;
+        }
+        interfaces += 1;
+        if std::fs::symlink_metadata(entry.path().join("driver")).is_err() {
+            return false;
+        }
+    }
+    interfaces > 0
+}
+
 /// The major and minor numbers of the device node of the device at `port` (its `dev`
 /// file, `189:6`), so the node opened can be checked to be that device.
 pub fn device_numbers(sysfs: &Path, port: &str) -> Option<(u32, u32)> {

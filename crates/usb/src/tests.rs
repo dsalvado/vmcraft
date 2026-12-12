@@ -241,6 +241,25 @@ fn one_device_and_its_numbers_are_read_by_port() {
     }
 }
 
+#[test]
+fn a_device_is_settled_once_each_interface_has_a_driver() {
+    let sysfs = Sysfs::new();
+    sysfs.device("1-2", &[], &[]);
+    assert!(!settled(sysfs.root(), "1-2"), "no interfaces yet");
+    sysfs.device("1-2", &[], &["08", "03"]);
+    assert!(!settled(sysfs.root(), "1-2"), "no drivers yet");
+    let devices = sysfs.root().join("bus/usb/devices");
+    fs::create_dir(devices.join("1-2/1-2:1.0/driver")).unwrap();
+    assert!(!settled(sysfs.root(), "1-2"), "one driver of two");
+    fs::create_dir(devices.join("1-2/1-2:1.1/driver")).unwrap();
+    assert!(settled(sysfs.root(), "1-2"));
+    assert!(settled(sysfs.root(), "1-9"), "gone: nothing to wait for");
+    assert!(
+        settled(sysfs.root(), "../1-2"),
+        "a bad name: nothing to wait for"
+    );
+}
+
 fn uevent(fields: &[&str]) -> Vec<u8> {
     let mut message = Vec::new();
     for field in fields {

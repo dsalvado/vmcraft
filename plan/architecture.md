@@ -1388,3 +1388,18 @@ A VM with host USB devices can't be suspended or have snapshots with memory
 rules), `vm.usb-attach` and `vm.usb-detach` by port, `vm.usb-rule-add` (ids, serial,
 label, auto-connect on by default; the same device again changes its rule) and
 `vm.usb-rule-remove`; `host.usb` names the VM that has each device.
+
+Real tests (M6.9, ignored, run with `--ignored`): `shared_folders_real` (a Debian
+guest reads and writes a shared folder through virtiofsd), the agent's
+`two_real_vms_start_with_the_host_in_order_and_stop_with_it` (order and delay from
+the start times, then `shut_down_all`), and `usb_nested_real`. USB needs root and a
+device, so that test runs inside a throwaway Debian 13 VM (its "generic" cloud image
+in `VMCRAFT_TEST_NESTED_IMAGE`; "genericcloud" has no USB in its kernel): the
+binaries are copied in, `vmcraft-netd install` and the agent's user service set up,
+the device allowed with `host usb-allow`, an inner VM given a USB rule and started,
+and a QEMU-emulated USB stick plugged into the outer VM over QMP. The inner VM gets
+it through the uevent listener, the helper and `add-fd`; then detach, attach by hand,
+and unplug. Nothing is installed on the real host, and no hardware is needed. It
+found that a device just plugged in must settle first: the agent waits until each
+interface has a driver (`usb::settled`, at most `usb_watch::SETTLE`, 5 s), so no
+host driver binds after QEMU opened the device.

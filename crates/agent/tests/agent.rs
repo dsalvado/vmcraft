@@ -333,3 +333,72 @@ fn nothing_starts_once_the_agent_is_stopping() {
         ]
     );
 }
+
+/// M6.9: two real VMs start with the host in their order, the second after its delay,
+/// and both are stopped when the agent stops (forced off: with no OS, nothing answers
+/// the power button).
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn two_real_vms_start_with_the_host_in_order_and_stop_with_it() {
+    let dir = TempDir::new().unwrap();
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    host.settings = dir.path().join("settings.json");
+    let server = Server::new(Engine::new(host));
+    let run = |id: &str, arguments: Value| {
+        server
+            .run(id, arguments.as_object().unwrap())
+            .unwrap_or_else(|e| panic!("{id}: {e}"))
+    };
+    let mut bundles = Vec::new();
+    for (name, order, delay) in [("web", 20, 3), ("db", 10, 0)] {
+        let created = run(
+            "vm.create",
+            json!({"folder": dir.path(), "name": name, "disk-gib": 1, "memory-mib": 256,
+                   "cpus": 1, "cpu-model": "x86-64-v2", "firmware": "bios"}),
+        );
+        run(
+            "vm.autostart",
+            json!({"bundle": created["bundle"], "on": true, "order": order, "delay": delay}),
+        );
+        bundles.push((name, created["bundle"].clone()));
+    }
+
+    let mut lines = Vec::new();
+    let stop = AtomicBool::new(false);
+    agent::autostart::start_all(&server, &stop, &mut |line| lines.push(line));
+    assert_eq!(
+        lines,
+        [
+            "starting 2 VM(s) with the host",
+            "started db",
+            "started web"
+        ]
+    );
+    // When each QEMU started: its serial port's socket is made then.
+    let started = |name: &str| {
+        let bundle = &bundles.iter().find(|(n, _)| *n == name).unwrap().1;
+        let status = run("vm.status", json!({"bundle": bundle}));
+        assert_eq!(status["state"], "running", "{name}: {status}");
+        let id = run("vm.info", json!({"bundle": bundle}))["spec"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        std::fs::metadata(dir.path().join("run").join(id).join("serial.sock"))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let waited = started("web").duration_since(started("db")).unwrap();
+    assert!(
+        waited >= std::time::Duration::from_millis(2900),
+        "web starts 3 s after db: {waited:?}"
+    );
+
+    server
+        .engine()
+        .shut_down_all(std::time::Duration::from_secs(2));
+    assert_eq!(server.engine().running_count(), 0);
+}
