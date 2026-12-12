@@ -210,7 +210,10 @@ pub fn unix_tools_label() -> String {
 
 /// `install.sh` as it goes on the disk.
 pub fn install_script() -> String {
+    // The mount script goes in first, so its placeholders are filled in too.
     INSTALL_SCRIPT
+        .replace("@SHARES@", crate::shares::linux_script().trim_end())
+        .replace("@ROOT@", crate::shares::MOUNT_ROOT)
         .replace("@NAME@", vm_core::branding::DIR_NAME)
         .replace("@VERSION@", TOOLS_VERSION)
 }

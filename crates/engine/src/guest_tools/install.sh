@@ -2,6 +2,8 @@
 # Installs the guest tools for @NAME@ VMs from this system's own packages: QEMU's
 # guest agent, and spice-vdagent (clipboard, display size) when the guest has a
 # desktop. It downloads nothing but those packages, through the package manager.
+# On Linux it also adds a boot service that mounts the folders the host shares with
+# the VM, at @ROOT@/<name>.
 #
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
@@ -131,6 +133,45 @@ else
         fi
     else
         say "start qemu-guest-agent yourself, or restart the VM."
+    fi
+
+    # Shared folders: mounted at each boot, from the list the host gives.
+    shares=/usr/local/sbin/$NAME-shares
+    if [ "$DRY" = 1 ]; then
+        printf '+ %s\n' "write $shares and its boot service"
+    else
+        mkdir -p /usr/local/sbin || fail "can't make /usr/local/sbin"
+        cat >"$shares" <<'SHARES_SCRIPT_END' || fail "can't write $shares"
+@SHARES@
+SHARES_SCRIPT_END
+        chmod 755 "$shares" || fail "can't make $shares runnable"
+        if has systemctl; then
+            cat >"/etc/systemd/system/$NAME-shares.service" <<UNIT_END || fail "can't write the shared folders service"
+[Unit]
+Description=$NAME shared folders
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=$shares
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT_END
+            try systemctl daemon-reload
+            try systemctl enable "$NAME-shares.service"
+        elif has rc-update; then
+            mkdir -p /etc/local.d
+            printf '#!/bin/sh\nexec %s\n' "$shares" >"/etc/local.d/$NAME-shares.start" ||
+                fail "can't write the shared folders boot script"
+            chmod 755 "/etc/local.d/$NAME-shares.start"
+            try rc-update add local default
+        else
+            say "run $shares at boot to mount the shared folders."
+        fi
+        # Mount them now too; a VM without shared folders has nothing to mount.
+        try "$shares"
     fi
     marker_dir=/var/lib/$NAME
 fi

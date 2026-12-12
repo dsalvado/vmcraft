@@ -124,6 +124,34 @@ impl Lab {
     }
 }
 
+impl Lab {
+    /// This host's programs with `virtio` as virtio-win, everything else (library,
+    /// secrets, VMs) in a temporary folder.
+    fn new(virtio: &Path) -> Self {
+        let dir = TempDir::new().unwrap();
+        let mut host = Host::detect();
+        // Nothing of the user's: every file in the temporary folder.
+        host.runtime_root = dir.path().join("run");
+        host.library = dir.path().join("library.json");
+        host.networks = dir.path().join("networks.json");
+        host.settings = dir.path().join("settings.json");
+        host.image_cache = dir.path().join("images");
+        host.image_cache_default = dir.path().join("images");
+        host.image_cache_chosen = false;
+        host.vm_folder = dir.path().join("vms");
+        host.secrets = Secrets::Folder(dir.path().join("secrets"));
+        host.virtio_win = engine::guest_tools::inspect(virtio);
+        assert!(host.virtio_win.is_ok(), "{:?}", host.virtio_win);
+        Lab {
+            dir: Some(dir),
+            registry: Registry::default(),
+            engine: Engine::new(host),
+            started: Instant::now(),
+            running: Vec::new(),
+        }
+    }
+}
+
 impl Drop for Lab {
     fn drop(&mut self) {
         for vm in std::mem::take(&mut self.running) {
@@ -150,27 +178,7 @@ fn windows_installs_unattended_then_clones() {
         return;
     };
     let os = std::env::var("VMCRAFT_TEST_WINDOWS_OS").unwrap_or_else(|_| "windows-11".into());
-    let dir = TempDir::new().unwrap();
-    let mut host = Host::detect();
-    // Nothing of the user's: every file in the temporary folder.
-    host.runtime_root = dir.path().join("run");
-    host.library = dir.path().join("library.json");
-    host.networks = dir.path().join("networks.json");
-    host.settings = dir.path().join("settings.json");
-    host.image_cache = dir.path().join("images");
-    host.image_cache_default = dir.path().join("images");
-    host.image_cache_chosen = false;
-    host.vm_folder = dir.path().join("vms");
-    host.secrets = Secrets::Folder(dir.path().join("secrets"));
-    host.virtio_win = engine::guest_tools::inspect(&virtio);
-    assert!(host.virtio_win.is_ok(), "{:?}", host.virtio_win);
-    let mut lab = Lab {
-        dir: Some(dir),
-        registry: Registry::default(),
-        engine: Engine::new(host),
-        started: Instant::now(),
-        running: Vec::new(),
-    };
+    let mut lab = Lab::new(&virtio);
     let folder = lab.dir.as_ref().unwrap().path().to_path_buf();
 
     let mut create = json!({"folder": folder, "name": "Win Test", "os": os, "iso": iso,
@@ -233,4 +241,165 @@ fn windows_installs_unattended_then_clones() {
         "done; the install itself took {} min",
         installed.as_secs() / 60
     ));
+}
+
+/// Runs `program` with `args` in the guest through its agent, waits up to `limit`, and
+/// gives its exit code and output.
+fn guest_run(lab: &Lab, vm: &Path, program: &str, args: &[&str], limit: Duration) -> (i64, String) {
+    use base64::Engine as _;
+    let id = bundle::Bundle::open(vm).unwrap().spec().id;
+    let socket = lab
+        .engine
+        .host
+        .runtime_root
+        .join(id.to_string())
+        .join(engine::launcher::AGENT_SOCKET);
+    let mut agent = qmp::ga::GuestAgent::connect_unix(&socket, Duration::from_secs(10)).unwrap();
+    let started = agent
+        .execute(
+            "guest-exec",
+            &json!({"path": program, "arg": args, "capture-output": true}),
+        )
+        .unwrap();
+    let pid = started["pid"].as_i64().unwrap();
+    let end = Instant::now() + limit;
+    loop {
+        let status = agent
+            .execute("guest-exec-status", &json!({"pid": pid}))
+            .unwrap();
+        if status["exited"] == true {
+            let out = status["out-data"]
+                .as_str()
+                .map(|d| {
+                    String::from_utf8_lossy(
+                        &base64::engine::general_purpose::STANDARD.decode(d).unwrap(),
+                    )
+                    .into_owned()
+                })
+                .unwrap_or_default();
+            return (status["exitcode"].as_i64().unwrap_or(-1), out);
+        }
+        assert!(Instant::now() < end, "{program} still running");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// M6.4 on Windows: a folder shared before the install is mounted on a drive letter by
+/// `vm.mount-shares` once WinFsp is in the guest (the MSI in `VMCRAFT_TEST_WINFSP`,
+/// copied in and installed by the test, as a user would; vmcraft never downloads it),
+/// and read and written from both sides. Before WinFsp, it says to install it.
+#[test]
+#[ignore = "needs QEMU, virtiofsd, a Windows ISO in VMCRAFT_TEST_WINDOWS_ISO, virtio-win in VMCRAFT_TEST_VIRTIO_WIN and a WinFsp MSI in VMCRAFT_TEST_WINFSP; run with --ignored"]
+fn windows_mounts_shared_folders_through_winfsp() {
+    let (Some(iso), Some(virtio), Some(winfsp)) = (
+        std::env::var_os("VMCRAFT_TEST_WINDOWS_ISO").map(PathBuf::from),
+        std::env::var_os("VMCRAFT_TEST_VIRTIO_WIN").map(PathBuf::from),
+        std::env::var_os("VMCRAFT_TEST_WINFSP").map(PathBuf::from),
+    ) else {
+        eprintln!(
+            "VMCRAFT_TEST_WINDOWS_ISO, VMCRAFT_TEST_VIRTIO_WIN or VMCRAFT_TEST_WINFSP is not set: skipped"
+        );
+        return;
+    };
+    let mut lab = Lab::new(&virtio);
+    if let Some(program) = std::env::var_os("VMCRAFT_TEST_VIRTIOFSD") {
+        lab.engine.host.virtiofsd = Some(PathBuf::from(program));
+    }
+    if lab.engine.host.virtiofsd.is_none() {
+        eprintln!("virtiofsd is not installed (or set VMCRAFT_TEST_VIRTIOFSD): skipped");
+        return;
+    }
+    let folder = lab.dir.as_ref().unwrap().path().to_path_buf();
+    let share = folder.join("projects");
+    std::fs::create_dir(&share).unwrap();
+    std::fs::write(share.join("hello.txt"), b"from-the-host").unwrap();
+
+    let os = std::env::var("VMCRAFT_TEST_WINDOWS_OS").unwrap_or_else(|_| "windows-11".into());
+    let mut create = json!({"folder": folder, "name": "Win Share", "os": os, "iso": iso,
+                            "guest-user": "tester", "disk-gib": 40});
+    if let Ok(edition) = std::env::var("VMCRAFT_TEST_WINDOWS_EDITION") {
+        create["edition"] = json!(edition);
+    }
+    if std::env::var_os("VMCRAFT_TEST_WINDOWS_EVALUATION").is_some() {
+        create["evaluation"] = json!(true);
+    }
+    let made = lab.ok("vm.create", create);
+    let vm = PathBuf::from(made["bundle"].as_str().unwrap());
+    lab.ok("vm.share-add", json!({"bundle": vm, "host-path": share}));
+    lab.power_on(&vm);
+    lab.install(&vm, Duration::from_secs(90 * 60));
+    lab.say("installed");
+
+    // No WinFsp yet: said so.
+    match lab.run("vm.mount-shares", json!({"bundle": vm})) {
+        Err(CommandError::Failed(why)) => {
+            assert!(why.contains("WinFsp isn't installed"), "{why}");
+        }
+        other => panic!("expected WinFsp to be missing: {other:?}"),
+    }
+
+    // WinFsp in, as a user would install it.
+    lab.ok("vm.drop-file", json!({"bundle": vm, "file": winfsp}));
+    let end = Instant::now() + Duration::from_secs(300);
+    let msi = loop {
+        let said = lab.ok("vm.transfers", json!({"bundle": vm}));
+        let copy = said["transfers"][0].clone();
+        match copy["state"].as_str() {
+            Some("done") => break copy["guest_path"].as_str().unwrap().to_owned(),
+            Some("failed") => panic!("{copy}"),
+            _ => {}
+        }
+        assert!(Instant::now() < end, "not copied: {copy}");
+        std::thread::sleep(Duration::from_secs(2));
+    };
+    let (code, out) = guest_run(
+        &lab,
+        &vm,
+        "msiexec.exe",
+        &["/i", &msi, "/qn", "/norestart"],
+        Duration::from_secs(600),
+    );
+    assert_eq!(code, 0, "WinFsp's installer: {out}");
+    lab.say("WinFsp installed");
+
+    let mounted = lab.ok("vm.mount-shares", json!({"bundle": vm}));
+    lab.say(&format!("mounted: {mounted}"));
+    let output = mounted["output"].as_str().unwrap();
+    let letter = output
+        .split("mounted projects on ")
+        .nth(1)
+        .and_then(|rest| rest.get(..2))
+        .unwrap_or_else(|| panic!("no drive letter in {output:?}"))
+        .to_owned();
+    // Mounted already: a second time changes nothing.
+    let again = lab.ok("vm.mount-shares", json!({"bundle": vm}));
+    assert_eq!(again["output"], "", "{again}");
+
+    let hello = format!("{letter}\\hello.txt");
+    let (code, out) = guest_run(
+        &lab,
+        &vm,
+        "cmd.exe",
+        &["/c", "type", &hello],
+        Duration::from_secs(60),
+    );
+    assert_eq!((code, out.trim()), (0, "from-the-host"));
+    let back = format!("{letter}\\back.txt");
+    let (code, out) = guest_run(
+        &lab,
+        &vm,
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-Command",
+            &format!("Set-Content -LiteralPath '{back}' -Value 'from-windows' -NoNewline"),
+        ],
+        Duration::from_secs(60),
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        std::fs::read_to_string(share.join("back.txt")).unwrap(),
+        "from-windows"
+    );
+    lab.say("read and written from Windows");
 }

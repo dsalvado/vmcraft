@@ -346,6 +346,15 @@ fn shared_folders(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineErr
             folder.name
         ));
     }
+    if !folders.is_empty() {
+        // The folder list, for the guest tools' boot service ([`crate::shares`]).
+        args.push("-fw_cfg");
+        args.push(format!(
+            "name={},string={}",
+            crate::shares::fw_cfg_name(),
+            escape(&crate::shares::fw_cfg_list(folders))
+        ));
+    }
     Ok(())
 }
 
@@ -1026,6 +1035,10 @@ mod tests {
         let devices = values(&args, "-device");
         assert!(devices.contains(&"vhost-user-fs-pci,id=fs_0,chardev=fs_0,tag=projects"));
         assert!(devices.contains(&"vhost-user-fs-pci,id=fs_1,chardev=fs_1,tag=media"));
+        assert_eq!(
+            values(&args, "-fw_cfg"),
+            ["name=opt/vmcraft/shares,string=projects rw\nmedia ro\n"]
+        );
 
         // Without shared folders, ordinary memory.
         let plain = args_for(&spec_with(|_| {}), &fw, Accel::Kvm).unwrap();

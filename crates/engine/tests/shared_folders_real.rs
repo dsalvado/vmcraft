@@ -67,7 +67,8 @@ impl Lab {
             )
             .unwrap();
         let root = PathBuf::from(created["bundle"].as_str().unwrap());
-        // Until M6.4's commands, shared folders are written into the spec directly.
+        // Written into the spec directly, so a folder missing from this host (which
+        // vm.share-add refuses) can be tried too.
         let mut bundle = Bundle::open(&root).unwrap();
         let mut spec = bundle.spec().clone();
         spec.shared_folders = folders;
@@ -124,14 +125,12 @@ fn a_shared_folder_is_read_and_written_from_the_guest() {
     let share = lab.dir.path().join("projects");
     std::fs::create_dir(&share).unwrap();
     std::fs::write(share.join("hello.txt"), b"from-the-host\n").unwrap();
-    let root = lab.live_vm(
-        &iso,
-        vec![SharedFolder {
-            name: "projects".into(),
-            host_path: share.to_str().unwrap().into(),
-            read_only: false,
-        }],
-    );
+    let root = lab.live_vm(&iso, Vec::new());
+    lab.run(
+        "vm.share-add",
+        json!({"bundle": root, "host-path": share, "name": "projects"}),
+    )
+    .unwrap();
 
     // Suspend and snapshots with memory are off, with the reason.
     let why = engine::snapshot::memory_blocker(Bundle::open(&root).unwrap().spec(), Some((8, 2)));
@@ -149,13 +148,16 @@ fn a_shared_folder_is_read_and_written_from_the_guest() {
     // The marker is split in the command, so only its output matches.
     serial
         .write_all(
-            b"modprobe virtiofs; mount -t virtiofs projects /mnt && cat /mnt/hello.txt && \
+            b"modprobe qemu_fw_cfg; cat /sys/firmware/qemu_fw_cfg/by_name/opt/vmcraft/shares/raw; \
+              modprobe virtiofs; mount -t virtiofs projects /mnt && cat /mnt/hello.txt && \
               echo from-the-guest > /mnt/back.txt && sync && echo SHARE''-OK\r",
         )
         .unwrap();
     until(&mut serial, &mut seen, "SHARE-OK", Duration::from_secs(60));
     let text = String::from_utf8_lossy(&seen).into_owned();
     assert!(text.contains("from-the-host"), "{text}");
+    // The folder list the guest tools' boot service reads.
+    assert!(text.contains("projects rw"), "{text}");
 
     let back = std::fs::read_to_string(share.join("back.txt")).unwrap();
     assert_eq!(back, "from-the-guest\n");

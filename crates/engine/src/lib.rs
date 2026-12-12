@@ -37,6 +37,7 @@ pub mod image_cache;
 pub mod launcher;
 pub mod library;
 pub mod linked;
+pub mod shares;
 pub mod snapshot;
 #[cfg(unix)]
 pub mod switches;

@@ -1311,3 +1311,14 @@ holds the children and stops them after QEMU. The folder must be a folder on thi
 and a read-only one needs virtiofsd's `--readonly` (1.11+); otherwise the start fails.
 `snapshot::memory_blocker` refuses saving memory for VMs with shared folders, since
 virtiofsd holds state QEMU can't save.
+
+In the guest (M6.4, `engine::shares`): the folder list is a fw_cfg item
+(`opt/<DIR_NAME>/shares`, `<name> rw|ro` a line), read at every boot, so the guest
+always sees the VM's current folders without vmcraft running anything. The Linux tools'
+`install.sh` writes `shares/mount.sh` (filled in) to `/usr/local/sbin/<DIR_NAME>-shares`
+with a systemd unit or OpenRC `local.d` script, and runs it; it mounts each folder at
+`/mnt/shared/<name>` and leaves mounted ones alone. `vm.mount-shares` runs the same
+script through `guest-exec` (Linux), or a PowerShell script (Windows) that registers
+virtio-win's `virtiofs.exe` with WinFsp (`fsreg.bat`) and starts an instance per
+folder with `launchctl-x64.exe` on the highest free drive letter. Exit codes map to
+messages (no WinFsp, no virtio-win service, no letter free).

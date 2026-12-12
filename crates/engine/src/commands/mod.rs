@@ -21,6 +21,7 @@ mod library;
 mod network;
 mod params;
 mod release;
+mod shares;
 mod snapshot;
 mod template;
 mod vm;
@@ -118,6 +119,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(template::commands());
     commands.extend(clone::commands());
     commands.extend(network::commands());
+    commands.extend(shares::commands());
     commands.extend(autostart::commands());
     commands.extend(library::commands());
     commands.extend(host::commands());

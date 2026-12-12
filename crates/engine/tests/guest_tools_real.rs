@@ -143,9 +143,17 @@ fn boot() -> Option<Lab> {
 /// catalog's Debian 12 (it must be Debian 12's genericcloud image) and the VM is made
 /// from the catalog, as the New VM form will.
 fn boot_as(catalog: bool) -> Option<Lab> {
+    boot_with(catalog, |_| {})
+}
+
+/// [`boot_as`], with `before` changing the VM before its first start.
+fn boot_with(catalog: bool, before: impl FnOnce(&mut Lab)) -> Option<Lab> {
     let image = PathBuf::from(std::env::var_os("VMCRAFT_TEST_CLOUD_IMAGE")?);
     let dir = TempDir::new().unwrap();
     let mut host = Host::detect();
+    if let Some(program) = std::env::var_os("VMCRAFT_TEST_VIRTIOFSD") {
+        host.virtiofsd = Some(PathBuf::from(program));
+    }
     host.runtime_root = dir.path().join("run");
     host.library = dir.path().join("library.json");
     host.networks = dir.path().join("networks.json");
@@ -209,22 +217,30 @@ fn boot_as(catalog: bool) -> Option<Lab> {
         format!("[127.0.0.1]:{port} {}\n", config.host_key),
     )
     .unwrap();
+    before(&mut lab);
     lab.run("vm.power-on", json!({})).unwrap();
-    let end = Instant::now() + Duration::from_secs(300);
-    loop {
-        let output = lab.ssh_once("true");
-        if output.status.success() {
-            break;
-        }
-        let said = String::from_utf8_lossy(&output.stderr).into_owned();
-        assert!(
-            !said.contains("Host key verification failed"),
-            "the guest's host key must be the one vmcraft made: {said}"
-        );
-        assert!(Instant::now() < end, "no SSH login in 5 minutes: {said}");
-        std::thread::sleep(Duration::from_secs(3));
-    }
+    lab.until_ssh();
     Some(lab)
+}
+
+impl Lab {
+    /// Waits up to 5 minutes for an SSH login, the guest's host key checked.
+    fn until_ssh(&self) {
+        let end = Instant::now() + Duration::from_secs(300);
+        loop {
+            let output = self.ssh_once("true");
+            if output.status.success() {
+                break;
+            }
+            let said = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(
+                !said.contains("Host key verification failed"),
+                "the guest's host key must be the one vmcraft made: {said}"
+            );
+            assert!(Instant::now() < end, "no SSH login in 5 minutes: {said}");
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    }
 }
 
 fn now_secs() -> f64 {
@@ -405,6 +421,71 @@ fn a_catalog_vm_installs_its_tools_at_first_boot() {
     // The catalog's defaults: UEFI, as Debian 12 is listed.
     let spec = Bundle::open(&lab.root).unwrap();
     assert_eq!(spec.spec().guest.variant.as_deref(), Some("debian-12"));
+}
+
+/// M6.4: a folder shared with a catalog Debian VM before its first boot is mounted by
+/// the guest tools, installed at that boot, at /mnt/shared/<name>; read and written
+/// from both sides; mounted again by their boot service after a restart; and
+/// `vm.mount-shares` leaves it as it is. Needs virtiofsd (or `VMCRAFT_TEST_VIRTIOFSD`).
+#[test]
+#[ignore = "needs QEMU, virtiofsd, ssh, Debian 12's cloud image in VMCRAFT_TEST_CLOUD_IMAGE and the internet; run with --ignored"]
+fn a_shared_folder_is_mounted_by_the_tools_at_every_boot() {
+    if Host::detect().virtiofsd.is_none() && std::env::var_os("VMCRAFT_TEST_VIRTIOFSD").is_none() {
+        eprintln!("virtiofsd is not installed (or set VMCRAFT_TEST_VIRTIOFSD): skipped");
+        return;
+    }
+    let Some(mut lab) = boot_with(true, |lab| {
+        let share = lab.dir.path().join("projects");
+        fs::create_dir(&share).unwrap();
+        fs::write(share.join("hello.txt"), b"from-the-host\n").unwrap();
+        let added = lab
+            .run("vm.share-add", json!({"host-path": share}))
+            .unwrap();
+        assert_eq!(added["folders"][0]["name"], "projects");
+    }) else {
+        eprintln!("VMCRAFT_TEST_CLOUD_IMAGE is not set: skipped");
+        return;
+    };
+    let share = lab.dir.path().join("projects");
+    lab.until("vm.tools", Duration::from_secs(600), |said| {
+        said["state"] == "installed"
+    })
+    .unwrap_or_else(|said| panic!("never installed: {said}"));
+
+    assert_eq!(
+        lab.ssh_ok("cat /mnt/shared/projects/hello.txt"),
+        "from-the-host"
+    );
+    lab.ssh_ok("echo from-the-guest | sudo -n tee /mnt/shared/projects/back.txt >/dev/null");
+    assert_eq!(
+        fs::read_to_string(share.join("back.txt")).unwrap(),
+        "from-the-guest\n"
+    );
+    // Mounted already: mounting again changes nothing.
+    let mounted = lab.run("vm.mount-shares", json!({})).unwrap();
+    assert_eq!(mounted["mounted"], true, "{mounted}");
+    assert_eq!(
+        lab.ssh_ok("grep -c ' /mnt/shared/projects virtiofs ' /proc/mounts"),
+        "1"
+    );
+
+    // After a restart, the boot service mounts it again.
+    let _ = lab.ssh("sudo -n systemctl reboot");
+    std::thread::sleep(Duration::from_secs(10));
+    lab.until_ssh();
+    let end = Instant::now() + Duration::from_secs(60);
+    while !lab
+        .ssh("test -e /mnt/shared/projects/back.txt")
+        .status
+        .success()
+    {
+        assert!(Instant::now() < end, "not mounted again after the restart");
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    assert_eq!(
+        lab.ssh_ok("systemctl is-enabled vmcraft-shares.service"),
+        "enabled"
+    );
 }
 
 /// A lab whose image cache is the folder in `VMCRAFT_TEST_IMAGE_CACHE` (kept between

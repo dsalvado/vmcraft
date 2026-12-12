@@ -248,7 +248,7 @@ does it, so the Windows and macOS ports (M10, M11) can choose their own mechanis
 | M6.1 | Spec: a new spec version with autostart (on or off, its place in the start order, a delay), shared folders (host path, name, read-only) and USB rules (vendor:product, connect automatically or not), written only as intent. Bundles of the earlier version are upgraded as they load; checks refuse duplicate names, relative paths and bad ids. Done 11 Dec 2026 (spec version 3; templates and clones never autostart). | M0 |
 | M6.2 | Autostart: the host agent starts autostart VMs in order when it starts, each after its delay, optionally waiting for its guest agent; at host shutdown it shuts them down cleanly with a timeout, then forces them off. Commands to set this per VM and to list the order. Done 12 Dec 2026 (`vm.autostart`, `host.autostart`; `vmcraft-agent --install-service` for the systemd user unit, with lingering). | M6.1 |
 | M6.3 | virtiofsd: one `virtiofsd` per shared folder (a separate Rust program, Apache-2.0/BSD, installed by craft-launcher like QEMU), sandboxed, its socket in the VM's private runtime folder; VMs with shared folders get the shared memory virtiofs needs. Suspend and memory snapshots are turned off with the reason shown, since QEMU can't save a VM using virtiofs. Done 12 Dec 2026 (never run unsandboxed; read-only needs virtiofsd 1.11+, else the start is refused). | M6.1 |
-| M6.4 | Shared folders: commands to add, remove and list them. Linux and BSD guests mount them by name through the guest tools or the cloud-init seed; Windows guests through virtio-win's virtiofs service. | M6.3 |
+| M6.4 | Shared folders: commands to add, remove and list them. Linux and BSD guests mount them by name through the guest tools or the cloud-init seed; Windows guests through virtio-win's virtiofs service. Done 12 Dec 2026 (`vm.share-add`, `vm.share-remove`, `vm.shares`, `vm.mount-shares`; the list in fw_cfg, a boot service in the Linux guest tools; Windows through WinFsp the user installs). | M6.3 |
 | M6.5 | USB listing: the host's USB devices read from sysfs in Rust (no libusb): name, vendor:product, speed, and the VM that has each. | M0 |
 | M6.6 | USB access: `netd` opens the `/dev/bus/usb` node and sends the open device to the agent over its socket (as for macvtaps), polkit-checked; QEMU gets it through `add-fd`. The agent stays unprivileged. | M6.5 |
 | M6.7 | USB attach: attach and detach while the VM runs (QMP `device_add` on a `qemu-xhci` controller); rules connect matching devices at start and when plugged in (netlink in Rust, no libudev). | M6.6 |
@@ -261,10 +261,8 @@ M6.9 last.
 Open points (raised 11 Dec 2026; recommendations given, to settle before the task that
 needs them):
 
-- Windows guests need WinFsp for virtiofs shared folders (M6.4). It is GPLv3 with a
-  FLOSS exception, guest software that is never linked, like spice-vdagent. Install it
-  in the first-logon script, or make Windows shared folders opt-in? (Recommended: opt-in
-  per VM, installed by the guest tools when turned on.)
+- Windows guests and WinFsp (M6.4): decided 12 Dec 2026: the user installs WinFsp in
+  the guest; vmcraft never downloads it, and says to install it when it is missing.
 - USB and passwords (M6.6): ask for an administrator's password for every device, or let
   devices an administrator allowed attach without one, as bridged networks do?
   (Recommended: the second.)
