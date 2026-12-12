@@ -538,3 +538,20 @@ fn usb_rules_need_hex_ids_and_are_unique() {
     );
     assert!(read_changed(|v| v["usb"] = json!([{"vendor": "046d"}])).is_err());
 }
+
+#[test]
+fn a_usb_rule_matches_its_device_and_serial() {
+    let rule = |serial: Option<&str>| spec::UsbRule {
+        vendor: "046d".into(),
+        product: "0a64".into(),
+        serial: serial.map(Into::into),
+        label: None,
+        auto_connect: false,
+    };
+    assert!(rule(None).matches("046D", "0a64", None));
+    assert!(rule(None).matches("046d", "0a64", Some("A1")));
+    assert!(!rule(None).matches("046d", "0a65", None));
+    assert!(rule(Some("A1")).matches("046d", "0a64", Some("A1")));
+    assert!(!rule(Some("A1")).matches("046d", "0a64", Some("B2")));
+    assert!(!rule(Some("A1")).matches("046d", "0a64", None));
+}

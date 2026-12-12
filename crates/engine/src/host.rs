@@ -31,6 +31,9 @@ pub struct Host {
     pub firmware: Vec<Firmware>,
     /// Whether `/dev/kvm` can be opened by this user.
     pub kvm: bool,
+    /// Where sysfs is (`/sys`): the host's USB devices are read there. Tests use a
+    /// folder of their own.
+    pub sysfs: PathBuf,
     /// Run QEMU under its seccomp sandbox.
     pub sandbox: bool,
     /// Where per-VM sockets and logs go while a VM runs (private to this user).
@@ -127,6 +130,7 @@ impl Host {
                 .write(true)
                 .open("/dev/kvm")
                 .is_ok(),
+            sysfs: PathBuf::from("/sys"),
             sandbox: true,
             runtime_root: default_runtime_root(),
             // Without a home folder the library lasts as long as the runtime folder.
@@ -197,6 +201,7 @@ impl Host {
             virtiofsd: None,
             firmware: Vec::new(),
             kvm: false,
+            sysfs: runtime_root.join("sysfs"),
             sandbox: true,
             library: runtime_root.join("library.json"),
             vm_folder: runtime_root.join("vms"),

@@ -159,6 +159,19 @@ pub struct UsbRule {
     pub auto_connect: bool,
 }
 
+impl UsbRule {
+    /// Whether the rule covers the device with these ids and serial: the same vendor
+    /// and product (case aside), and the same serial when the rule names one.
+    pub fn matches(&self, vendor: &str, product: &str, serial: Option<&str>) -> bool {
+        self.vendor.eq_ignore_ascii_case(vendor)
+            && self.product.eq_ignore_ascii_case(product)
+            && self
+                .serial
+                .as_deref()
+                .is_none_or(|wanted| serial == Some(wanted))
+    }
+}
+
 /// Whether `name` can name a shared folder: 1 to 32 letters, digits, '-' or '_',
 /// starting with a letter or digit (the guest mounts it by this name).
 pub fn is_share_name(name: &str) -> bool {

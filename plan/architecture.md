@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
@@ -1322,3 +1322,12 @@ script through `guest-exec` (Linux), or a PowerShell script (Windows) that regis
 virtio-win's `virtiofs.exe` with WinFsp (`fsreg.bat`) and starts an instance per
 folder with `launchctl-x64.exe` on the highest free drive letter. Exit codes map to
 messages (no WinFsp, no virtio-win service, no letter free).
+
+USB devices (M6.5, the `usb` crate): `usb::list` reads `<sysfs>/bus/usb/devices`
+(`Host::sysfs`, `/sys`, a folder of their own in tests) in Rust, with no libusb or
+libudev. Only folders named `<bus>-<port>[.<port>]` are read; hubs and root hubs are
+left out. Every file is capped at 512 bytes and cleaned; ids must be four hex digits and
+numbers must parse, or the device is left out whole. Kinds come from the device's and
+its interfaces' class codes, and name devices with no strings ("USB wireless adapter
+8087:0a2b"). `host.usb` lists them with the library VMs whose `UsbRule::matches` them
+(vendor and product, and serial when the rule has one).

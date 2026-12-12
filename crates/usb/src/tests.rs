@@ -1,0 +1,220 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::fs;
+
+use super::*;
+
+/// A fake sysfs with `/bus/usb/devices` as the kernel lays it out (folders here, where
+/// the kernel has symlinks).
+struct Sysfs(tempfile::TempDir);
+
+impl Sysfs {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("bus/usb/devices")).unwrap();
+        Self(dir)
+    }
+
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+
+    /// A device at `port` with `files`, and an interface of each class in `interfaces`.
+    fn device(&self, port: &str, files: &[(&str, &[u8])], interfaces: &[&str]) {
+        let dir = self.0.path().join("bus/usb/devices").join(port);
+        fs::create_dir_all(&dir).unwrap();
+        for (name, value) in files {
+            fs::write(dir.join(name), value).unwrap();
+        }
+        for (n, class) in interfaces.iter().enumerate() {
+            let interface = dir.join(format!("{port}:1.{n}"));
+            fs::create_dir_all(&interface).unwrap();
+            fs::write(interface.join("bInterfaceClass"), format!("{class}\n")).unwrap();
+        }
+    }
+
+    /// A typical device: these ids, names and class.
+    fn typical(&self, port: &str, ids: (&str, &str), names: (&str, &str), class: &str) {
+        let bus = port.split('-').next().unwrap();
+        self.device(
+            port,
+            &[
+                ("busnum", format!("{bus}\n").as_bytes()),
+                ("devnum", b"7\n"),
+                ("idVendor", format!("{}\n", ids.0).as_bytes()),
+                ("idProduct", format!("{}\n", ids.1).as_bytes()),
+                ("bDeviceClass", format!("{class}\n").as_bytes()),
+                ("speed", b"480\n"),
+                ("manufacturer", format!("{}\n", names.0).as_bytes()),
+                ("product", format!("{}\n", names.1).as_bytes()),
+            ],
+            &[],
+        );
+    }
+}
+
+#[test]
+fn devices_are_read_with_their_kinds_and_hubs_left_out() {
+    let sysfs = Sysfs::new();
+    // A root hub and a hub: left out.
+    sysfs.typical(
+        "usb1",
+        ("1d6b", "0002"),
+        ("Linux", "xHCI Host Controller"),
+        "09",
+    );
+    sysfs.typical(
+        "1-4",
+        ("2109", "2817"),
+        ("VIA Labs, Inc.   ", "USB2.0 Hub   "),
+        "09",
+    );
+    // A headset: audio and input, from its interfaces.
+    sysfs.device(
+        "1-4.4",
+        &[
+            ("busnum", b"1\n"),
+            ("devnum", b"13\n"),
+            ("idVendor", b"046D\n"),
+            ("idProduct", b"0a64\n"),
+            ("bDeviceClass", b"ef\n"),
+            ("speed", b"12\n"),
+            ("manufacturer", b"Logitech\n"),
+            ("product", b"Logi USB Headset\n"),
+            ("serial", b"000000000000\n"),
+        ],
+        &["01", "01", "01", "03"],
+    );
+    // Bluetooth with no strings at all.
+    sysfs.device(
+        "1-14",
+        &[
+            ("busnum", b"1\n"),
+            ("devnum", b"9\n"),
+            ("idVendor", b"8087\n"),
+            ("idProduct", b"0a2b\n"),
+            ("bDeviceClass", b"e0\n"),
+            ("speed", b"1.5\n"),
+        ],
+        &["e0", "e0"],
+    );
+    let devices = list(sysfs.root());
+    let ports: Vec<&str> = devices.iter().map(|d| d.port.as_str()).collect();
+    assert_eq!(ports, ["1-4.4", "1-14"], "by port number, hubs left out");
+
+    let headset = &devices[0];
+    assert_eq!((headset.bus, headset.address), (1, 13));
+    assert_eq!(
+        (headset.vendor.as_str(), headset.product.as_str()),
+        ("046d", "0a64")
+    );
+    assert_eq!(headset.kinds, [Kind::Audio, Kind::Input]);
+    assert_eq!(headset.display_name(), "Logitech Logi USB Headset");
+    assert_eq!(headset.serial.as_deref(), Some("000000000000"));
+    assert_eq!(headset.node(), Path::new("/dev/bus/usb/001/013"));
+    assert_eq!(headset.speed_name(), "full");
+
+    let bluetooth = &devices[1];
+    assert_eq!(bluetooth.kinds, [Kind::Wireless]);
+    assert_eq!(bluetooth.display_name(), "USB wireless adapter 8087:0a2b");
+    assert_eq!(bluetooth.speed_name(), "low");
+}
+
+#[test]
+fn a_makers_name_is_not_said_twice() {
+    let sysfs = Sysfs::new();
+    sysfs.typical(
+        "2-1",
+        ("17ef", "305a"),
+        ("LENOVO", "Lenovo ThinkPad Dock"),
+        "00",
+    );
+    sysfs.typical("2-2", ("0781", "5583"), ("SanDisk", ""), "00");
+    let devices = list(sysfs.root());
+    assert_eq!(devices[0].display_name(), "Lenovo ThinkPad Dock");
+    assert_eq!(devices[1].display_name(), "SanDisk device");
+}
+
+#[test]
+fn hostile_files_are_cleaned_or_refused() {
+    let sysfs = Sysfs::new();
+    let long = "x".repeat(5000);
+    // Control characters and a huge name: cleaned and cut.
+    sysfs.device(
+        "3-1",
+        &[
+            ("busnum", b"3\n"),
+            ("devnum", b"2\n"),
+            ("idVendor", b"abcd\n"),
+            ("idProduct", b"0001\n"),
+            ("bDeviceClass", b"00\n"),
+            ("speed", b"5000\n"),
+            ("manufacturer", b"Evil\x1b[31m\x07 Corp\n"),
+            ("product", long.as_bytes()),
+            ("serial", b"has space\n"),
+        ],
+        &["08"],
+    );
+    // Bad ids or numbers: left out whole.
+    for (port, file, value) in [
+        ("3-2", "idVendor", &b"12345\n"[..]),
+        ("3-3", "idProduct", b"zzzz\n"),
+        ("3-4", "busnum", b"-1\n"),
+        ("3-5", "speed", b"NaN\n"),
+    ] {
+        sysfs.typical(port, ("1234", "5678"), ("A", "B"), "00");
+        fs::write(
+            sysfs.root().join("bus/usb/devices").join(port).join(file),
+            value,
+        )
+        .unwrap();
+    }
+    // Names that aren't device folders.
+    sysfs.typical("3-1:1.0", ("1234", "5678"), ("A", "B"), "00");
+    sysfs.typical("../3-9", ("1234", "5678"), ("A", "B"), "00");
+
+    let devices = list(sysfs.root());
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    let device = &devices[0];
+    assert_eq!(device.manufacturer.as_deref(), Some("Evil[31m Corp"));
+    assert_eq!(
+        device.product_name.as_ref().unwrap().chars().count(),
+        MAX_TEXT
+    );
+    assert_eq!(device.serial, None, "a serial with a space isn't kept");
+    assert_eq!(device.kinds, [Kind::Storage]);
+    assert_eq!(device.speed_name(), "super");
+}
+
+#[test]
+fn device_folder_names_are_checked() {
+    for good in ["1-4", "1-4.4.3.1", "12-1"] {
+        assert!(is_device_name(good), "{good}");
+    }
+    for bad in [
+        "usb1", "1-4:1.0", "1-", "-4", "1-4..3", "a-1", "1-4/../x", "",
+    ] {
+        assert!(!is_device_name(bad), "{bad}");
+    }
+}
+
+#[test]
+fn no_usb_folder_is_no_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(list(dir.path()).is_empty());
+}
+
+#[test]
+fn this_hosts_devices_can_be_read() {
+    // Whatever this host has (maybe nothing, in a container): never a panic.
+    for device in list(Path::new("/sys")) {
+        assert!(is_device_name(&device.port));
+        assert_eq!(device.vendor.len(), 4);
+        let _ = serde_json::to_value(&device).unwrap();
+    }
+}

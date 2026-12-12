@@ -25,6 +25,7 @@ qmp = { path = "crates/qmp" }
 net = { path = "crates/net" }
 dhcp = { path = "crates/dhcp" }
 iso = { path = "crates/iso" }
+usb = { path = "crates/usb" }
 switch = { path = "crates/switch" }
 seed = { path = "crates/seed" }
 secrets = { path = "crates/secrets" }

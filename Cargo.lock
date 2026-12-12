@@ -2501,6 +2501,7 @@ dependencies = [
  "thiserror 2.0.21",
  "unattend",
  "ureq",
+ "usb",
  "uuid",
  "vm-core",
  "zbus",
@@ -6908,6 +6909,15 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "usb"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

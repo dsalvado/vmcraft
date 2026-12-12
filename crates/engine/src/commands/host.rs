@@ -60,6 +60,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(adapters),
         },
         Command {
+            id: "host.usb",
+            label: "USB Devices",
+            description: "Lists this computer's USB devices (hubs left out), read from the system: each one's name, vendor and product ids, serial number, speed, kinds (storage, input, audio, camera, ...), port, and the library VMs with a rule for it.",
+            shortcut: None,
+            params: &[],
+            enabled: always,
+            implementation: Implementation::Ready(usb_devices),
+        },
+        Command {
             id: "host.add",
             label: "Add a Host",
             description: "Adds another host's agent by its address and fingerprint, to manage its VMs here.",
@@ -69,6 +78,61 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Planned("M7"),
         },
     ]
+}
+
+/// The library's VMs with USB rules: (name, bundle, rules).
+fn usb_rules(engine: &Engine) -> Vec<(String, std::path::PathBuf, Vec<spec::UsbRule>)> {
+    crate::library::Library::load(&engine.host.library)
+        .map(|library| {
+            library
+                .entries()
+                .iter()
+                .filter_map(|entry| {
+                    let bundle = bundle::Bundle::open(&entry.bundle).ok()?;
+                    let spec = bundle.spec();
+                    (spec.id == entry.id && !spec.usb.is_empty())
+                        .then(|| (spec.name.clone(), entry.bundle.clone(), spec.usb.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn usb_devices(engine: &mut Engine, _params: &Params) -> Output {
+    let rules = usb_rules(engine);
+    let devices: Vec<Value> = usb::list(&engine.host.sysfs)
+        .iter()
+        .map(|device| {
+            let wanted: Vec<Value> = rules
+                .iter()
+                .flat_map(|(vm, bundle, rules)| {
+                    rules
+                        .iter()
+                        .filter(|rule| {
+                            rule.matches(&device.vendor, &device.product, device.serial.as_deref())
+                        })
+                        .map(move |rule| {
+                            json!({"vm": vm, "bundle": bundle, "auto_connect": rule.auto_connect,
+                                   "label": rule.label})
+                        })
+                })
+                .collect();
+            json!({
+                "name": device.display_name(),
+                "port": device.port,
+                "vendor": device.vendor,
+                "product": device.product,
+                "manufacturer": device.manufacturer,
+                "product_name": device.product_name,
+                "serial": device.serial,
+                "speed": device.speed_name(),
+                "speed_mbps": device.speed_mbps,
+                "kinds": device.kinds,
+                "rules": wanted,
+            })
+        })
+        .collect();
+    Ok(json!({"devices": devices}))
 }
 
 fn info(engine: &mut Engine, _params: &Params) -> Output {
