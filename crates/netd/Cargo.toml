@@ -1,6 +1,6 @@
 [package]
 name = "netd"
-description = "The privileged network helper's protocol, checks and steps: vmcraft's bridges, user-owned taps and macvtaps, and NAT, nothing else."
+description = "The privileged network helper's protocol, checks and steps: vmcraft's bridges, user-owned taps and macvtaps, NAT, and opening USB devices an administrator allowed, nothing else."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,8 @@ layer = "low"
 
 [dependencies]
 vm-core.workspace = true
+# Reading USB devices from sysfs, to check the one asked for is allowed.
+usb.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

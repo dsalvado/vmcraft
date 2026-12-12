@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use netd::system::{Devices, Program, Runner, SystemRunner, TapDevice};
+use netd::system::{Devices, Program, Runner, SystemRunner, TapDevice, UsbNode};
 use netd::{Action, Authority, Client, ClientError, Peer, Request, Service};
 use serde_json::json;
 use tempfile::TempDir;
@@ -66,7 +66,7 @@ fn requests_and_refusals_travel_over_the_socket() {
 
     let hello = client.call(&Request::Hello).unwrap();
     assert_eq!(hello["helper"], "vmcraft-netd");
-    assert_eq!(hello["protocol"], 3);
+    assert_eq!(hello["protocol"], 4);
     let made = client
         .call(&Request::TapCreate {
             name: "vmct-x".into(),
@@ -120,6 +120,10 @@ struct FileDevices(std::path::PathBuf);
 
 impl Devices for FileDevices {
     fn open(&self, _: &TapDevice) -> std::io::Result<OwnedFd> {
+        std::fs::File::open(&self.0).map(OwnedFd::from)
+    }
+
+    fn open_usb(&self, _: &UsbNode) -> std::io::Result<OwnedFd> {
         std::fs::File::open(&self.0).map(OwnedFd::from)
     }
 }

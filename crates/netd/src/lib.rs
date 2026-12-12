@@ -9,6 +9,9 @@
 //!   (bridged networks), handing back the open device, and removes the user's own;
 //! - shares the host's connection with such a bridge (NAT) through vmcraft's own
 //!   nftables table (`inet vmcraft`, [`firewall`]), turning IP forwarding on.
+//! - opens the USB devices an administrator allowed (by vendor and product id, and
+//!   serial number if given), handing back the open device for QEMU, so the user's
+//!   processes never need access to `/dev/bus/usb`.
 //!
 //! Every request is checked first ([`service`]): interface names must carry vmcraft's
 //! prefix and be of the expected kind, addresses must be private. Then polkit decides
@@ -26,5 +29,5 @@ pub mod service;
 pub mod system;
 
 pub use client::{Client, ClientError};
-pub use proto::{Reply, Request};
+pub use proto::{Reply, Request, UsbId};
 pub use service::{Action, Authority, Peer, Service};

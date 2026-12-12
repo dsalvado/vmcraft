@@ -250,7 +250,7 @@ does it, so the Windows and macOS ports (M10, M11) can choose their own mechanis
 | M6.3 | virtiofsd: one `virtiofsd` per shared folder (a separate Rust program, Apache-2.0/BSD, installed by craft-launcher like QEMU), sandboxed, its socket in the VM's private runtime folder; VMs with shared folders get the shared memory virtiofs needs. Suspend and memory snapshots are turned off with the reason shown, since QEMU can't save a VM using virtiofs. Done 12 Dec 2026 (never run unsandboxed; read-only needs virtiofsd 1.11+, else the start is refused). | M6.1 |
 | M6.4 | Shared folders: commands to add, remove and list them. Linux and BSD guests mount them by name through the guest tools or the cloud-init seed; Windows guests through virtio-win's virtiofs service. Done 12 Dec 2026 (`vm.share-add`, `vm.share-remove`, `vm.shares`, `vm.mount-shares`; the list in fw_cfg, a boot service in the Linux guest tools; Windows through WinFsp the user installs). | M6.3 |
 | M6.5 | USB listing: the host's USB devices read from sysfs in Rust (no libusb): name, vendor:product, speed, and the VM that has each. Done 12 Dec 2026 (`usb` crate, `host.usb`; with the VMs whose rules match; the VM that has each comes with M6.7). | M0 |
-| M6.6 | USB access: `netd` opens the `/dev/bus/usb` node and sends the open device to the agent over its socket (as for macvtaps), polkit-checked; QEMU gets it through `add-fd`. The agent stays unprivileged. | M6.5 |
+| M6.6 | USB access: `netd` opens the `/dev/bus/usb` node and sends the open device to the agent over its socket (as for macvtaps), polkit-checked; QEMU gets it through `add-fd`. The agent stays unprivileged. Done 12 Dec 2026 (`usb.allow`, `usb.forget`, `usb.open` in `netd` protocol 4; `engine::usb_access`, `RunningVm::add_fd`; `host.usb-allow`, `host.usb-forget`). | M6.5 |
 | M6.7 | USB attach: attach and detach while the VM runs (QMP `device_add` on a `qemu-xhci` controller); rules connect matching devices at start and when plugged in (netlink in Rust, no libudev). | M6.6 |
 | M6.8 | UI: autostart and shared folders on the Settings dialog's Options tab; VM > Removable Devices for USB; the status bar shows the VM's devices. | M6.2, M6.4, M6.7 |
 | M6.9 | Real tests: ignored tests for a shared folder read and written from a Debian guest, the autostart order of two VMs, and USB attach with a QEMU-emulated USB device (no hardware needed). | M6.2 to M6.8 |
@@ -263,9 +263,9 @@ needs them):
 
 - Windows guests and WinFsp (M6.4): decided 12 Dec 2026: the user installs WinFsp in
   the guest; vmcraft never downloads it, and says to install it when it is missing.
-- USB and passwords (M6.6): ask for an administrator's password for every device, or let
-  devices an administrator allowed attach without one, as bridged networks do?
-  (Recommended: the second.)
+- USB and passwords (M6.6): decided 12 Dec 2026: devices an administrator allowed once
+  (by vendor and product id, optionally serial number) are given to VMs without a
+  password, as bridged networks are; allowing one asks for an administrator's password.
 - Host shutdown (M6.2): decided 12 Dec 2026: running VMs are shut down cleanly (ACPI
   power button, then forced off after a timeout). No suspend at host shutdown.
 

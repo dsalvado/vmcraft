@@ -21,8 +21,8 @@ use vm_core::branding::{APP_ID, NETWORK_HELPER};
 use crate::firewall;
 
 use crate::names::{HostAddress, is_adapter_name, is_ours, parse_mac};
-use crate::proto::{PROTOCOL, Reply, Request};
-use crate::system::{DevDevices, Devices, Interfaces, Kind, Program, Runner, owner_alias};
+use crate::proto::{PROTOCOL, Reply, Request, UsbId};
+use crate::system::{DevDevices, Devices, Interfaces, Kind, Program, Runner, UsbNode, owner_alias};
 
 /// Bridges vmcraft keeps at once.
 pub const MAX_BRIDGES: usize = 64;
@@ -30,6 +30,8 @@ pub const MAX_BRIDGES: usize = 64;
 pub const MAX_TAPS_PER_USER: usize = 256;
 /// Host adapters VMs may be bridged onto.
 pub const MAX_UPLINKS: usize = 16;
+/// USB devices (or kinds of device) VMs may be given.
+pub const MAX_USB_ALLOWED: usize = 64;
 
 /// The process asking, as the kernel reports it on the socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,18 +51,29 @@ pub enum Action {
     /// Bridges, NAT and which adapters may be bridged onto: changing the host's
     /// networks.
     Configure,
+    /// Opening an allowed USB device for a VM.
+    UsbAttach,
+    /// Which USB devices VMs may be given.
+    UsbConfigure,
 }
 
 impl Action {
-    pub const ALL: [Self; 2] = [Self::Attach, Self::Configure];
+    pub const ALL: [Self; 4] = [
+        Self::Attach,
+        Self::Configure,
+        Self::UsbAttach,
+        Self::UsbConfigure,
+    ];
 
     /// The polkit action id, such as `io.github.dsalvado.vmcraft.network.attach`.
     pub fn id(self) -> String {
         let name = match self {
-            Self::Attach => "attach",
-            Self::Configure => "configure",
+            Self::Attach => "network.attach",
+            Self::Configure => "network.configure",
+            Self::UsbAttach => "usb.attach",
+            Self::UsbConfigure => "usb.configure",
         };
-        format!("{APP_ID}.network.{name}")
+        format!("{APP_ID}.{name}")
     }
 }
 
@@ -83,6 +96,10 @@ pub struct Service {
     firewall_on: AtomicBool,
     /// The host adapters VMs may be bridged onto; taken after `bridges`.
     uplinks: Mutex<Vec<String>>,
+    /// The USB devices VMs may be given; taken after `bridges`.
+    usb: Mutex<Vec<UsbId>>,
+    /// Where USB devices are read (`/sys`).
+    sysfs: PathBuf,
     devices: Box<dyn Devices>,
 }
 
@@ -160,6 +177,28 @@ fn load_uplinks(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Where the allowed USB devices are kept: beside the bridges.
+fn usb_path(bridges: &Path) -> PathBuf {
+    bridges.with_file_name("usb.json")
+}
+
+fn load_usb(path: &Path) -> Vec<UsbId> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut text = Vec::new();
+    if file.take(MAX_STATE + 1).read_to_end(&mut text).is_err() || text.len() as u64 > MAX_STATE {
+        return Vec::new();
+    }
+    let saved: Vec<UsbId> = serde_json::from_slice(&text).unwrap_or_default();
+    saved
+        .into_iter()
+        .filter(UsbId::is_valid)
+        .map(|id| id.normalized())
+        .take(MAX_USB_ALLOWED)
+        .collect()
+}
+
 fn save_bridges(path: &Path, bridges: &[SavedBridge]) -> std::io::Result<()> {
     save_json(path, bridges)
 }
@@ -197,6 +236,8 @@ fn action_of(request: &Request) -> Option<Action> {
         | Request::TapDelete { .. }
         | Request::MacvtapCreate { .. }
         | Request::MacvtapDelete { .. } => Some(Action::Attach),
+        Request::UsbOpen { .. } => Some(Action::UsbAttach),
+        Request::UsbAllow(_) | Request::UsbForget(_) => Some(Action::UsbConfigure),
         Request::BridgeCreate { .. }
         | Request::BridgeDelete { .. }
         | Request::NatEnable { .. }
@@ -260,6 +301,25 @@ fn check(request: &Request) -> Result<(), Reply> {
             check_name(name)?;
             bridge.as_deref().map_or(Ok(()), check_name)
         }
+        Request::UsbAllow(id) | Request::UsbForget(id) => {
+            if id.is_valid() {
+                Ok(())
+            } else {
+                Err(Reply::invalid(
+                    "USB ids are four hex digits each, and a serial number is printable ASCII without spaces",
+                ))
+            }
+        }
+        Request::UsbOpen { port } => {
+            if usb::is_device_name(port) {
+                Ok(())
+            } else {
+                Err(Reply::invalid(format!(
+                    "{:?} is not a USB port name",
+                    port.chars().take(32).collect::<String>()
+                )))
+            }
+        }
     }
 }
 
@@ -273,10 +333,13 @@ impl Service {
         authority: Box<dyn Authority>,
         sysfs: impl Into<std::path::PathBuf>,
     ) -> Self {
+        let sysfs = sysfs.into();
         Self {
             runner,
             authority,
-            interfaces: Interfaces::new(sysfs),
+            interfaces: Interfaces::new(sysfs.clone()),
+            usb: Mutex::new(Vec::new()),
+            sysfs,
             state: None,
             bridges: Mutex::new(Vec::new()),
             firewall_on: AtomicBool::new(false),
@@ -290,6 +353,7 @@ impl Service {
         let path = path.into();
         self.bridges = Mutex::new(load_bridges(&path));
         self.uplinks = Mutex::new(load_uplinks(&uplinks_path(&path)));
+        self.usb = Mutex::new(load_usb(&usb_path(&path)));
         self.state = Some(path);
         self
     }
@@ -302,6 +366,10 @@ impl Service {
 
     fn uplinks(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
         self.uplinks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn usb_allowed(&self) -> std::sync::MutexGuard<'_, Vec<UsbId>> {
+        self.usb.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<SavedBridge>> {
@@ -448,6 +516,12 @@ impl Service {
                     result
                 }),
             Request::MacvtapDelete { name } => self.macvtap_delete(peer, name),
+            Request::UsbAllow(id) => self.usb_allow(id),
+            Request::UsbForget(id) => self.usb_forget(id),
+            Request::UsbOpen { port } => self.usb_open(port).map(|(result, fd)| {
+                *device = Some(fd);
+                result
+            }),
         };
         outcome.map_or_else(|reply| reply, |result| Reply::Ok { result })
     }
@@ -485,7 +559,11 @@ impl Service {
                 _ => json!({"name": name, "kind": "other"}),
             })
             .collect();
-        json!({ "interfaces": interfaces, "uplinks": *self.uplinks() })
+        json!({
+            "interfaces": interfaces,
+            "uplinks": *self.uplinks(),
+            "usb": *self.usb_allowed(),
+        })
     }
 
     fn count(&self, matches: impl Fn(&Kind) -> bool) -> usize {
@@ -649,6 +727,87 @@ impl Service {
         self.state
             .as_deref()
             .is_none_or(|path| save_json(&uplinks_path(path), &uplinks).is_ok())
+    }
+
+    fn usb_allow(&self, id: &UsbId) -> Outcome {
+        let id = id.normalized();
+        let mut allowed = self.usb_allowed();
+        if !allowed.contains(&id) {
+            if allowed.len() >= MAX_USB_ALLOWED {
+                return Err(Reply::failed(format!(
+                    "{MAX_USB_ALLOWED} USB devices may be allowed at most; forget one first"
+                )));
+            }
+            allowed.push(id.clone());
+        }
+        let kept = self.save_usb(&allowed);
+        Ok(json!({"usb": id, "kept": kept}))
+    }
+
+    /// Devices already open stay with their VMs until they are detached.
+    fn usb_forget(&self, id: &UsbId) -> Outcome {
+        let id = id.normalized();
+        let mut allowed = self.usb_allowed();
+        allowed.retain(|a| *a != id);
+        let kept = self.save_usb(&allowed);
+        Ok(json!({"usb": id, "kept": kept}))
+    }
+
+    fn save_usb(&self, allowed: &[UsbId]) -> bool {
+        self.state
+            .as_deref()
+            .is_none_or(|path| save_json(&usb_path(path), &allowed).is_ok())
+    }
+
+    /// Opens the device at `port` when an allowed id matches it. Its ids are read here,
+    /// as root, never taken from the caller; the node opened must be the device sysfs
+    /// names, and the device must still be the same one after it is open (one unplugged
+    /// and another plugged in meanwhile is refused).
+    fn usb_open(&self, port: &str) -> Result<(Value, OwnedFd), Reply> {
+        let read = || {
+            usb::at(&self.sysfs, port)
+                .zip(usb::device_numbers(&self.sysfs, port))
+                .ok_or_else(|| {
+                    Reply::invalid(format!(
+                        "there's no USB device a VM can be given at port {port} (nothing, or a hub)"
+                    ))
+                })
+        };
+        let (device, (major, minor)) = read()?;
+        if !self.usb_allowed().iter().any(|id| id.matches(&device)) {
+            return Err(Reply::invalid(format!(
+                "VMs may not be given the USB device {}:{} yet; an administrator allows it once (usb.allow)",
+                device.vendor, device.product
+            )));
+        }
+        let node = UsbNode {
+            bus: device.bus,
+            address: device.address,
+            major,
+            minor,
+        };
+        let fd = self
+            .devices
+            .open_usb(&node)
+            .map_err(|e| Reply::failed(format!("can't open the USB device at port {port}: {e}")))?;
+        match read() {
+            Ok(again) if again == (device.clone(), (major, minor)) => {}
+            _ => {
+                return Err(Reply::failed(format!(
+                    "the USB device at port {port} changed while it was opened; try again"
+                )));
+            }
+        }
+        Ok((
+            json!({
+                "port": port,
+                "bus": device.bus,
+                "address": device.address,
+                "vendor": device.vendor,
+                "product": device.product,
+            }),
+            fd,
+        ))
     }
 
     fn macvtap_create(
@@ -1262,6 +1421,199 @@ pub(crate) mod tests {
             assert!(service.restore().is_empty());
         }
         assert!(ran(&recorder).is_empty());
+    }
+
+    /// A USB device at `port` under the fake sysfs at `dir`.
+    fn usb_device(dir: &Path, port: &str, ids: (&str, &str), serial: Option<&str>, class: &str) {
+        let folder = dir.join("bus/usb/devices").join(port);
+        std::fs::create_dir_all(&folder).unwrap();
+        let bus = port.split('-').next().unwrap();
+        for (file, value) in [
+            ("busnum", bus),
+            ("devnum", "7"),
+            ("idVendor", ids.0),
+            ("idProduct", ids.1),
+            ("bDeviceClass", class),
+            ("speed", "480"),
+            ("dev", "189:6"),
+        ] {
+            std::fs::write(folder.join(file), format!("{value}\n")).unwrap();
+        }
+        if let Some(serial) = serial {
+            std::fs::write(folder.join("serial"), serial).unwrap();
+        }
+    }
+
+    fn usb_id(vendor: &str, product: &str, serial: Option<&str>) -> UsbId {
+        UsbId {
+            vendor: vendor.into(),
+            product: product.into(),
+            serial: serial.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn usb_devices_need_to_be_allowed_and_come_with_their_device() {
+        let recorder = Recorder::default();
+        let (dir, service) = service(&recorder, Action::ALL.to_vec());
+        usb_device(dir.path(), "1-2", ("abcd", "1234"), Some("SN1"), "00");
+        usb_device(dir.path(), "1-3", ("05e3", "0610"), None, "09");
+        let node = dir.path().join("device");
+        std::fs::write(&node, "").unwrap();
+        let state = dir.path().join("state").join("bridges.json");
+        let service = service
+            .with_state(&state)
+            .with_devices(Box::new(crate::system::tests::FileDevices(node)));
+        let open =
+            |port: &str| service.handle_with_device(&USER, &Request::UsbOpen { port: port.into() });
+
+        let (reply, device) = open("1-2");
+        assert!(
+            matches!(&reply, Reply::Invalid { message } if message.contains("usb.allow")),
+            "not allowed yet: {reply:?}"
+        );
+        assert!(device.is_none());
+
+        // Another device's serial number allows nothing here.
+        let allow = |id: UsbId| service.handle(&USER, &Request::UsbAllow(id));
+        assert!(matches!(
+            allow(usb_id("abcd", "1234", Some("SN2"))),
+            Reply::Ok { .. }
+        ));
+        assert!(open("1-2").1.is_none());
+
+        let reply = allow(usb_id("ABCD", "1234", None));
+        assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
+        let (reply, device) = open("1-2");
+        let Reply::Ok { result } = reply else {
+            panic!("{reply:?}")
+        };
+        assert!(device.is_some());
+        assert_eq!(
+            result,
+            json!({"port": "1-2", "bus": 1, "address": 7, "vendor": "abcd", "product": "1234"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                &std::fs::read_to_string(state.with_file_name("usb.json")).unwrap()
+            )
+            .unwrap(),
+            json!([
+                {"vendor": "abcd", "product": "1234", "serial": "SN2"},
+                {"vendor": "abcd", "product": "1234"},
+            ])
+        );
+        let Reply::Ok { result } = service.handle(&USER, &Request::List) else {
+            panic!()
+        };
+        assert_eq!(result["usb"].as_array().unwrap().len(), 2);
+
+        // A hub, an empty port and names that aren't ports.
+        for port in ["1-3", "1-9"] {
+            assert!(matches!(open(port).0, Reply::Invalid { .. }), "{port}");
+        }
+        for port in ["../1-2", "1-2/dev", "usb1", ""] {
+            let (reply, device) = open(port);
+            assert!(matches!(reply, Reply::Invalid { .. }), "{port}");
+            assert!(device.is_none());
+        }
+        for bad in [
+            usb_id("abc", "1234", None),
+            usb_id("abcd", "12345", None),
+            usb_id("abcd", "1234", Some("has space")),
+            usb_id("abcd", "1234", Some("")),
+        ] {
+            assert!(
+                matches!(allow(bad.clone()), Reply::Invalid { .. }),
+                "{bad:?}"
+            );
+        }
+
+        // Forgetting: the device isn't given any more, and the list is kept so.
+        for id in [
+            usb_id("abcd", "1234", None),
+            usb_id("abcd", "1234", Some("SN2")),
+        ] {
+            assert!(matches!(
+                service.handle(&USER, &Request::UsbForget(id)),
+                Reply::Ok { .. }
+            ));
+        }
+        assert!(open("1-2").1.is_none());
+        let again = Service::new(
+            Box::new(recorder.clone()),
+            Box::new(Allow(Action::ALL.to_vec())),
+            dir.path(),
+        )
+        .with_state(&state);
+        assert!(again.usb_allowed().is_empty());
+        assert!(ran(&recorder).is_empty(), "nothing is run for USB");
+    }
+
+    #[test]
+    fn usb_needs_its_own_permissions() {
+        let recorder = Recorder::default();
+        let (dir, service) = service(&recorder, vec![Action::Attach, Action::Configure]);
+        usb_device(dir.path(), "1-2", ("abcd", "1234"), None, "00");
+        let reply = service.handle(&USER, &Request::UsbAllow(usb_id("abcd", "1234", None)));
+        assert!(matches!(&reply, Reply::Denied { message } if message.contains("usb.configure")));
+        let reply = service.handle(&USER, &Request::UsbOpen { port: "1-2".into() });
+        assert!(matches!(&reply, Reply::Denied { message } if message.contains("usb.attach")));
+        assert!(service.usb_allowed().is_empty());
+    }
+
+    /// Plugs another device in at the port while the node is opened.
+    struct Replugged(PathBuf, PathBuf);
+
+    impl Devices for Replugged {
+        fn open(&self, _: &crate::system::TapDevice) -> std::io::Result<OwnedFd> {
+            Err(std::io::Error::other("not a macvtap test"))
+        }
+
+        fn open_usb(&self, _: &UsbNode) -> std::io::Result<OwnedFd> {
+            std::fs::write(self.1.join("devnum"), "8\n")?;
+            std::fs::File::open(&self.0).map(OwnedFd::from)
+        }
+    }
+
+    #[test]
+    fn a_usb_device_replugged_while_opened_is_refused() {
+        let recorder = Recorder::default();
+        let (dir, service) = service(&recorder, Action::ALL.to_vec());
+        usb_device(dir.path(), "2-1", ("abcd", "1234"), None, "00");
+        let node = dir.path().join("device");
+        std::fs::write(&node, "").unwrap();
+        let service = service.with_devices(Box::new(Replugged(
+            node,
+            dir.path().join("bus/usb/devices/2-1"),
+        )));
+        service.handle(&USER, &Request::UsbAllow(usb_id("abcd", "1234", None)));
+        let (reply, device) =
+            service.handle_with_device(&USER, &Request::UsbOpen { port: "2-1".into() });
+        assert!(
+            matches!(&reply, Reply::Failed { message } if message.contains("changed")),
+            "{reply:?}"
+        );
+        assert!(device.is_none());
+    }
+
+    #[test]
+    fn saved_usb_ids_are_checked_when_read() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("usb.json");
+        std::fs::write(
+            &path,
+            r#"[{"vendor": "ABCD", "product": "1234"}, {"vendor": "zz", "product": "1234"},
+                {"vendor": "abcd", "product": "1234", "serial": "a b"}]"#,
+        )
+        .unwrap();
+        assert_eq!(load_usb(&path), [usb_id("abcd", "1234", None)]);
+        std::fs::write(
+            &path,
+            r#"[{"vendor": "abcd", "product": "1234", "user": 0}]"#,
+        )
+        .unwrap();
+        assert!(load_usb(&path).is_empty(), "unknown fields");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version `hello` reports.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 /// The longest request line.
 pub const MAX_REQUEST: usize = 4096;
 /// The longest reply line a client reads.
@@ -67,6 +67,64 @@ pub enum Request {
     /// One of the caller's own macvtaps.
     #[serde(rename = "macvtap.delete")]
     MacvtapDelete { name: String },
+    /// Lets VMs be given the USB devices with these ids, and this serial number if
+    /// given (kept across restarts).
+    #[serde(rename = "usb.allow")]
+    UsbAllow(UsbId),
+    #[serde(rename = "usb.forget")]
+    UsbForget(UsbId),
+    /// The allowed USB device plugged in at `port` (`1-4.2`, as sysfs names it), opened.
+    /// The reply carries the open device (`SCM_RIGHTS`), which QEMU is given.
+    #[serde(rename = "usb.open")]
+    UsbOpen { port: String },
+}
+
+/// USB devices an administrator allowed: by vendor and product id (four hex digits
+/// each), and serial number when given (then only that one device).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsbId {
+    pub vendor: String,
+    pub product: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+}
+
+impl UsbId {
+    /// The longest serial number taken.
+    pub const MAX_SERIAL: usize = 126;
+
+    /// Whether the ids are four hex digits each and the serial, if any, is printable
+    /// ASCII without spaces, as sysfs serials are kept ([`usb::Device::serial`]).
+    pub fn is_valid(&self) -> bool {
+        let id = |s: &str| s.len() == 4 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        id(&self.vendor)
+            && id(&self.product)
+            && self.serial.as_deref().is_none_or(|s| {
+                !s.is_empty()
+                    && s.len() <= Self::MAX_SERIAL
+                    && s.bytes().all(|b| b.is_ascii_graphic())
+            })
+    }
+
+    /// The same ids lowercased, as sysfs gives them.
+    pub fn normalized(&self) -> Self {
+        Self {
+            vendor: self.vendor.to_ascii_lowercase(),
+            product: self.product.to_ascii_lowercase(),
+            serial: self.serial.clone(),
+        }
+    }
+
+    /// Whether `device` is one of the devices these ids allow.
+    pub fn matches(&self, device: &usb::Device) -> bool {
+        self.vendor.eq_ignore_ascii_case(&device.vendor)
+            && self.product.eq_ignore_ascii_case(&device.product)
+            && self
+                .serial
+                .as_deref()
+                .is_none_or(|serial| device.serial.as_deref() == Some(serial))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

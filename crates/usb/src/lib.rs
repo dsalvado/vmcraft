@@ -234,8 +234,7 @@ fn interface_classes(dir: &Path, name: &str) -> Vec<u8> {
 /// The host's USB devices under sysfs at `sysfs` (`/sys` on a real host), hubs left
 /// out, by bus and port. A missing folder (no USB, or not Linux) is no devices.
 pub fn list(sysfs: &Path) -> Vec<Device> {
-    let folder = sysfs.join("bus").join("usb").join("devices");
-    let Ok(entries) = std::fs::read_dir(&folder) else {
+    let Ok(entries) = std::fs::read_dir(devices_folder(sysfs)) else {
         return Vec::new();
     };
     let mut devices: Vec<Device> = entries
@@ -250,6 +249,35 @@ pub fn list(sysfs: &Path) -> Vec<Device> {
         .collect();
     devices.sort_by_key(|d| port_key(&d.port));
     devices
+}
+
+/// The device plugged in at `port` (`1-4.4.3`) under sysfs at `sysfs`, or `None` when
+/// the name isn't a device folder's, nothing is there, or it is a hub.
+pub fn at(sysfs: &Path, port: &str) -> Option<Device> {
+    if !is_device_name(port) {
+        return None;
+    }
+    device(&devices_folder(sysfs).join(port), port)
+}
+
+/// The major and minor numbers of the device node of the device at `port` (its `dev`
+/// file, `189:6`), so the node opened can be checked to be that device.
+pub fn device_numbers(sysfs: &Path, port: &str) -> Option<(u32, u32)> {
+    if !is_device_name(port) {
+        return None;
+    }
+    let text = read(&devices_folder(sysfs).join(port).join("dev"))?;
+    let (major, minor) = text.split_once(':')?;
+    let number = |s: &str| {
+        (!s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse().ok())
+            .flatten()
+    };
+    Some((number(major)?, number(minor)?))
+}
+
+fn devices_folder(sysfs: &Path) -> PathBuf {
+    sysfs.join("bus").join("usb").join("devices")
 }
 
 /// `1-4.10` sorts after `1-4.9`.

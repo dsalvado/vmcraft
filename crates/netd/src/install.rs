@@ -140,7 +140,8 @@ pub fn unit_file() -> String {
 /// The polkit actions. Attaching VMs needs no password for any local user: the host
 /// agent runs as a user service, outside a login session, and a tap only ever joins
 /// one of vmcraft's own bridges. Changing the host's networks asks for an
-/// administrator, at most once every few minutes.
+/// administrator, at most once every few minutes. USB is the same: a device an
+/// administrator allowed is given to VMs without a password.
 pub fn policy_file() -> String {
     let mut actions = String::new();
     for action in Action::ALL {
@@ -154,6 +155,18 @@ pub fn policy_file() -> String {
             Action::Configure => (
                 "Change virtual networks",
                 "Authentication is required to change this computer's virtual networks",
+                "auth_admin_keep",
+                "auth_admin_keep",
+            ),
+            Action::UsbAttach => (
+                "Give USB devices an administrator allowed to virtual machines",
+                "Authentication is required to give a USB device to a virtual machine",
+                "yes",
+                "yes",
+            ),
+            Action::UsbConfigure => (
+                "Choose which USB devices virtual machines may be given",
+                "Authentication is required to let virtual machines use a USB device",
                 "auth_admin_keep",
                 "auth_admin_keep",
             ),
@@ -216,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_names_both_actions() {
+    fn the_policy_names_every_action() {
         let policy = policy_file();
         for action in Action::ALL {
             assert!(policy.contains(&format!("<action id=\"{}\">", action.id())));
@@ -224,6 +237,12 @@ mod tests {
         assert!(policy.contains("<allow_any>yes</allow_any>"));
         assert!(policy.contains("<allow_any>auth_admin_keep</allow_any>"));
         assert!(policy.contains("<allow_active>auth_admin_keep</allow_active>"));
-        assert_eq!(policy.matches("<action ").count(), 2);
+        assert_eq!(policy.matches("<action ").count(), Action::ALL.len());
+        // Giving a VM an allowed USB device needs no password; allowing one does.
+        let usb = policy
+            .split("<action ")
+            .find(|a| a.contains(".usb.configure"))
+            .unwrap();
+        assert!(usb.contains("<allow_active>auth_admin_keep</allow_active>"));
     }
 }

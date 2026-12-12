@@ -389,8 +389,10 @@ fn a_catalog_vm_installs_its_tools_at_first_boot() {
         eprintln!("VMCRAFT_TEST_CLOUD_IMAGE is not set: skipped");
         return;
     };
+    // The package install starts the guest agent before the tools write their marker,
+    // so "installed" comes first without a version: wait for both.
     let tools = lab.until("vm.tools", Duration::from_secs(600), |said| {
-        said["state"] == "installed"
+        said["state"] == "installed" && said["tools_version"].is_string()
     });
     let tools = match tools {
         Ok(tools) => tools,

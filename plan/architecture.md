@@ -266,7 +266,10 @@ vmcraft's bridges);
 `macvtap.create` and `macvtap.delete` need `network.attach` too;
 `bridge.create`, `bridge.delete`, `nat.enable`, `nat.disable`, `uplink.allow` and
 `uplink.forget` need `<app id>.network.configure` (an administrator's password, kept
-for a few minutes). `hello` reports protocol 3 (2 added NAT, 3 macvtaps and uplinks).
+for a few minutes). USB has actions of its own: `usb.allow` and `usb.forget` need
+`<app id>.usb.configure` (an administrator's password), `usb.open` needs
+`<app id>.usb.attach` (no password, as `network.attach`). `hello` reports protocol 4
+(2 added NAT, 3 macvtaps and uplinks, 4 USB).
 
 Who asks comes from the socket, never the request: the kernel's peer credentials
 (`SO_PEERCRED`, via `nix`) and the process's start time from `/proc`, read when the
@@ -1331,3 +1334,21 @@ numbers must parse, or the device is left out whole. Kinds come from the device'
 its interfaces' class codes, and name devices with no strings ("USB wireless adapter
 8087:0a2b"). `host.usb` lists them with the library VMs whose `UsbRule::matches` them
 (vendor and product, and serial when the rule has one).
+
+USB access (M6.6): neither the agent nor QEMU may open `/dev/bus/usb`; `netd` does.
+It keeps the devices an administrator allowed in `usb.json` beside `bridges.json`
+(`netd::UsbId`: vendor and product, four hex digits each, lowercased, and an optional
+serial of printable ASCII; at most 64; checked again when read back). `usb.open
+{port}` takes only a port name (`usb::is_device_name`); netd reads that device's ids,
+serial and `dev` numbers from sysfs itself (`usb::at`, `usb::device_numbers`; never
+from the caller; hubs are refused), checks an allowed id matches, opens
+`/dev/bus/usb/<bus>/<address>` read-write, checks it is the character device sysfs
+names, then reads sysfs again and refuses if the device changed meanwhile (unplugged
+and another plugged in). The open device goes back with the reply (`SCM_RIGHTS`), as a
+macvtap's does. `engine::usb_access` wraps this (`allowed`, `allow`, `forget`, `open`,
+needing protocol 4), and `RunningVm::add_fd` hands the device to QEMU with QMP
+`add-fd` (an opaque label such as `usb 2-1`), which returns a file set QEMU opens as
+`/dev/fdset/<n>`: `usb-host,hostdevice=/dev/fdset/<n>` in M6.7. The agent closes its
+own copy once QEMU has one. `host.usb-allow` and `host.usb-forget` change the list
+(the password prompt comes from polkit); `host.usb` says whether each device is
+allowed, or why that can't be said (no helper).

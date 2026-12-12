@@ -266,9 +266,19 @@ impl Interfaces {
     }
 }
 
-/// Opens macvtaps' character devices.
+/// A USB device's node, `/dev/bus/usb/<bus>/<address>`, with the numbers sysfs gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsbNode {
+    pub bus: u16,
+    pub address: u16,
+    pub major: u32,
+    pub minor: u32,
+}
+
+/// Opens macvtaps' and USB devices' character devices.
 pub trait Devices: Send + Sync {
     fn open(&self, device: &TapDevice) -> io::Result<OwnedFd>;
+    fn open_usb(&self, node: &UsbNode) -> io::Result<OwnedFd>;
 }
 
 /// How long a new macvtap's device may take to appear in `/dev`.
@@ -295,7 +305,6 @@ impl Default for DevDevices {
 
 impl Devices for DevDevices {
     fn open(&self, device: &TapDevice) -> io::Result<OwnedFd> {
-        use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let path = self.root.join(&device.name);
         let start = Instant::now();
         let file = loop {
@@ -311,19 +320,40 @@ impl Devices for DevDevices {
                 Err(e) => return Err(e),
             }
         };
-        let metadata = file.metadata()?;
-        let rdev = metadata.rdev();
-        if !metadata.file_type().is_char_device()
-            || rustix::fs::major(rdev) != device.major
-            || rustix::fs::minor(rdev) != device.minor
-        {
-            return Err(io::Error::other(format!(
-                "{} isn't the macvtap's device",
-                path.display()
-            )));
-        }
-        Ok(OwnedFd::from(file))
+        checked(file, &path, device.major, device.minor)
     }
+
+    fn open_usb(&self, node: &UsbNode) -> io::Result<OwnedFd> {
+        // Whatever the path leads to, only the device sysfs names is handed out.
+        let path = self
+            .root
+            .join("bus")
+            .join("usb")
+            .join(format!("{:03}", node.bus))
+            .join(format!("{:03}", node.address));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        checked(file, &path, node.major, node.minor)
+    }
+}
+
+/// `file`, if it is the character device `major:minor`.
+fn checked(file: std::fs::File, path: &Path, major: u32, minor: u32) -> io::Result<OwnedFd> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let metadata = file.metadata()?;
+    let rdev = metadata.rdev();
+    if !metadata.file_type().is_char_device()
+        || rustix::fs::major(rdev) != major
+        || rustix::fs::minor(rdev) != minor
+    {
+        return Err(io::Error::other(format!(
+            "{} isn't the device sysfs names",
+            path.display()
+        )));
+    }
+    Ok(OwnedFd::from(file))
 }
 
 fn read_small(path: &Path) -> Option<String> {
@@ -364,6 +394,10 @@ pub(crate) mod tests {
 
     impl Devices for FileDevices {
         fn open(&self, _: &TapDevice) -> io::Result<OwnedFd> {
+            std::fs::File::open(&self.0).map(OwnedFd::from)
+        }
+
+        fn open_usb(&self, _: &UsbNode) -> io::Result<OwnedFd> {
             std::fs::File::open(&self.0).map(OwnedFd::from)
         }
     }

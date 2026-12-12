@@ -496,6 +496,23 @@ impl RunningVm {
         Ok(ours)
     }
 
+    /// Gives QEMU a copy of open file `fd` in a new file set, labelled `opaque`, and
+    /// returns the set's id: QEMU opens it as `/dev/fdset/<id>` (an opened USB device,
+    /// [`crate::usb_access`]). The set goes when nothing in QEMU uses it any more.
+    pub fn add_fd(
+        &mut self,
+        fd: std::os::fd::BorrowedFd<'_>,
+        opaque: &str,
+    ) -> Result<u64, LaunchError> {
+        let added =
+            self.qmp
+                .execute_with_fd("add-fd", serde_json::json!({"opaque": opaque}), fd)?;
+        added
+            .get("fdset-id")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| LaunchError::Qmp(qmp::QmpError::Io("add-fd gave no file set".into())))
+    }
+
     /// A connection to the VM's serial port (COM1), for a terminal: what the guest
     /// writes there comes out of it, and what is written to it the guest reads. QEMU
     /// serves one connection at a time; another waits until the first closes.

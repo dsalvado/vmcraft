@@ -48,6 +48,7 @@ pub mod tools_install;
 pub mod tools_status;
 #[cfg(unix)]
 pub mod transfer;
+pub mod usb_access;
 pub mod virtiofs;
 pub mod windows_install;
 

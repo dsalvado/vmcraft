@@ -1,6 +1,6 @@
 [package]
 name = "netd-app"
-description = "vmcraft's network helper: the one root service, which makes only vmcraft's bridges, taps and firewall table, as polkit allows."
+description = "vmcraft's network helper: the one root service, which makes only vmcraft's bridges, taps and firewall table and opens allowed USB devices, as polkit allows."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

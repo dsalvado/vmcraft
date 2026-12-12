@@ -218,3 +218,25 @@ fn this_hosts_devices_can_be_read() {
         let _ = serde_json::to_value(&device).unwrap();
     }
 }
+
+#[test]
+fn one_device_and_its_numbers_are_read_by_port() {
+    let sysfs = Sysfs::new();
+    sysfs.typical("1-2", ("1234", "5678"), ("Acme", "Stick"), "00");
+    sysfs.typical("1-3", ("05e3", "0610"), ("Hub", "Hub"), "09");
+    let devices = sysfs.root().join("bus/usb/devices");
+    fs::write(devices.join("1-2/dev"), "189:6\n").unwrap();
+    fs::write(devices.join("1-3/dev"), "189:7\n").unwrap();
+
+    let device = at(sysfs.root(), "1-2").unwrap();
+    assert_eq!((device.vendor.as_str(), device.address), ("1234", 7));
+    assert_eq!(device_numbers(sysfs.root(), "1-2"), Some((189, 6)));
+    assert_eq!(at(sysfs.root(), "1-3"), None, "a hub");
+    assert_eq!(at(sysfs.root(), "1-9"), None, "nothing there");
+    assert_eq!(at(sysfs.root(), "../1-2"), None);
+    assert_eq!(device_numbers(sysfs.root(), "1-2/../1-3"), None);
+    for bad in ["189", "189:", ":6", "a:6", "189:6:1", "99999999999:1"] {
+        fs::write(devices.join("1-2/dev"), bad).unwrap();
+        assert_eq!(device_numbers(sysfs.root(), "1-2"), None, "{bad}");
+    }
+}

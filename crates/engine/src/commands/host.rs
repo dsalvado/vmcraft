@@ -12,6 +12,24 @@ const VIRTIO_WIN_PARAMS: &[ParamSpec] = &[ParamSpec::optional(
     "The virtio-win ISO to give Windows guests, absolute. Leave it out to go back to the one installed on this host.",
 )];
 
+const USB_ID_PARAMS: &[ParamSpec] = &[
+    ParamSpec::required(
+        "vendor",
+        ParamKind::Text { max_len: 4 },
+        "The device's vendor id, four hex digits (as host.usb lists it).",
+    ),
+    ParamSpec::required(
+        "product",
+        ParamKind::Text { max_len: 4 },
+        "The device's product id, four hex digits.",
+    ),
+    ParamSpec::optional(
+        "serial",
+        ParamKind::Text { max_len: 126 },
+        "Its serial number, to allow only that one device; leave it out for every device with these ids.",
+    ),
+];
+
 pub fn commands() -> Vec<Command> {
     vec![
         Command {
@@ -69,6 +87,24 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(usb_devices),
         },
         Command {
+            id: "host.usb-allow",
+            label: "Allow USB Device for VMs",
+            description: "Lets VMs be given USB devices with these vendor and product ids (and this serial number, if given), kept by the system helper. Asks for an administrator's password; after that, giving such a device to a VM asks nothing.",
+            shortcut: None,
+            params: USB_ID_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(usb_allow),
+        },
+        Command {
+            id: "host.usb-forget",
+            label: "Stop Allowing USB Device",
+            description: "Stops VMs being given USB devices with these ids (and serial number, if given). Devices VMs already have stay with them until detached. Asks for an administrator's password.",
+            shortcut: None,
+            params: USB_ID_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(usb_forget),
+        },
+        Command {
             id: "host.add",
             label: "Add a Host",
             description: "Adds another host's agent by its address and fingerprint, to manage its VMs here.",
@@ -98,8 +134,43 @@ fn usb_rules(engine: &Engine) -> Vec<(String, std::path::PathBuf, Vec<spec::UsbR
         .unwrap_or_default()
 }
 
+fn usb_id(params: &Params) -> Result<netd::UsbId, CommandError> {
+    let id = netd::UsbId {
+        vendor: params.text("vendor").unwrap_or_default().to_owned(),
+        product: params.text("product").unwrap_or_default().to_owned(),
+        serial: params.text("serial").map(str::to_owned),
+    };
+    if id.is_valid() {
+        Ok(id.normalized())
+    } else {
+        Err(CommandError::BadArguments(vec![
+            "vendor and product are four hex digits each, and a serial number is printable ASCII without spaces".into(),
+        ]))
+    }
+}
+
+fn usb_allow(engine: &mut Engine, params: &Params) -> Output {
+    let id = usb_id(params)?;
+    crate::usb_access::allow(&engine.host.netd_socket, &id).map_err(CommandError::failed)?;
+    usb_allowed_list(engine)
+}
+
+fn usb_forget(engine: &mut Engine, params: &Params) -> Output {
+    let id = usb_id(params)?;
+    crate::usb_access::forget(&engine.host.netd_socket, &id).map_err(CommandError::failed)?;
+    usb_allowed_list(engine)
+}
+
+fn usb_allowed_list(engine: &Engine) -> Output {
+    let allowed =
+        crate::usb_access::allowed(&engine.host.netd_socket).map_err(CommandError::failed)?;
+    Ok(json!({ "allowed": allowed }))
+}
+
 fn usb_devices(engine: &mut Engine, _params: &Params) -> Output {
     let rules = usb_rules(engine);
+    // Which devices VMs may be given, when the helper can say.
+    let allowed = crate::usb_access::allowed(&engine.host.netd_socket);
     let devices: Vec<Value> = usb::list(&engine.host.sysfs)
         .iter()
         .map(|device| {
@@ -129,10 +200,14 @@ fn usb_devices(engine: &mut Engine, _params: &Params) -> Output {
                 "speed_mbps": device.speed_mbps,
                 "kinds": device.kinds,
                 "rules": wanted,
+                "allowed": allowed.as_ref().ok().map(|ids| ids.iter().any(|id| id.matches(device))),
             })
         })
         .collect();
-    Ok(json!({"devices": devices}))
+    Ok(match allowed {
+        Ok(ids) => json!({"devices": devices, "allowed": ids}),
+        Err(problem) => json!({"devices": devices, "allowed_unknown": problem.to_string()}),
+    })
 }
 
 fn info(engine: &mut Engine, _params: &Params) -> Output {
