@@ -30,6 +30,10 @@ pub const INTERFACE_PREFIX: &str = "vmc";
 /// service.
 pub const NETWORK_HELPER: &str = "vmcraft-netd";
 
+/// Name of the host agent's systemd user service (`vmcraft-agent.service`), which
+/// starts it with the computer and stops it, shutting the VMs down, at host shutdown.
+pub const AGENT_SERVICE: &str = "vmcraft-agent";
+
 /// Where the network helper is installed (`/opt/vmcraft`).
 pub const INSTALL_DIR: &str = "/opt/vmcraft";
 

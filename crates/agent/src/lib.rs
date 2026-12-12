@@ -24,10 +24,12 @@
 
 #![cfg(unix)]
 
+pub mod autostart;
 pub mod client;
 pub mod protocol;
 pub mod rest;
 pub mod server;
+pub mod service;
 
 use std::path::{Path, PathBuf};
 

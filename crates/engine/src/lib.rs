@@ -10,9 +10,11 @@
 //! - [`library`]: the VMs the user has opened or made.
 //! - [`switches`]: the switches of private networks.
 //! - [`bridges`]: host-only networks' bridges, taps and DHCP.
+//! - [`autostart`]: starting VMs with the host, in order.
 //! - [`transfer`]: files copied into a running guest (drag-and-drop on the console).
 
 pub mod addresses;
+pub mod autostart;
 #[cfg(target_os = "linux")]
 pub mod bridges;
 pub mod catalog;
@@ -134,6 +136,17 @@ mod engine_state {
         /// can't control it: QMP serves one client, the process that started the VM.
         pub fn is_running_elsewhere(&self, id: &Uuid) -> bool {
             !self.is_running(id) && crate::launcher::is_owned_elsewhere(&self.host.runtime_root, id)
+        }
+
+        /// Whether the guest agent of a VM this engine runs has connected; `None` when
+        /// the engine doesn't run it (any more). For autostart's wait
+        /// ([`crate::autostart`]).
+        pub fn guest_agent_ready(&mut self, id: &Uuid) -> Option<bool> {
+            let vm = self.running.get_mut(id)?;
+            if vm.has_exited() {
+                return None;
+            }
+            Some(vm.agent_connected().unwrap_or(false))
         }
 
         /// How many VMs this engine is running.

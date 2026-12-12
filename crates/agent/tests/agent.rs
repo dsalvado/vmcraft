@@ -257,3 +257,79 @@ fn vms_outlive_the_connection_that_started_them() {
         .shut_down_all(std::time::Duration::from_secs(1));
     assert_eq!(agent.server.engine().running_count(), 0);
 }
+
+#[test]
+fn vms_set_to_start_with_the_host_are_started_in_order() {
+    let dir = TempDir::new().unwrap();
+    let mut host = Host::empty(dir.path().join("run"));
+    host.qemu_img = Some(PathBuf::from("/nonexistent/qemu-img"));
+    host.qemu_version = Some((8, 2));
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    let server = Server::new(Engine::new(host));
+    let run = |id: &str, arguments: Value| {
+        server
+            .run(id, arguments.as_object().unwrap())
+            .unwrap_or_else(|e| panic!("{id}: {e}"))
+    };
+    for (name, order) in [("web", Some(20)), ("db", Some(10)), ("desktop", None)] {
+        let created = run(
+            "vm.create",
+            json!({"folder": dir.path(), "name": name, "disk-gib": 0, "memory-mib": 256,
+                   "cpus": 1, "cpu-model": "x86-64-v2"}),
+        );
+        if let Some(order) = order {
+            run(
+                "vm.autostart",
+                json!({"bundle": created["bundle"], "on": true, "order": order}),
+            );
+        }
+    }
+
+    let mut lines = Vec::new();
+    let stop = AtomicBool::new(false);
+    agent::autostart::start_all(&server, &stop, &mut |line| lines.push(line));
+    // This host has no QEMU, so each start fails; in order, and the rest still tried.
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[0], "starting 2 VM(s) with the host");
+    assert!(lines[1].starts_with("db didn't start: "), "{lines:?}");
+    assert!(lines[2].starts_with("web didn't start: "), "{lines:?}");
+}
+
+#[test]
+fn nothing_starts_once_the_agent_is_stopping() {
+    let dir = TempDir::new().unwrap();
+    let mut host = Host::empty(dir.path().join("run"));
+    host.qemu_img = Some(PathBuf::from("/nonexistent/qemu-img"));
+    host.qemu_version = Some((8, 2));
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    let server = Server::new(Engine::new(host));
+    let created = server
+        .run(
+            "vm.create",
+            json!({"folder": dir.path(), "name": "db", "disk-gib": 0, "memory-mib": 256,
+                   "cpus": 1, "cpu-model": "x86-64-v2"})
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap();
+    server
+        .run(
+            "vm.autostart",
+            json!({"bundle": created["bundle"], "on": true})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+    let mut lines = Vec::new();
+    let stop = AtomicBool::new(true);
+    agent::autostart::start_all(&server, &stop, &mut |line| lines.push(line));
+    assert_eq!(
+        lines,
+        [
+            "starting 1 VM(s) with the host",
+            "db wasn't started: the agent is stopping"
+        ]
+    );
+}

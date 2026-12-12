@@ -49,6 +49,8 @@ mod app {
                 println!("{PROGRAM} {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
             }
+            ["--install-service"] => return service(true),
+            ["--remove-service"] => return service(false),
             ["-h" | "--help"] => {
                 println!(
                     "{PROGRAM}: runs your virtual machines in the background.\n\n\
@@ -56,8 +58,16 @@ mod app {
                      Serves the control channel that vmcraft-cli and the desktop app use, on\n\
                      $XDG_RUNTIME_DIR/vmcraft/agent.sock, and a local REST API on api.sock\n\
                      beside it (try: curl --unix-socket .../api.sock http://localhost/v1).\n\n\
+                     VMs set to start with the host (vm.autostart) start when it does, in\n\
+                     their order (host.autostart).\n\n\
                      SIGTERM or Ctrl+C asks every guest to shut down, and powers off any\n\
-                     still running after {} s.",
+                     still running after {} s.\n\n\
+                     Options:\n  \
+                     --install-service  run the agent as a systemd user service from boot\n                     \
+                     (enables lingering for your user), so VMs start with the\n                     \
+                     computer and are shut down cleanly when it shuts down\n  \
+                     --remove-service   stop and remove that service\n  \
+                     -V, --version      print the version",
                     SHUTDOWN_GRACE.as_secs()
                 );
                 return ExitCode::SUCCESS;
@@ -99,6 +109,19 @@ mod app {
         eprintln!("{PROGRAM}: listening on {}", socket.display());
         eprintln!("{PROGRAM}: REST API on {}", api_socket.display());
         let server = Server::new(Engine::new(host));
+        // VMs that start with the host start in the background, so the sockets serve
+        // at once; the thread ends when they have started or the agent stops.
+        let autostart = {
+            let (server, stop) = (Arc::clone(&server), Arc::clone(&stop));
+            std::thread::Builder::new()
+                .name("agent-autostart".into())
+                .spawn(move || {
+                    agent::autostart::start_all(&server, &stop, &mut |line| {
+                        eprintln!("{PROGRAM}: {line}");
+                    });
+                })
+                .map_err(|e| format!("can't start VMs with the host: {e}"))?
+        };
         let api = {
             let (server, stop) = (Arc::clone(&server), Arc::clone(&stop));
             std::thread::Builder::new()
@@ -108,6 +131,8 @@ mod app {
         };
         server.serve(&listener, &stop);
         let _ = api.join();
+        // Before shutting down: nothing may start after the VMs are asked to stop.
+        let _ = autostart.join();
 
         let running = server.engine().running_count();
         if running > 0 {
@@ -118,6 +143,86 @@ mod app {
         let _ = std::fs::remove_file(&api_socket);
         eprintln!("{PROGRAM}: stopped");
         Ok(())
+    }
+
+    /// Installs (or removes) the systemd user service that runs this program from boot.
+    fn service(install: bool) -> ExitCode {
+        match if install {
+            install_service()
+        } else {
+            remove_service()
+        } {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("{PROGRAM}: {problem}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    fn install_service() -> Result<(), String> {
+        use agent::service;
+        let config = service::config_home().ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
+        let program =
+            std::env::current_exe().map_err(|e| format!("can't find this program: {e}"))?;
+        let path =
+            service::write_unit(&config, &program, SHUTDOWN_GRACE).map_err(|e| e.to_string())?;
+        println!("wrote {}", path.display());
+        let unit = service::unit_name();
+        systemctl(&["daemon-reload"])?;
+        systemctl(&["enable", "--now", &unit])?;
+        println!("enabled {unit}: the agent runs now and from each boot");
+        // Without lingering, the user's services stop when they log out, and start only
+        // when they log in.
+        match run_program("loginctl", &["enable-linger"]) {
+            Ok(()) => println!(
+                "lingering is on: the agent runs from boot, without anyone logged in, and \
+                 shuts the VMs down cleanly when the computer shuts down"
+            ),
+            Err(problem) => eprintln!(
+                "{PROGRAM}: lingering couldn't be turned on ({problem}); the agent runs \
+                 only while you are logged in, and stops (shutting the VMs down) when you log \
+                 out. An administrator can run: loginctl enable-linger <user>"
+            ),
+        }
+        Ok(())
+    }
+
+    fn remove_service() -> Result<(), String> {
+        use agent::service;
+        let config = service::config_home().ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
+        let unit = service::unit_name();
+        if !service::unit_path(&config).exists() {
+            println!("{unit} is not installed");
+            return Ok(());
+        }
+        // Stopping the service shuts the VMs it runs down first.
+        systemctl(&["disable", "--now", &unit])?;
+        service::remove_unit(&config).map_err(|e| e.to_string())?;
+        systemctl(&["daemon-reload"])?;
+        println!(
+            "removed {unit}; lingering is left as it was (loginctl disable-linger turns it off)"
+        );
+        Ok(())
+    }
+
+    fn systemctl(args: &[&str]) -> Result<(), String> {
+        let mut all = vec!["--user"];
+        all.extend_from_slice(args);
+        run_program("systemctl", &all)
+    }
+
+    /// Runs `program` with `args`, its output passed through; an error unless it succeeded.
+    fn run_program(program: &str, args: &[&str]) -> Result<(), String> {
+        let status = std::process::Command::new(program)
+            .args(args)
+            .status()
+            .map_err(|e| format!("can't run {program}: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("{program} {} failed ({status})", args.join(" ")))
+        }
     }
 
     /// Listens on `socket`, replacing a stale one, open to this user only.

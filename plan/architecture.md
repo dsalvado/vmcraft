@@ -1138,6 +1138,16 @@ VNC server or serial port's socket, attached to the reply; see "Console"). Repli
 - One agent per user (`agent.lock`). SIGTERM or Ctrl+C asks every guest to shut down
   and powers off any still running after 60 s, inside systemd's default 90 s stop
   timeout.
+- Autostart (M6.2): at start, a thread runs `agent::autostart::start_all`, which reads
+  the order from the library (`engine::autostart::plan`) and starts each VM through
+  `vm.power-on` (`engine::autostart::run`, over a `Starter` trait so tests use a fake).
+  The engine lock is held only while a VM starts or is asked about. The thread ends
+  before the agent shuts the VMs down, so nothing starts after.
+- As a service (`agent::service`, `vmcraft-agent --install-service`): a systemd user
+  unit in `$XDG_CONFIG_HOME/systemd/user`, `WantedBy=default.target`, with lingering on
+  so it runs from boot until host shutdown. `KillMode=mixed` sends SIGTERM to the agent
+  alone (QEMU stops at once on a SIGTERM of its own), and `TimeoutStopSec` is the grace
+  plus 30 s. At host shutdown every guest is shut down cleanly; none is suspended.
 - `vmcraft-cli` sends commands to the agent when one is running, and runs them itself
   otherwise (with `vm power-on` in the foreground).
 

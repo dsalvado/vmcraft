@@ -246,7 +246,7 @@ does it, so the Windows and macOS ports (M10, M11) can choose their own mechanis
 | Id | Task | Depends on |
 | --- | --- | --- |
 | M6.1 | Spec: a new spec version with autostart (on or off, its place in the start order, a delay), shared folders (host path, name, read-only) and USB rules (vendor:product, connect automatically or not), written only as intent. Bundles of the earlier version are upgraded as they load; checks refuse duplicate names, relative paths and bad ids. Done 11 Dec 2026 (spec version 3; templates and clones never autostart). | M0 |
-| M6.2 | Autostart: the host agent starts autostart VMs in order when it starts, each after its delay, optionally waiting for its guest agent; at host shutdown it shuts them down cleanly with a timeout, then forces them off. Commands to set this per VM and to list the order. | M6.1 |
+| M6.2 | Autostart: the host agent starts autostart VMs in order when it starts, each after its delay, optionally waiting for its guest agent; at host shutdown it shuts them down cleanly with a timeout, then forces them off. Commands to set this per VM and to list the order. Done 12 Dec 2026 (`vm.autostart`, `host.autostart`; `vmcraft-agent --install-service` for the systemd user unit, with lingering). | M6.1 |
 | M6.3 | virtiofsd: one `virtiofsd` per shared folder (a separate Rust program, Apache-2.0/BSD, installed by craft-launcher like QEMU), sandboxed, its socket in the VM's private runtime folder; VMs with shared folders get the shared memory virtiofs needs. Suspend and memory snapshots are turned off with the reason shown, since QEMU can't save a VM using virtiofs. | M6.1 |
 | M6.4 | Shared folders: commands to add, remove and list them. Linux and BSD guests mount them by name through the guest tools or the cloud-init seed; Windows guests through virtio-win's virtiofs service. | M6.3 |
 | M6.5 | USB listing: the host's USB devices read from sysfs in Rust (no libusb): name, vendor:product, speed, and the VM that has each. | M0 |
@@ -268,9 +268,8 @@ needs them):
 - USB and passwords (M6.6): ask for an administrator's password for every device, or let
   devices an administrator allowed attach without one, as bridged networks do?
   (Recommended: the second.)
-- Host shutdown (M6.2): shut autostart VMs down cleanly, or suspend them? Suspend keeps
-  their state but isn't possible with shared folders or passthrough. (Recommended: shut
-  down cleanly, suspend as a per-VM option where it is possible.)
+- Host shutdown (M6.2): decided 12 Dec 2026: running VMs are shut down cleanly (ACPI
+  power button, then forced off after a timeout). No suspend at host shutdown.
 
 ## Done
 
