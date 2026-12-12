@@ -1,12 +1,15 @@
-//! VM Settings: the network adapters (which network each adapter is on, and the port
-//! forwards of the VM's own NAT), the displays, the clipboard and the sound.
+//! VM Settings, on two pages. Hardware: the network adapters (which network each
+//! adapter is on, and the port forwards of the VM's own NAT), the displays, the sound
+//! and the USB devices the VM connects. Options: the clipboard, starting with this
+//! computer, and the shared folders.
 //!
-//! The dialog is built from three backend answers ([`NetworkSettings::new`]): `vm.info`
-//! (the adapters and their forwards), `network.list` (this host's networks) and
-//! `host.setup-status` (whether the network helper, which host-only, NAT and bridged
-//! networks need, is there). Each action answers with one [`Outcome::Run`]; the window
-//! runs it and opens the dialog again, read afresh, on the same adapter. Other hardware
-//! and options come with their own features.
+//! The dialog is built from the backend's answers ([`NetworkSettings::new`]): `vm.info`
+//! (the adapters and their forwards, and the spec's autostart, shared folders and USB
+//! rules), `network.list` (this host's networks), `host.setup-status` (whether the
+//! network helper, which host-only, NAT and bridged networks need, is there) and
+//! `vm.shares` ([`NetworkSettings::with_shares`]). Each action answers with one
+//! [`Outcome::Run`]; the window runs it and opens the dialog again, read afresh, on the
+//! same page and adapter.
 
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Radio, RadioGroup};
@@ -72,6 +75,57 @@ pub struct DisplayRow {
     pub max: u8,
 }
 
+/// Whether the VM starts with this computer, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutostartRow {
+    pub on: bool,
+    pub order: u32,
+    pub delay_secs: u32,
+    pub wait_for_agent: bool,
+}
+
+/// One folder shared with the VM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareRow {
+    pub name: String,
+    pub host_path: String,
+    pub read_only: bool,
+    /// The host folder is there, when known.
+    pub present: Option<bool>,
+    /// Where a Linux guest mounts it.
+    pub guest_path: Option<String>,
+}
+
+/// One USB rule of the VM's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbRuleRow {
+    pub vendor: String,
+    pub product: String,
+    pub serial: Option<String>,
+    pub label: Option<String>,
+    pub auto_connect: bool,
+}
+
+impl UsbRuleRow {
+    /// What to call the device.
+    pub fn name(&self) -> String {
+        let ids = format!("{}:{}", self.vendor, self.product);
+        match (&self.label, &self.serial) {
+            (Some(label), _) => format!("{label} ({ids})"),
+            (None, Some(serial)) => format!("USB device {ids}, serial {serial}"),
+            (None, None) => format!("USB device {ids}"),
+        }
+    }
+}
+
+/// The dialog's pages.
+pub const HARDWARE: usize = 0;
+pub const OPTIONS: usize = 1;
+
+/// The highest autostart order and delay the backend takes.
+const MAX_ORDER: u32 = 999;
+const MAX_DELAY: u32 = 3600;
+
 /// One choice for an adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
@@ -117,6 +171,27 @@ pub struct NetworkSettings {
     pub host_port: String,
     pub guest_port: String,
     pub udp: bool,
+    /// The page shown: [`HARDWARE`] or [`OPTIONS`].
+    pub page: usize,
+    /// Starting with this computer, as the VM has it.
+    pub autostart: AutostartRow,
+    /// The autostart fields.
+    pub autostart_on: bool,
+    pub autostart_order: String,
+    pub autostart_delay: String,
+    pub autostart_wait: bool,
+    /// The folders shared with the VM.
+    pub shares: Vec<ShareRow>,
+    /// Whether this computer has virtiofsd, when known.
+    pub virtiofsd: Option<bool>,
+    /// What shared folders turn off (Suspend), when there are some.
+    pub shares_note: Option<String>,
+    /// The new shared folder's fields.
+    pub share_path: String,
+    pub share_name: String,
+    pub share_read_only: bool,
+    /// The VM's USB rules.
+    pub usb_rules: Vec<UsbRuleRow>,
     open: bool,
 }
 
@@ -271,11 +346,74 @@ pub(crate) fn sound_words(output: &str) -> &'static str {
     }
 }
 
+/// The autostart settings in a spec (off when it has none).
+fn autostart(spec: &Value) -> AutostartRow {
+    let number = |key: &str| {
+        spec.pointer(&format!("/autostart/{key}"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0)
+    };
+    AutostartRow {
+        on: spec.get("autostart").is_some_and(Value::is_object),
+        order: number("order").min(MAX_ORDER),
+        delay_secs: number("delay_secs").min(MAX_DELAY),
+        wait_for_agent: spec
+            .pointer("/autostart/wait_for_agent")
+            .and_then(Value::as_bool)
+            == Some(true),
+    }
+}
+
+/// The shared folders in a spec.
+fn shares(spec: &Value) -> Vec<ShareRow> {
+    spec.get("shared_folders")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .map(|f| ShareRow {
+            name: text(f, "name"),
+            host_path: text(f, "host_path"),
+            read_only: f.get("read_only").and_then(Value::as_bool) == Some(true),
+            present: None,
+            guest_path: None,
+        })
+        .collect()
+}
+
+/// The USB rules in a spec.
+fn usb_rules(spec: &Value) -> Vec<UsbRuleRow> {
+    let optional = |rule: &Value, key: &str| Some(text(rule, key)).filter(|t| !t.is_empty());
+    spec.get("usb")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .map(|rule| UsbRuleRow {
+            vendor: text(rule, "vendor"),
+            product: text(rule, "product"),
+            serial: optional(rule, "serial"),
+            label: optional(rule, "label"),
+            auto_connect: rule.get("auto_connect").and_then(Value::as_bool) == Some(true),
+        })
+        .collect()
+}
+
 fn run(id: &str, arguments: Value) -> Outcome {
     Outcome::Run {
         id: id.into(),
         arguments: arguments.as_object().cloned().unwrap_or_default(),
     }
+}
+
+/// The arguments naming `rule` for the USB rule commands.
+fn usb_rule_arguments(bundle: &str, rule: &UsbRuleRow) -> Value {
+    let mut arguments = json!({"bundle": bundle, "vendor": rule.vendor, "product": rule.product});
+    if let (Some(serial), Some(object)) = (&rule.serial, arguments.as_object_mut()) {
+        object.insert("serial".into(), json!(serial));
+    }
+    arguments
 }
 
 impl NetworkSettings {
@@ -362,7 +500,22 @@ impl NetworkSettings {
                 max,
             })
         });
+        let spec = info.get("spec").cloned().unwrap_or(Value::Null);
+        let autostart = autostart(&spec);
         Self {
+            page: HARDWARE,
+            autostart_on: autostart.on,
+            autostart_order: autostart.order.to_string(),
+            autostart_delay: autostart.delay_secs.to_string(),
+            autostart_wait: autostart.wait_for_agent,
+            autostart,
+            shares: shares(&spec),
+            virtiofsd: None,
+            shares_note: None,
+            share_path: String::new(),
+            share_name: String::new(),
+            share_read_only: false,
+            usb_rules: usb_rules(&spec),
             displays_wanted: display.map_or(1, |d| d.heads),
             display,
             microphone_wanted: sound.as_ref().is_some_and(|s| s.microphone),
@@ -386,6 +539,140 @@ impl NetworkSettings {
             udp: false,
             open: true,
         }
+    }
+
+    /// Adds what `vm.shares` says about the shared folders: whether each host folder is
+    /// there, where a Linux guest mounts it, whether this computer has virtiofsd, and
+    /// what they turn off.
+    pub fn with_shares(mut self, shares: Result<Value, String>) -> Self {
+        let Ok(shares) = shares else {
+            return self;
+        };
+        let listed = shares.get("folders").and_then(Value::as_array);
+        for row in &mut self.shares {
+            let entry = listed
+                .into_iter()
+                .flatten()
+                .find(|f| text(f, "name") == row.name);
+            if let Some(entry) = entry {
+                row.present = entry.get("present").and_then(Value::as_bool);
+                row.guest_path = Some(text(entry, "guest_path")).filter(|p| !p.is_empty());
+            }
+        }
+        self.virtiofsd = shares.get("virtiofsd").and_then(Value::as_bool);
+        self.shares_note = Some(text(&shares, "suspend_blocked")).filter(|t| !t.is_empty());
+        self
+    }
+
+    /// Shows `page` ([`HARDWARE`] or [`OPTIONS`]).
+    pub fn on_page(mut self, page: usize) -> Self {
+        self.page = page.min(OPTIONS);
+        self
+    }
+
+    /// Why the VM's own settings (not the hardware) can't change: only a template's
+    /// can't.
+    fn options_locked(&self) -> Result<(), String> {
+        if self.target.template {
+            Err(
+                "A template's settings stay as they are: convert it back to a VM to change them."
+                    .into(),
+            )
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Sets starting with this computer as the fields say.
+    pub fn set_autostart(&self) -> Result<Outcome, String> {
+        self.options_locked()?;
+        let number = |field: &str, what: &str, max: u32| {
+            field
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n <= max)
+                .ok_or_else(|| format!("The {what} must be a whole number from 0 to {max}."))
+        };
+        let mut arguments = json!({"bundle": self.target.bundle, "on": self.autostart_on});
+        if self.autostart_on
+            && let Some(object) = arguments.as_object_mut()
+        {
+            object.insert(
+                "order".into(),
+                json!(number(&self.autostart_order, "start order", MAX_ORDER)?),
+            );
+            object.insert(
+                "delay".into(),
+                json!(number(&self.autostart_delay, "delay", MAX_DELAY)?),
+            );
+            object.insert("wait-for-agent".into(), json!(self.autostart_wait));
+        }
+        Ok(run("vm.autostart", arguments))
+    }
+
+    /// Shares the folder in the form's fields.
+    pub fn add_share(&self) -> Result<Outcome, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        let path = self.share_path.trim();
+        if !path.starts_with('/') {
+            return Err("Type the folder's full path, starting with /.".into());
+        }
+        let mut arguments = json!({"bundle": self.target.bundle, "host-path": path,
+                                   "read-only": self.share_read_only});
+        let name = self.share_name.trim();
+        if !name.is_empty()
+            && let Some(object) = arguments.as_object_mut()
+        {
+            object.insert("name".into(), json!(name));
+        }
+        Ok(run("vm.share-add", arguments))
+    }
+
+    /// Stops sharing folder `name`.
+    pub fn remove_share(&self, name: &str) -> Result<Outcome, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        Ok(run(
+            "vm.share-remove",
+            json!({"bundle": self.target.bundle, "name": name}),
+        ))
+    }
+
+    /// Mounts the shared folders in the running guest now.
+    pub fn mount_shares(&self) -> Result<Outcome, String> {
+        if !self.target.running {
+            return Err("Start the VM first.".into());
+        }
+        Ok(run(
+            "vm.mount-shares",
+            json!({"bundle": self.target.bundle}),
+        ))
+    }
+
+    /// Turns connecting `rule`'s device automatically on or off.
+    pub fn set_usb_auto(&self, rule: &UsbRuleRow, on: bool) -> Result<Outcome, String> {
+        self.options_locked()?;
+        let mut arguments = usb_rule_arguments(&self.target.bundle, rule);
+        if let Some(object) = arguments.as_object_mut() {
+            object.insert("auto-connect".into(), json!(on));
+            if let Some(label) = &rule.label {
+                object.insert("label".into(), json!(label));
+            }
+        }
+        Ok(run("vm.usb-rule-add", arguments))
+    }
+
+    /// Removes `rule`.
+    pub fn remove_usb_rule(&self, rule: &UsbRuleRow) -> Result<Outcome, String> {
+        self.options_locked()?;
+        Ok(run(
+            "vm.usb-rule-remove",
+            usb_rule_arguments(&self.target.bundle, rule),
+        ))
     }
 
     /// The adapter shown.
@@ -463,13 +750,161 @@ impl NetworkSettings {
         ))
     }
 
-    /// The sections after the network adapters; what a checkbox there asks, when one
-    /// changed.
-    fn options(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
+    /// The hardware sections after the network adapters; what a control there asks,
+    /// when one changed.
+    fn hardware(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
         let display = self.display_section(ui, changeable);
-        let clipboard = self.clipboard_section(ui, changeable);
         let sound = self.sound_section(ui, changeable);
-        display.or(clipboard).or(sound)
+        let usb = self.usb_section(ui);
+        display.or(sound).or(usb)
+    }
+
+    /// The Options page; what a control there asks, when one changed.
+    fn options(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
+        let clipboard = self.clipboard_section(ui, changeable);
+        let autostart = self.autostart_section(ui);
+        let shares = self.shares_section(ui, changeable);
+        clipboard.or(autostart).or(shares)
+    }
+
+    /// The USB devices section: the VM's rules, each with its auto-connect checkbox.
+    fn usb_section(&mut self, ui: &mut Ui) -> Option<Result<Outcome, String>> {
+        let mut answer = None;
+        let changeable = self.options_locked().is_ok();
+        Text::new("USB devices").role(TypeRole::Title).show(ui);
+        if self.usb_rules.is_empty() {
+            Text::new("None yet. Connect a device of this computer's in VM > Removable Devices, where it can also be set to connect automatically.")
+                .shade(Shade::Faint)
+                .show(ui);
+            return None;
+        }
+        let rules = self.usb_rules.clone();
+        for rule in &rules {
+            Row::new().wrap(true).show(ui, |ui, _| {
+                let mut auto = rule.auto_connect;
+                craft::ui::choice::Checkbox::new(Bind::bound(&mut auto))
+                    .label(format!("{}: connect automatically", rule.name()))
+                    .enabled(changeable)
+                    .show(ui);
+                if auto != rule.auto_connect {
+                    answer = Some(self.set_usb_auto(rule, auto));
+                }
+                if Button::new("Remove").enabled(changeable).show(ui).clicked() {
+                    answer = Some(self.remove_usb_rule(rule));
+                }
+            });
+        }
+        Text::new("A device that connects automatically goes to the VM when it starts and whenever it is plugged in while the VM runs. An administrator allows each device once.")
+            .shade(Shade::Faint)
+            .show(ui);
+        answer
+    }
+
+    /// The Start with This Computer section.
+    fn autostart_section(&mut self, ui: &mut Ui) -> Option<Result<Outcome, String>> {
+        let mut answer = None;
+        let changeable = self.options_locked().is_ok();
+        Text::new("Start with this computer")
+            .role(TypeRole::Title)
+            .show(ui);
+        craft::ui::choice::Checkbox::new(Bind::bound(&mut self.autostart_on))
+            .label("Start this VM when the computer starts")
+            .enabled(changeable)
+            .show(ui);
+        if self.autostart_on {
+            Row::new().wrap(true).show(ui, |ui, _| {
+                TextField::new("Start order", Bind::bound(&mut self.autostart_order))
+                    .placeholder("10")
+                    .show(ui);
+                TextField::new("Delay (seconds)", Bind::bound(&mut self.autostart_delay))
+                    .placeholder("0")
+                    .show(ui);
+            });
+            craft::ui::choice::Checkbox::new(Bind::bound(&mut self.autostart_wait))
+                .label("Start the next VM only once this one's guest agent answers")
+                .enabled(changeable)
+                .show(ui);
+        }
+        let changed = self.autostart_on != self.autostart.on
+            || (self.autostart_on
+                && (self.autostart_order.trim() != self.autostart.order.to_string()
+                    || self.autostart_delay.trim() != self.autostart.delay_secs.to_string()
+                    || self.autostart_wait != self.autostart.wait_for_agent));
+        if Button::new("Apply")
+            .enabled(changeable && changed)
+            .show(ui)
+            .clicked()
+        {
+            answer = Some(self.set_autostart());
+        }
+        Text::new("Lower orders start first. VMs start with the computer when vmcraft's background service runs (vmcraft-agent --install-service); when the computer shuts down, they are shut down cleanly.")
+            .shade(Shade::Faint)
+            .show(ui);
+        answer
+    }
+
+    /// The Shared Folders section.
+    fn shares_section(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
+        let mut answer = None;
+        Text::new("Shared folders").role(TypeRole::Title).show(ui);
+        if self.virtiofsd == Some(false) {
+            Text::new("This computer has no virtiofsd, which shared folders need: install it with vmcraft's other system packages.")
+                .shade(Shade::Muted)
+                .show(ui);
+        }
+        if self.shares.is_empty() {
+            Text::new("None yet.").shade(Shade::Faint).show(ui);
+        }
+        let shares = self.shares.clone();
+        for share in &shares {
+            Row::new().wrap(true).show(ui, |ui, _| {
+                let mut line = format!("{}: {}", share.name, share.host_path);
+                if share.read_only {
+                    line.push_str(" (read-only)");
+                }
+                if share.present == Some(false) {
+                    line.push_str(" (missing on this computer)");
+                }
+                if let Some(path) = &share.guest_path {
+                    line.push_str(&format!(" → {path} in the guest"));
+                }
+                Text::new(line).show(ui);
+                if Button::new("Remove").enabled(changeable).show(ui).clicked() {
+                    answer = Some(self.remove_share(&share.name));
+                }
+            });
+        }
+        Row::new().wrap(true).show(ui, |ui, _| {
+            TextField::new("Folder on this computer", Bind::bound(&mut self.share_path))
+                .placeholder("/home/me/Projects")
+                .show(ui);
+            TextField::new("Name in the guest", Bind::bound(&mut self.share_name))
+                .placeholder("its own name")
+                .show(ui);
+            craft::ui::choice::Checkbox::new(Bind::bound(&mut self.share_read_only))
+                .label("Read-only")
+                .show(ui);
+            if Button::new("Add Folder")
+                .enabled(changeable)
+                .show(ui)
+                .clicked()
+            {
+                answer = Some(self.add_share());
+            }
+        });
+        if self.target.running
+            && !self.shares.is_empty()
+            && Button::new("Mount in the Guest Now").show(ui).clicked()
+        {
+            answer = Some(self.mount_shares());
+        }
+        Text::new("Linux guests with the guest tools mount each folder at /mnt/shared/<name> at every start. Windows guests get each on a drive letter once WinFsp is installed in them.")
+            .shade(Shade::Faint)
+            .show(ui);
+        if let Some(note) = &self.shares_note {
+            Text::new(note.clone()).shade(Shade::Faint).show(ui);
+        }
+        answer
     }
 
     /// Sets how many displays the VM has, as picked.
@@ -588,6 +1023,21 @@ impl NetworkSettings {
             .buttons([FooterButton::new("Close", DialogRole::Cancel)])
             .show(ui, |ui, _| {
                 Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+                    RadioGroup::new("Page", Bind::bound(&mut self.page)).show(ui, |ui, _| {
+                        Radio::new(HARDWARE).label("Hardware").show(ui);
+                        Radio::new(OPTIONS).label("Options").show(ui);
+                    });
+                    if self.page == OPTIONS {
+                        if let Some(why) = &locked {
+                            Text::new(format!("{why} (Start with this computer can change now.)"))
+                                .shade(Shade::Muted)
+                                .show(ui);
+                        }
+                        if let Some(asked) = self.options(ui, changeable) {
+                            answer.get_or_insert(asked);
+                        }
+                        return;
+                    }
                     Text::new("Network adapters").role(TypeRole::Title).show(ui);
                     if let Some(error) = &self.error {
                         Text::new(error.clone()).shade(Shade::Muted).show(ui);
@@ -599,7 +1049,7 @@ impl NetworkSettings {
                         Text::new("The VM has no network adapter.")
                             .shade(Shade::Muted)
                             .show(ui);
-                        if let Some(asked) = self.options(ui, changeable) {
+                        if let Some(asked) = self.hardware(ui, changeable) {
                             answer.get_or_insert(asked);
                         }
                         return;
@@ -700,12 +1150,9 @@ impl NetworkSettings {
                         .shade(Shade::Faint)
                         .show(ui);
                     }
-                    if let Some(asked) = self.options(ui, changeable) {
+                    if let Some(asked) = self.hardware(ui, changeable) {
                         answer.get_or_insert(asked);
                     }
-                    Text::new("Other hardware and options come with their features.")
-                        .shade(Shade::Faint)
-                        .show(ui);
                 });
             });
         self.open = open;

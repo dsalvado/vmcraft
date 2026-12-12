@@ -140,8 +140,15 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     (
         "vm.settings",
         "Settings",
-        "Changes the VM's hardware and options; for now, its network adapters.",
+        "Changes the VM's hardware (network adapters, displays, sound, USB devices) and options (clipboard, starting with this computer, shared folders).",
         Some("Ctrl+D"),
+        None,
+    ),
+    (
+        "vm.removable-devices",
+        "Removable Devices",
+        "Shows this computer's USB devices: connect one to the running VM or give it back, allow it for VMs (an administrator's password, once), or have it connect automatically.",
+        None,
         None,
     ),
     (
@@ -367,10 +374,14 @@ impl Commands {
                 "view.summary" if !context.console_shown && !context.serial_shown => {
                     Err("The VM's tab shows its summary already.".into())
                 }
-                "vm.snapshot-manager" | "vm.resume" | "vm.settings" if context.bundle.is_none() => {
+                "vm.snapshot-manager" | "vm.resume" | "vm.settings" | "vm.removable-devices"
+                    if context.bundle.is_none() =>
+                {
                     Err("Select a VM first.".into())
                 }
-                "vm.snapshot-manager" | "vm.resume" | "vm.settings" if context.sample => {
+                "vm.snapshot-manager" | "vm.resume" | "vm.settings" | "vm.removable-devices"
+                    if context.sample =>
+                {
                     Err("This is the preview's sample VM, not a real one.".into())
                 }
                 "vm.resume" if !context.suspended => Err("The VM is not suspended.".into()),

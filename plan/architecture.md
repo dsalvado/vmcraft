@@ -57,9 +57,16 @@ it over the REST API later.
   first, IPv4 first. Copies go through craft's clipboard handle, never egui's
   `copy_text`. `Vmcraft::command_input` gives tests the catalog the driver hands the
   runtime, so command buttons have their labels in a fixture (`ui-egui/tests/network.rs`).
-- VM Settings (`ui-egui::settings`, M2.11b) holds the Network adapters page for now; other
-  hardware and options come with their features. It is built from `vm.info` (adapters and
-  forwards), `network.list` and `host.setup-status`. Each adapter's choices are the VM's
+- VM Settings (`ui-egui::settings`, M2.11b; pages since M6.8) has two pages, Hardware
+  (network adapters, displays, sound, and the VM's USB rules with an auto-connect
+  checkbox and Remove each) and Options (clipboard; Start with this computer: on/off,
+  order, delay, wait for the guest agent, applied with `vm.autostart`, changeable while
+  the VM runs; Shared folders: each with its host folder, read-only, missing or not and
+  its guest path, Add Folder with a typed path, an optional name and read-only
+  (`vm.share-add`), Remove (`vm.share-remove`), Mount in the Guest Now while it runs
+  (`vm.mount-shares`), and what they turn off). It comes back on the same page after
+  each command. It is built from `vm.info` (adapters and forwards; the spec's autostart,
+  shared folders and USB rules), `network.list`, `host.setup-status` and `vm.shares`. Each adapter's choices are the VM's
   own NAT, each of this host's networks with its kind in words, a one-line description
   and its subnet, a line for each kind with no network yet (pointing to the Virtual
   Network Editor), and Not connected. Host-only, NAT and bridged networks are greyed
@@ -70,6 +77,16 @@ it over the REST API later.
   answer the dialog refuses (a bad port) stays in it as a message. A running, suspended
   or template VM shows its settings without letting them change. Tests answer it through
   `Vmcraft::answer_dialog` (`ui-egui/tests/settings.rs`).
+- Removable Devices (`ui-egui::devices`, `vm.removable-devices` in the VM menu, M6.8)
+  is built from `host.usb` and `vm.usb`. Each device of this computer shows its name,
+  ids, port and speed, who has it (this VM, another VM by name, or this computer),
+  whether it is allowed for VMs, and a warning for input devices. Its buttons: Connect
+  (`vm.usb-attach`, while the VM runs and nobody has it), Disconnect (`vm.usb-detach`),
+  Allow (`host.usb-allow`, with the serial when the device has one, so only that
+  device; polkit asks for the password), and Connect automatically (`vm.usb-rule-add`
+  with the device's name as label, or `vm.usb-rule-remove`). It comes back read afresh
+  after each. The status bar names the VM in front's connected USB devices and shared
+  folders (`devices::status_line` over `vm.usb` and `vm.shares`), read with its status.
 - The Virtual Network Editor (`ui-egui::editor`, `edit.network-editor`, M2.11c) is built
   from `network.list`, `host.adapters` and `host.setup-status`. It lists this host's
   networks in words (kind, subnet, DHCP, the host adapter of a bridged one, the VMs using

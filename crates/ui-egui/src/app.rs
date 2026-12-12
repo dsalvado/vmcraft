@@ -189,6 +189,8 @@ pub struct Vmcraft {
     network: Option<NetworkPanel>,
     /// The Guest tools panel's report for the VM in front.
     tools: Option<ToolsPanel>,
+    /// The status bar's line about the VM in front's USB devices and shared folders.
+    devices_line: Option<String>,
     /// Text to put on the clipboard on the next pass.
     to_copy: Vec<String>,
     /// What was last put on the clipboard.
@@ -226,9 +228,10 @@ pub enum Open {
     Clone(CloneForm),
     Template(MakeTemplate),
     Confirm(Confirm),
-    Settings(NetworkSettings),
+    Settings(Box<NetworkSettings>),
     Editor(NetworkEditor),
     NewVm(Box<NewVmForm>),
+    Devices(crate::devices::RemovableDevices),
 }
 
 impl Vmcraft {
@@ -266,6 +269,7 @@ impl Vmcraft {
             back_to_editor: false,
             network: None,
             tools: None,
+            devices_line: None,
             to_copy: Vec::new(),
             last_copied: None,
             console: None,
@@ -575,9 +579,15 @@ impl Vmcraft {
             Some(Open::NewVm(form)) => form.accept(),
             Some(Open::Template(form)) => Ok(form.accept()),
             Some(Open::Confirm(confirm)) => Ok(confirm.outcome.clone()),
-            Some(Open::Manager(_) | Open::Settings(_) | Open::Editor(_)) | None => return,
+            Some(Open::Manager(_) | Open::Settings(_) | Open::Editor(_) | Open::Devices(_))
+            | None => return,
         };
         self.finish(outcome);
+    }
+
+    /// The status bar's line about the VM in front's USB devices and shared folders.
+    pub fn devices_line(&self) -> Option<String> {
+        self.devices_line.clone()
     }
 
     /// Answers the open dialog as one of its buttons would, for dialogs whose buttons
@@ -589,7 +599,7 @@ impl Vmcraft {
     }
 
     /// Opens VM Settings over the VM in front, read afresh, showing adapter `adapter`.
-    fn open_settings(&mut self, adapter: Option<String>) {
+    fn open_settings(&mut self, adapter: Option<String>, page: usize) {
         let Some(target) = self.target() else {
             return;
         };
@@ -598,13 +608,48 @@ impl Vmcraft {
         let info = self.backend.run("vm.info", &arguments);
         let networks = self.backend.run("network.list", &Map::new());
         let setup = self.backend.run("host.setup-status", &Map::new());
-        self.dialog = Some(Open::Settings(NetworkSettings::new(
-            target,
-            info,
-            networks,
-            setup,
-            adapter.as_deref(),
+        let shares = self.backend.run("vm.shares", &arguments);
+        self.dialog = Some(Open::Settings(Box::new(
+            NetworkSettings::new(target, info, networks, setup, adapter.as_deref())
+                .with_shares(shares)
+                .on_page(page),
         )));
+    }
+
+    /// Opens Removable Devices over the VM in front, read afresh.
+    fn open_devices(&mut self) {
+        let Some(target) = self.target() else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(target.bundle.clone()));
+        let listed = self.backend.run("host.usb", &Map::new());
+        let own = self.backend.run("vm.usb", &arguments);
+        self.dialog = Some(Open::Devices(crate::devices::RemovableDevices::new(
+            target, listed, own,
+        )));
+    }
+
+    /// The status bar's line for the VM in front: its USB devices and shared folders.
+    fn refresh_devices(&mut self) {
+        self.devices_line = None;
+        let Some(tab) = self.current().filter(|tab| !tab.sample && !tab.template) else {
+            return;
+        };
+        let running = tab.running == Some(true);
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(tab.bundle.clone()));
+        let usb = if running && self.commands.get("vm.usb").is_some() {
+            self.backend.run("vm.usb", &arguments).ok()
+        } else {
+            None
+        };
+        let shares = if self.commands.get("vm.shares").is_some() {
+            self.backend.run("vm.shares", &arguments).ok()
+        } else {
+            None
+        };
+        self.devices_line = crate::devices::status_line(usb.as_ref(), shares.as_ref());
     }
 
     /// Opens the Virtual Network Editor, read afresh, showing network `select`.
@@ -650,9 +695,11 @@ impl Vmcraft {
                 return;
             }
         };
-        // Settings comes back after each of its commands, on the same adapter.
+        // Settings comes back after each of its commands, on the same page and adapter.
         let back_to_settings = match &self.dialog {
-            Some(Open::Settings(settings)) => Some(settings.current().map(|a| a.id.clone())),
+            Some(Open::Settings(settings)) => {
+                Some((settings.current().map(|a| a.id.clone()), settings.page))
+            }
             _ => None,
         };
         // So does the network editor, on the network it showed; a failed command
@@ -666,6 +713,8 @@ impl Vmcraft {
             Some(Open::NewVm(form)) => Some(form.clone()),
             _ => None,
         };
+        // Removable Devices comes back after each of its commands, read afresh.
+        let back_to_devices = matches!(self.dialog, Some(Open::Devices(_)));
         let back_to_editor = match &editor {
             Some(editor) => Some(editor.reselect()),
             None => from_editor.then_some(None),
@@ -676,8 +725,10 @@ impl Vmcraft {
         match (outcome, target) {
             (Outcome::Run { id, arguments }, _) => {
                 let made = self.run_with(&id, &arguments);
-                if let Some(adapter) = back_to_settings {
-                    self.open_settings(adapter);
+                if let Some((adapter, page)) = back_to_settings {
+                    self.open_settings(adapter, page);
+                } else if back_to_devices {
+                    self.open_devices();
                 } else if let Some(select) = back_to_editor {
                     match (made, editor) {
                         (None, Some(mut editor)) => {
@@ -772,6 +823,7 @@ impl Vmcraft {
             Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Settings(dialog)) => dialog.show(ui),
             Some(Open::Editor(dialog)) => dialog.show(ui),
+            Some(Open::Devices(dialog)) => dialog.show(ui),
             Some(Open::NewVm(dialog)) => {
                 let answer = dialog.show(ui);
                 // The wizard's own requests: a download and its progress.
@@ -881,7 +933,11 @@ impl Vmcraft {
                 }
             }
             "vm.resume" => self.run_backend("vm.power-on", &context),
-            "vm.settings" => self.open_settings(None),
+            "vm.settings" => self.open_settings(None, crate::settings::HARDWARE),
+            "vm.removable-devices" => {
+                self.back_to_manager = false;
+                self.open_devices();
+            }
             "vm.create" => {
                 self.back_to_manager = false;
                 self.back_to_editor = false;
@@ -1072,6 +1128,7 @@ impl Vmcraft {
         }
         self.refresh_network();
         self.refresh_tools();
+        self.refresh_devices();
         self.states_for = None;
     }
 
@@ -1276,8 +1333,12 @@ impl Vmcraft {
             None => format!("Commands run in: {}", self.backend.place()),
         };
         let build = self.about.build().short();
+        let devices = self.devices_line.clone();
         Row::new().show(ui, |ui, _| {
             Text::new(text.clone()).shade(Shade::Muted).show(ui);
+            if let Some(devices) = &devices {
+                Text::new(devices.clone()).show(ui);
+            }
             Text::new(build.clone()).shade(Shade::Faint).show(ui);
         });
     }

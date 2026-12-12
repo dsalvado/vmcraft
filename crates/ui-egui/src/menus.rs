@@ -78,6 +78,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.move",
             "vm.install-tools",
             SEPARATOR,
+            "vm.removable-devices",
             "vm.settings",
             SEPARATOR,
             "library.remove",

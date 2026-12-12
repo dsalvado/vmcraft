@@ -76,7 +76,7 @@ fn window(dir: &TempDir) -> Rc<RefCell<Vmcraft>> {
 
 fn settings(app: &Rc<RefCell<Vmcraft>>) -> NetworkSettings {
     match app.borrow_mut().dialog() {
-        Some(Open::Settings(settings)) => settings.clone(),
+        Some(Open::Settings(settings)) => (**settings).clone(),
         other => panic!("Settings is open, not {other:?}"),
     }
 }
@@ -187,4 +187,130 @@ fn an_adapter_moves_between_networks_and_gets_forwards() {
     assert!(matches!(app.borrow_mut().dialog(), Some(Open::Settings(_))));
     let notes = app.borrow().notes().to_vec();
     assert!(notes.last().unwrap().contains("host port"), "{notes:?}");
+}
+
+#[test]
+fn options_set_autostart_and_shared_folders_and_usb_rules_change_on_hardware() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    let spec = |app: &Rc<RefCell<Vmcraft>>| {
+        let bundle = app.borrow().context().bundle.unwrap();
+        let text = std::fs::read_to_string(std::path::Path::new(&bundle).join("vm.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    app.borrow_mut().fire("vm.settings");
+    assert_eq!(settings(&app).page, ui_egui::settings::HARDWARE);
+
+    // The Options page shows its sections.
+    act(
+        &app,
+        |s| s.page = ui_egui::settings::OPTIONS,
+        |_| Err("nothing to run".into()),
+    );
+    let fixture = {
+        let input = app.borrow_mut().command_input();
+        let shown = Rc::clone(&app);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+        fixture
+            .commands(input)
+            .room(Vec2::new(1200.0, 1000.0))
+            .idle(30);
+        fixture
+    };
+    for label in ["Start this VM when the computer starts", "Add Folder"] {
+        assert!(fixture.by_label(label).is_some(), "{label} is shown");
+    }
+    drop(fixture);
+
+    // Starting with the computer, then a bad delay refused in the dialog.
+    act(
+        &app,
+        |s| {
+            s.autostart_on = true;
+            s.autostart_order = "5".into();
+            s.autostart_delay = "30".into();
+        },
+        NetworkSettings::set_autostart,
+    );
+    let opened = settings(&app);
+    assert_eq!(opened.page, ui_egui::settings::OPTIONS, "the page stays");
+    assert_eq!(
+        (
+            opened.autostart.on,
+            opened.autostart.order,
+            opened.autostart.delay_secs
+        ),
+        (true, 5, 30)
+    );
+    assert_eq!(spec(&app)["autostart"]["delay_secs"], 30);
+    act(
+        &app,
+        |s| s.autostart_delay = "4000".into(),
+        NetworkSettings::set_autostart,
+    );
+    let notes = app.borrow().notes().to_vec();
+    assert!(notes.last().unwrap().contains("delay"), "{notes:?}");
+
+    // A shared folder, added and removed.
+    let folder = dir.path().join("Projects");
+    std::fs::create_dir(&folder).unwrap();
+    act(
+        &app,
+        |s| {
+            s.share_path = folder.to_str().unwrap().into();
+            s.share_read_only = true;
+        },
+        NetworkSettings::add_share,
+    );
+    let shares = settings(&app).shares;
+    assert_eq!(shares.len(), 1);
+    assert_eq!(
+        (
+            shares[0].name.as_str(),
+            shares[0].read_only,
+            shares[0].present
+        ),
+        ("Projects", true, Some(true))
+    );
+    assert_eq!(
+        shares[0].guest_path.as_deref(),
+        Some("/mnt/shared/Projects")
+    );
+    assert!(
+        settings(&app)
+            .shares_note
+            .unwrap()
+            .contains("shared folders")
+    );
+    act(&app, |_| {}, |s| s.remove_share("Projects"));
+    assert!(settings(&app).shares.is_empty());
+    act(
+        &app,
+        |s| s.share_path = "relative".into(),
+        NetworkSettings::add_share,
+    );
+    let notes = app.borrow().notes().to_vec();
+    assert!(notes.last().unwrap().contains("full path"), "{notes:?}");
+
+    // USB rules: auto-connect turned off, then the rule removed.
+    let bundle = app.borrow().context().bundle.unwrap();
+    app.borrow_mut()
+        .answer_dialog(Ok(ui_egui::dialogs::Outcome::Run {
+            id: "vm.usb-rule-add".into(),
+            arguments: args(
+                json!({"bundle": bundle, "vendor": "0781", "product": "5583",
+                               "label": "Backup stick"}),
+            ),
+        }));
+    let rules = settings(&app).usb_rules;
+    assert_eq!(rules.len(), 1);
+    assert!(rules[0].auto_connect);
+    assert_eq!(rules[0].name(), "Backup stick (0781:5583)");
+    act(&app, |_| {}, |s| s.set_usb_auto(&rules[0], false));
+    let rules = settings(&app).usb_rules;
+    assert!(!rules[0].auto_connect);
+    assert_eq!(rules[0].label.as_deref(), Some("Backup stick"), "kept");
+    act(&app, |_| {}, |s| s.remove_usb_rule(&rules[0]));
+    assert!(settings(&app).usb_rules.is_empty());
+    assert_eq!(spec(&app).get("usb"), None);
 }
