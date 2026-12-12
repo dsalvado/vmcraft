@@ -17,7 +17,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "host.info",
             label: "Host Information",
-            description: "Lists what this host offers (QEMU, swtpm, KVM and UEFI firmware) and the New VM form's defaults: the folder new VMs go in, and the cloud-init account name.",
+            description: "Lists what this host offers (QEMU, swtpm, virtiofsd for shared folders, KVM and UEFI firmware) and the New VM form's defaults: the folder new VMs go in, and the cloud-init account name.",
             shortcut: None,
             params: &[],
             enabled: always,
@@ -79,6 +79,7 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "qemu_img": host.qemu_img,
         "qemu_version": host.qemu_version.map(|(major, minor)| format!("{major}.{minor}")),
         "swtpm": host.swtpm,
+        "virtiofsd": host.virtiofsd,
         "kvm": host.kvm,
         "dbus_display": host.dbus_display,
         "audio": host.audio.as_str(),

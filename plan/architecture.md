@@ -1300,3 +1300,14 @@ and `usb`, all optional and written only when used, checked in `spec::validate`
 (`check_host_integration`). They record intent only (a folder by host path and name, a
 device by vendor:product), so each host chooses the mechanism. `upgrade::v2_to_v3`
 changes only the number. `template::make` and `clone::cloned_spec` clear `autostart`.
+
+Shared folders (M6.3, `engine::virtiofs`): the launcher starts one virtiofsd per folder
+after swtpm and before QEMU (`virtiofs-<n>.sock` and `.log` in the runtime folder, the
+start waiting for the socket), with `--sandbox=namespace --seccomp=kill` always.
+`cmdline::shared_folders` adds a `vhost-user-fs-pci` (id and chardev `fs_<n>`, tag the
+folder's name, which `spec::is_share_name` keeps to safe characters), and the guest's
+memory becomes `memory-backend-memfd,share=on` so virtiofsd can map it. `RunningVm`
+holds the children and stops them after QEMU. The folder must be a folder on this host,
+and a read-only one needs virtiofsd's `--readonly` (1.11+); otherwise the start fails.
+`snapshot::memory_blocker` refuses saving memory for VMs with shared folders, since
+virtiofsd holds state QEMU can't save.

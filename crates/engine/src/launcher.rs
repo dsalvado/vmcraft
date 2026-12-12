@@ -79,6 +79,8 @@ pub enum LaunchError {
     Agent(#[from] GaError),
     #[error("{0}")]
     Network(String),
+    #[error(transparent)]
+    Share(#[from] crate::virtiofs::ShareError),
     #[error("{TEMPLATE}")]
     Template,
     #[error(transparent)]
@@ -132,6 +134,8 @@ fn io(path: &Path, error: &std::io::Error) -> LaunchError {
 pub struct RunningVm {
     qemu: Child,
     swtpm: Option<Child>,
+    /// Each shared folder's virtiofsd ([`crate::virtiofs`]).
+    virtiofsd: Vec<Child>,
     qmp: Client<UnixStream>,
     runtime_dir: PathBuf,
     /// Each disk's id and the QEMU node at the top of its chain: the image the VM writes
@@ -324,6 +328,36 @@ fn launch(
     };
     // From here on, a failure must not leave swtpm running.
     let mut guard = ChildGuard(swtpm);
+    // Nor virtiofsd: one per shared folder, each serving its socket before QEMU starts.
+    let mut shares = ChildrenGuard(Vec::new());
+    let mut virtiofs_sockets = Vec::new();
+    if !spec.shared_folders.is_empty() {
+        let program = host
+            .virtiofsd
+            .as_deref()
+            .ok_or(LaunchError::MissingProgram("virtiofsd"))?;
+        let read_only =
+            spec.shared_folders.iter().any(|f| f.read_only) && virtiofsd_offers_read_only(program);
+        for (index, folder) in spec.shared_folders.iter().enumerate() {
+            let path = crate::virtiofs::host_folder(folder)?;
+            if folder.read_only && !read_only {
+                return Err(crate::virtiofs::ShareError::NoReadOnly {
+                    name: folder.name.clone(),
+                }
+                .into());
+            }
+            let socket = runtime_dir.join(crate::virtiofs::socket_name(index));
+            let log = runtime_dir.join(crate::virtiofs::log_name(index));
+            shares.0.push(start_virtiofsd(
+                program,
+                &path,
+                &socket,
+                &log,
+                folder.read_only,
+            )?);
+            virtiofs_sockets.push(socket);
+        }
+    }
 
     // A linked clone's chains go on into its template's bundle.
     let disk_chains = crate::linked::full_chains(bundle, &host.library)?;
@@ -367,6 +401,7 @@ fn launch(
         accel: host.accel_for(spec.arch),
         sandbox: host.sandbox,
         incoming,
+        virtiofs_sockets,
     })?;
 
     let qemu_log = runtime_dir.join("qemu.log");
@@ -418,6 +453,7 @@ fn launch(
     Ok(RunningVm {
         qemu,
         swtpm: guard.0.take(),
+        virtiofsd: std::mem::take(&mut shares.0),
         qmp,
         serial_socket: runtime_dir.join(SERIAL_SOCKET),
         vnc_socket: runtime_dir.join(VNC_SOCKET),
@@ -803,7 +839,23 @@ impl RunningVm {
             }
         };
         self.stop_swtpm();
+        self.stop_virtiofsd();
         Ok(status)
+    }
+
+    /// virtiofsd exits when QEMU disconnects; any that hasn't is killed.
+    fn stop_virtiofsd(&mut self) {
+        for mut child in self.virtiofsd.drain(..) {
+            if !matches!(wait_child(&mut child, EXIT_TIMEOUT), Ok(Some(_))) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    /// The process ids of the shared folders' virtiofsd.
+    pub fn virtiofsd_pids(&self) -> Vec<u32> {
+        self.virtiofsd.iter().map(Child::id).collect()
     }
 
     fn stop_swtpm(&mut self) {
@@ -830,7 +882,22 @@ impl Drop for RunningVm {
             let _ = swtpm.kill();
             let _ = swtpm.wait();
         }
+        drop(ChildrenGuard(std::mem::take(&mut self.virtiofsd)));
         let _ = fs::remove_dir_all(&self.runtime_dir);
+    }
+}
+
+/// Kills child processes still running on drop, unless they have been taken.
+struct ChildrenGuard(Vec<Child>);
+
+impl Drop for ChildrenGuard {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 }
 
@@ -961,6 +1028,17 @@ fn prepare_runtime_dir(root: &Path, spec: &VmSpec) -> Result<(PathBuf, File), La
             Err(e) => return Err(io(&path, &e)),
         }
     }
+    // virtiofsd's sockets and PID files from a run that didn't clean up.
+    for entry in fs::read_dir(&dir).map_err(|e| io(&dir, &e))?.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(crate::virtiofs::is_leftover)
+        {
+            let path = entry.path();
+            fs::remove_file(&path).map_err(|e| io(&path, &e))?;
+        }
+    }
     Ok((dir, lock))
 }
 
@@ -1018,6 +1096,57 @@ fn start_swtpm(
             let _ = child.kill();
             let _ = child.wait();
             return Err(LaunchError::Timeout("swtpm"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether `program` (virtiofsd) can share a folder read-only.
+fn virtiofsd_offers_read_only(program: &Path) -> bool {
+    Command::new(program)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| crate::virtiofs::offers_read_only(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Starts virtiofsd sharing `folder` on `socket`, and waits for it to listen.
+fn start_virtiofsd(
+    program: &Path,
+    folder: &Path,
+    socket: &Path,
+    log_path: &Path,
+    read_only: bool,
+) -> Result<Child, LaunchError> {
+    let log = File::create(log_path).map_err(|e| io(log_path, &e))?;
+    let mut child = Command::new(program)
+        .args(crate::virtiofs::args(folder, socket, read_only))
+        // Its own process group, as QEMU's: a terminal's Ctrl+C is vmcraft's to handle.
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .map_err(|e| LaunchError::Start {
+            program: "virtiofsd",
+            message: e.to_string(),
+        })?;
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if socket.exists() {
+            return Ok(child);
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            return Err(LaunchError::Exited {
+                program: "virtiofsd",
+                log: log_tail(log_path),
+            });
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(LaunchError::Timeout("virtiofsd"));
         }
         std::thread::sleep(Duration::from_millis(20));
     }

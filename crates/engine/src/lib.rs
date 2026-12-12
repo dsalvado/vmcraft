@@ -11,6 +11,7 @@
 //! - [`switches`]: the switches of private networks.
 //! - [`bridges`]: host-only networks' bridges, taps and DHCP.
 //! - [`autostart`]: starting VMs with the host, in order.
+//! - [`virtiofs`]: shared folders' virtiofsd.
 //! - [`transfer`]: files copied into a running guest (drag-and-drop on the console).
 
 pub mod addresses;
@@ -46,6 +47,7 @@ pub mod tools_install;
 pub mod tools_status;
 #[cfg(unix)]
 pub mod transfer;
+pub mod virtiofs;
 pub mod windows_install;
 
 #[cfg(unix)]

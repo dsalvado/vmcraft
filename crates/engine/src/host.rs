@@ -25,6 +25,9 @@ pub struct Host {
     /// can talk to it.
     pub audio: Audio,
     pub swtpm: Option<PathBuf>,
+    /// virtiofsd, for shared folders ([`crate::virtiofs`]): a separate program, installed
+    /// like QEMU. Distributions put it outside the PATH (`/usr/libexec`).
+    pub virtiofsd: Option<PathBuf>,
     pub firmware: Vec<Firmware>,
     /// Whether `/dev/kvm` can be opened by this user.
     pub kvm: bool,
@@ -117,6 +120,7 @@ impl Host {
             qemu_aarch64: find_program("qemu-system-aarch64"),
             qemu_img: find_program("qemu-img"),
             swtpm: find_program("swtpm"),
+            virtiofsd: crate::virtiofs::find(),
             firmware: firmware::load(&firmware::default_dirs()),
             kvm: std::fs::OpenOptions::new()
                 .read(true)
@@ -190,6 +194,7 @@ impl Host {
             dbus_display: false,
             audio: Audio::None,
             swtpm: None,
+            virtiofsd: None,
             firmware: Vec::new(),
             kvm: false,
             sandbox: true,

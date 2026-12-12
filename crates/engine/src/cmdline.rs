@@ -86,6 +86,10 @@ pub struct Launch<'a> {
     /// Start paused, waiting for a saved state (`-S -incoming defer`): resuming a
     /// suspended VM. The state is loaded over QMP once QEMU is up.
     pub incoming: bool,
+    /// The vhost-user socket of each shared folder's `virtiofsd`, in spec order
+    /// ([`crate::virtiofs`]). With any, the guest's memory is shared memory, which
+    /// virtiofsd maps.
+    pub virtiofs_sockets: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -268,6 +272,15 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     args.push(spec.cpu.count.to_string());
     args.push("-m");
     args.push(format!("{}M", spec.memory_mib));
+    if !launch.virtiofs_sockets.is_empty() {
+        // virtiofsd reads and writes the guest's buffers directly, so the memory must be
+        // a file it can map: a memfd, shared.
+        args.push("-object");
+        args.push(format!(
+            "memory-backend-memfd,id={SHARED_MEMORY},size={}M,share=on",
+            spec.memory_mib
+        ));
+    }
     args.push("-rtc");
     args.push(if spec.guest.family == GuestFamily::Windows {
         "base=localtime"
@@ -300,7 +313,40 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     display(&mut args, launch);
     sound(&mut args, launch);
     tpm(&mut args, launch)?;
+    shared_folders(&mut args, launch)?;
     Ok(args.0)
+}
+
+/// The memory backend of VMs with shared folders.
+const SHARED_MEMORY: &str = "shared_mem";
+
+/// The device and chardev id of the shared folder at `index`. Spec ids can't hold `_`.
+pub fn shared_folder_id(index: usize) -> String {
+    format!("fs_{index}")
+}
+
+/// A `vhost-user-fs` device per shared folder, connected to its virtiofsd. The guest
+/// mounts it by the folder's name (the device's tag).
+fn shared_folders(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
+    let folders = &launch.spec.shared_folders;
+    if folders.len() != launch.virtiofs_sockets.len() {
+        return Err(CmdlineError::Internal(
+            "a shared folder has no virtiofsd socket",
+        ));
+    }
+    for (index, (folder, socket)) in folders.iter().zip(&launch.virtiofs_sockets).enumerate() {
+        let id = shared_folder_id(index);
+        args.push("-chardev");
+        args.push(format!("socket,id={id},path={}", escape(utf8(socket)?)));
+        // The name is checked to be letters, digits, '-' and '_' (spec::is_share_name),
+        // so it needs no escaping, and can't add options.
+        args.push("-device");
+        args.push(format!(
+            "vhost-user-fs-pci,id={id},chardev={id},tag={}",
+            folder.name
+        ));
+    }
+    Ok(())
 }
 
 /// QEMU's own NAT (slirp) for adapter `id`, with its port forwards. QEMU binds each
@@ -513,6 +559,10 @@ fn machine(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
         Accel::Kvm => "kvm",
         Accel::Tcg => "tcg",
     });
+    if !launch.virtiofs_sockets.is_empty() {
+        machine.push_str(",memory-backend=");
+        machine.push_str(SHARED_MEMORY);
+    }
     let mut secure_flash = false;
     if let SpecFirmware::Uefi { .. } = spec.firmware {
         let firmware = launch
@@ -927,6 +977,7 @@ mod tests {
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
+            virtiofs_sockets: Vec::new(),
         }
     }
 
@@ -943,6 +994,55 @@ mod tests {
             .into_iter()
             .map(|v| serde_json::from_str(v).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn shared_folders_get_shared_memory_and_a_device_each() {
+        let spec = spec_with(|v| {
+            v["shared_folders"] = json!([
+                {"name": "projects", "host_path": "/home/me/projects"},
+                {"name": "media", "host_path": "/srv/media", "read_only": true},
+            ]);
+        });
+        let fw = firmware(true);
+        let mut launch = launch_for(&spec, &fw);
+        launch.virtiofs_sockets = vec![
+            "/run/vm,1/virtiofs-0.sock".into(),
+            "/run/vm,1/virtiofs-1.sock".into(),
+        ];
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        assert_eq!(
+            values(&args, "-object"),
+            ["memory-backend-memfd,id=shared_mem,size=8192M,share=on"]
+        );
+        assert!(values(&args, "-machine")[0].contains(",memory-backend=shared_mem"));
+        let chardevs = values(&args, "-chardev");
+        assert!(chardevs.contains(&"socket,id=fs_0,path=/run/vm,,1/virtiofs-0.sock"));
+        assert!(chardevs.contains(&"socket,id=fs_1,path=/run/vm,,1/virtiofs-1.sock"));
+        let devices = values(&args, "-device");
+        assert!(devices.contains(&"vhost-user-fs-pci,id=fs_0,chardev=fs_0,tag=projects"));
+        assert!(devices.contains(&"vhost-user-fs-pci,id=fs_1,chardev=fs_1,tag=media"));
+
+        // Without shared folders, ordinary memory.
+        let plain = args_for(&spec_with(|_| {}), &fw, Accel::Kvm).unwrap();
+        assert!(values(&plain, "-object").is_empty());
+        assert!(!values(&plain, "-machine")[0].contains("memory-backend"));
+    }
+
+    #[test]
+    fn a_shared_folder_without_its_virtiofsd_is_refused() {
+        let spec = spec_with(|v| {
+            v["shared_folders"] = json!([{"name": "projects", "host_path": "/home/me/p"}]);
+        });
+        let fw = firmware(true);
+        assert!(matches!(
+            qemu_args(&launch_for(&spec, &fw)),
+            Err(CmdlineError::Internal(_))
+        ));
     }
 
     #[test]
@@ -1408,6 +1508,7 @@ mod tests {
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
+            virtiofs_sockets: Vec::new(),
         };
         let args: Vec<String> = qemu_args(&launch)
             .unwrap()
@@ -1499,6 +1600,7 @@ mod tests {
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
+            virtiofs_sockets: Vec::new(),
         };
         assert_eq!(
             qemu_args(&launch),

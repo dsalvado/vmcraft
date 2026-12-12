@@ -321,6 +321,13 @@ pub fn memory_blocker(spec: &VmSpec, qemu_version: Option<(u32, u32)>) -> Option
             spec.machine.version
         ));
     }
+    // virtiofs keeps its state (open files, the guest's handles on them) in virtiofsd,
+    // outside QEMU, so QEMU refuses to save a VM using it.
+    if !spec.shared_folders.is_empty() {
+        return Some(
+            "This VM has shared folders. Their state (the files the guest has open) is kept by virtiofsd, outside the VM, so it can't be saved with the VM's memory. Shut the VM down instead, or remove its shared folders.".into(),
+        );
+    }
     // Devices passed through from the host whose drivers can't save their state block
     // this too ("Can't be suspended: <device> can't save its state"); the spec has no
     // passthrough devices yet.
