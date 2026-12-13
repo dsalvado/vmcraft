@@ -13,6 +13,7 @@
 //! - [`autostart`]: starting VMs with the host, in order.
 //! - [`virtiofs`]: shared folders' virtiofsd.
 //! - [`transfer`]: files copied into a running guest (drag-and-drop on the console).
+//! - [`jobs`]: long commands running in the background, with progress and cancel.
 
 pub mod addresses;
 pub mod autostart;
@@ -33,6 +34,7 @@ pub mod firmware;
 pub mod guest_tools;
 pub mod host;
 pub mod image_cache;
+pub mod jobs;
 #[cfg(unix)]
 pub mod launcher;
 pub mod library;
@@ -67,6 +69,9 @@ mod engine_state {
     use crate::launcher::{LaunchError, RunningVm};
     use crate::switches::Switches;
 
+    /// How long jobs get to clean up after being cancelled when the engine shuts down.
+    const JOB_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
     /// The state commands run against: this host, and the VMs it is running.
     #[derive(Debug)]
     pub struct Engine {
@@ -83,6 +88,8 @@ mod engine_state {
         downloads: crate::download::Downloads,
         /// What downloads go through: HTTPS, or a fake in tests.
         fetch: std::sync::Arc<dyn crate::download::Fetch>,
+        /// Long commands running in the background ([`crate::jobs`]).
+        jobs: crate::jobs::Jobs,
     }
 
     impl Engine {
@@ -97,6 +104,7 @@ mod engine_state {
                 installs: crate::tools_install::Installs::default(),
                 downloads: crate::download::Downloads::default(),
                 fetch: std::sync::Arc::new(crate::download::Https::default()),
+                jobs: crate::jobs::Jobs::default(),
             }
         }
 
@@ -114,6 +122,24 @@ mod engine_state {
         /// internet.
         pub fn set_fetch(&mut self, fetch: std::sync::Arc<dyn crate::download::Fetch>) {
             self.fetch = fetch;
+        }
+
+        /// Long commands running in the background ([`crate::jobs`]).
+        pub fn jobs(&self) -> &crate::jobs::Jobs {
+            &self.jobs
+        }
+
+        /// Runs the last steps of jobs whose work is through and needs the engine
+        /// ([`crate::jobs::Outcome::Finish`]). Called before every command and by the
+        /// host agent's reaper.
+        pub fn settle_jobs(&mut self) {
+            for (job, finish) in self.jobs.take_finishes() {
+                let end = match finish(self) {
+                    Ok(result) => crate::jobs::State::Done(result),
+                    Err(why) => crate::jobs::State::Failed(why),
+                };
+                job.set(end);
+            }
         }
 
         /// Guest tools installs ([`crate::tools_install`]).
@@ -271,9 +297,11 @@ mod engine_state {
             self.running.remove(id)
         }
 
-        /// Asks every guest to shut down, waits up to `grace` for them, then powers off
-        /// the rest. Used when the host agent stops.
+        /// Cancels every job (waiting a little for their work to clean up), then asks
+        /// every guest to shut down, waits up to `grace` for them, and powers off the
+        /// rest. Used when the host agent stops.
         pub fn shut_down_all(&mut self, grace: std::time::Duration) {
+            self.jobs.cancel_all(JOB_GRACE);
             for vm in self.running.values_mut() {
                 let _ = vm.request_shutdown();
             }
@@ -291,7 +319,7 @@ mod engine_state {
         }
 
         /// Forgets VMs whose QEMU has exited (the guest shut down), returning their ids,
-        /// and stops switches nothing uses any more.
+        /// stops switches nothing uses any more, and settles finished jobs.
         pub fn reap_exited(&mut self) -> Vec<Uuid> {
             let exited: Vec<Uuid> = self
                 .running
@@ -307,6 +335,7 @@ mod engine_state {
                 .flat_map(|vm| vm.networks().iter().cloned())
                 .collect();
             self.switches.stop_idle(&in_use);
+            self.settle_jobs();
             exited
         }
     }

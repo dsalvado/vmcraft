@@ -1115,6 +1115,29 @@ Ready in M0: `vm.create`, `vm.import`, `vm.info`, `vm.verify`, `vm.power-on`,
 `vm.move` (M7). Until the host agent (M0.7) exists, running VMs live in the process that
 started them.
 
+### Jobs (M7.2)
+
+Long commands (moves, imports, OVA export and import) run as jobs (`engine::jobs`). The
+command checks its arguments under the engine like any other, hands its work to
+`Jobs::start` and returns `{"job": <id>}` at once. The work runs on a thread of its own
+without the engine, so the agent keeps answering; it reports a phase and progress
+through a `Ticket` (whose `progress` doubles as `package::write`'s callback) and stops
+when the ticket says it was cancelled, removing what it made. Work that needs the engine
+at the end (adding a VM to the library) returns an `Outcome::Finish` step, which runs
+under the engine at the next `Registry::run` or agent reap (`Engine::settle_jobs`); a
+job cancelled before that never takes it. While a job runs on a VM (its bundle,
+canonicalised), commands that name that bundle are refused, and shown disabled, with
+"<label> is in progress on this VM", except those in `commands::READS_ONLY`; one job per
+VM, at most eight running, the latest 32 finished kept until `job.dismiss`.
+`job.list` reports each job's id, command, label, bundle, state (`running`, `done`,
+`failed`, `cancelled`), phase, done and total, result or why; `job.cancel` stops one.
+`Engine::shut_down_all` cancels every job first and gives them ten seconds to clean up.
+The window (`ui-egui::jobs`) asks `job.list` every half second while a job runs and
+every five seconds otherwise (so it sees jobs the CLI started), shows up to three
+running jobs in the status bar with their progress and a Cancel button ("and N more"
+beyond), and tells the user when a job it saw running ends, then reads the library
+again.
+
 The process that starts a VM holds an exclusive lock on `<runtime>/<id>/lock` for as long
 as it owns it; taking that lock is also what stops two starts racing. Other processes
 try the lock without waiting: if they can't get it, the VM is running elsewhere, and

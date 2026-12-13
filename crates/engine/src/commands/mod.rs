@@ -17,6 +17,7 @@ mod autostart;
 mod catalog;
 mod clone;
 mod host;
+mod jobs;
 mod library;
 mod network;
 mod params;
@@ -123,11 +124,43 @@ pub fn all() -> Vec<Command> {
     commands.extend(shares::commands());
     commands.extend(usb::commands());
     commands.extend(autostart::commands());
+    commands.extend(jobs::commands());
     commands.extend(library::commands());
     commands.extend(host::commands());
     commands.extend(catalog::commands());
     commands.extend(release::commands());
     commands
+}
+
+/// Commands that only read a VM, so they still run while a job works on it. Every
+/// other command naming a VM's `bundle` waits for the job.
+pub const READS_ONLY: &[&str] = &[
+    "vm.info",
+    "vm.verify",
+    "vm.status",
+    "vm.addresses",
+    "vm.shares",
+    "vm.usb",
+    "vm.transfers",
+    "vm.install-status",
+    "snapshot.list",
+];
+
+/// Refuses command `id` when it would change the VM a job is working on.
+fn busy(engine: &Engine, id: &str, arguments: &Map<String, Value>) -> Result<(), String> {
+    if id.starts_with("job.") || READS_ONLY.contains(&id) {
+        return Ok(());
+    }
+    let Some(bundle) = arguments.get("bundle").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    match engine.jobs().busy(std::path::Path::new(bundle)) {
+        Some(job) => Err(format!(
+            "{} is in progress on this VM; wait for it to finish or cancel it.",
+            job.label()
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The commands, looked up by id.
@@ -166,7 +199,9 @@ impl Registry {
             }) => Availability::NotImplemented {
                 planned: (*planned).into(),
             },
-            Some(command) => match (command.enabled)(engine, arguments) {
+            Some(command) => match busy(engine, command.id, arguments)
+                .and_then(|()| (command.enabled)(engine, arguments))
+            {
                 Ok(()) => Availability::Enabled,
                 Err(reason) => Availability::Disabled(reason),
             },
@@ -174,7 +209,11 @@ impl Registry {
     }
 
     /// Checks the arguments, then runs the command.
+    ///
+    /// Jobs whose work is through get their last step first ([`Engine::settle_jobs`]),
+    /// and a command that would change a VM a job is working on is refused.
     pub fn run(&self, engine: &mut Engine, id: &str, arguments: &Map<String, Value>) -> Output {
+        engine.settle_jobs();
         let command = self
             .get(id)
             .ok_or_else(|| CommandError::Unknown(id.chars().take(100).collect()))?;
@@ -189,6 +228,7 @@ impl Registry {
         };
         let params =
             Params::check(command.params, arguments).map_err(CommandError::BadArguments)?;
+        busy(engine, command.id, arguments).map_err(CommandError::Disabled)?;
         (command.enabled)(engine, arguments).map_err(CommandError::Disabled)?;
         run(engine, &params)
     }

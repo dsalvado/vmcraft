@@ -13,6 +13,7 @@ pub mod dialogs;
 pub mod editor;
 pub mod guest_input;
 pub mod hardware;
+pub mod jobs;
 pub mod keys;
 pub mod look;
 pub mod menus;

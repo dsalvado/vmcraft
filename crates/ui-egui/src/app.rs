@@ -225,6 +225,8 @@ pub struct Vmcraft {
     full_screen_applied: bool,
     /// Files dropped on a console, on their way into the guest.
     copies: crate::copies::Copies,
+    /// Long commands running in the background, for the status bar.
+    jobs: crate::jobs::Jobs,
 }
 
 /// A dialog open over the window ([`crate::dialogs`]).
@@ -291,6 +293,7 @@ impl Vmcraft {
             full_screen: false,
             full_screen_applied: false,
             copies: crate::copies::Copies::default(),
+            jobs: crate::jobs::Jobs::default(),
         };
         app.refresh_library();
         app
@@ -437,6 +440,28 @@ impl Vmcraft {
     /// The copies into guests not finished yet.
     pub fn copies(&self) -> &[crate::copies::FileCopy] {
         self.copies.rows()
+    }
+
+    /// The jobs running in the background, as last asked.
+    pub fn jobs(&self) -> &[crate::jobs::JobRow] {
+        self.jobs.rows()
+    }
+
+    /// Asks how the jobs are going, when it's time; a job that ended is told to the user,
+    /// and the library and the VM in front are read again, since a job may have changed
+    /// them.
+    fn poll_jobs(&mut self, ctx: &egui::Context) {
+        if self.commands.get("job.list").is_none() {
+            return;
+        }
+        let now = ctx.input(|input| input.time);
+        let notes = self.jobs.poll(self.backend.as_mut(), now);
+        if !notes.is_empty() {
+            self.notes.extend(notes);
+            self.refresh_library();
+            self.refresh_status();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.jobs.every()));
     }
 
     /// Asks how the copies into guests are going, while any is unfinished.
@@ -1218,6 +1243,7 @@ impl Vmcraft {
             }
         }
         self.poll_copies(ui.ctx());
+        self.poll_jobs(ui.ctx());
         for note in std::mem::take(&mut self.notes) {
             toast::post(ui.ctx(), &WindowKey::main(), Toast::new(note));
         }
@@ -1385,13 +1411,32 @@ impl Vmcraft {
         };
         let build = self.about.build().short();
         let devices = self.devices_line.clone();
+        let jobs = self.jobs.rows().to_vec();
+        let mut cancel = None;
         Row::new().show(ui, |ui, _| {
             Text::new(text.clone()).shade(Shade::Muted).show(ui);
+            for job in jobs.iter().take(crate::jobs::SHOWN) {
+                Text::new(job.line()).show(ui);
+                if Button::new("Cancel").show(ui).clicked() {
+                    cancel = Some(job.id);
+                }
+            }
+            if jobs.len() > crate::jobs::SHOWN {
+                let more = jobs.len() - crate::jobs::SHOWN;
+                Text::new(format!("and {more} more"))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
             if let Some(devices) = &devices {
                 Text::new(devices.clone()).show(ui);
             }
             Text::new(build.clone()).shade(Shade::Faint).show(ui);
         });
+        if let Some(id) = cancel
+            && let Some(note) = self.jobs.cancel(self.backend.as_mut(), id)
+        {
+            self.notes.push(note);
+        }
     }
 
     /// Keeps a console open for the VM in front while it runs, and takes what came in.

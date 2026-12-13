@@ -132,6 +132,100 @@ fn commands_run_in_the_shared_engine() {
 }
 
 #[test]
+fn jobs_run_beside_other_commands_and_are_followed_and_cancelled() {
+    use engine::jobs::Outcome;
+    use std::sync::mpsc;
+
+    let agent = offline();
+    let folder = agent.dir.path().to_str().unwrap().to_owned();
+    let (go, wait) = mpsc::channel::<()>();
+    let job = agent
+        .server
+        .engine()
+        .jobs()
+        .start(
+            "test.copy",
+            "Copying a disk",
+            None,
+            Box::new(move |ticket| {
+                ticket.phase("Copying disk0.qcow2", Some(10));
+                ticket.progress(4);
+                wait.recv().unwrap();
+                Ok(Outcome::Finish(Box::new(|engine: &mut Engine| {
+                    Ok(json!({"vms_running": engine.running_count()}))
+                })))
+            }),
+        )
+        .unwrap();
+
+    // While it works, other commands are answered.
+    let mut client = Client::connect(&agent.socket).unwrap();
+    client
+        .run(
+            "vm.create",
+            &args(json!({"folder": folder, "name": "Meanwhile", "disk-gib": 0})),
+        )
+        .unwrap();
+    let mut listed = Value::Null;
+    for _ in 0..500 {
+        listed = client.run("job.list", &Map::new()).unwrap();
+        if listed["jobs"][0]["done"] == 4 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let report = &listed["jobs"][0];
+    assert_eq!(report["id"], job.id());
+    assert_eq!(report["state"], "running");
+    assert_eq!(report["phase"], "Copying disk0.qcow2");
+    assert_eq!(
+        (report["done"].clone(), report["total"].clone()),
+        (json!(4), json!(10))
+    );
+
+    // Its last step runs in the agent's engine once the work is through.
+    go.send(()).unwrap();
+    for _ in 0..500 {
+        listed = client.run("job.list", &Map::new()).unwrap();
+        if listed["jobs"][0]["state"] == "done" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(listed["jobs"][0]["result"], json!({"vms_running": 0}));
+    client
+        .run("job.dismiss", &args(json!({"id": job.id()})))
+        .unwrap();
+
+    // And one can be cancelled from another connection.
+    let waiting = agent
+        .server
+        .engine()
+        .jobs()
+        .start(
+            "test.wait",
+            "Waiting",
+            None,
+            Box::new(|ticket| {
+                while !ticket.cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(Outcome::Done(Value::Null))
+            }),
+        )
+        .unwrap();
+    let cancelled = Client::connect(&agent.socket)
+        .unwrap()
+        .run("job.cancel", &args(json!({"id": waiting.id()})))
+        .unwrap();
+    assert_eq!(cancelled["state"], "cancelled");
+    assert_eq!(
+        client.run("job.list", &Map::new()).unwrap()["jobs"][0]["state"],
+        "cancelled"
+    );
+}
+
+#[test]
 fn command_errors_arrive_intact() {
     let agent = offline();
     let mut client = Client::connect(&agent.socket).unwrap();
