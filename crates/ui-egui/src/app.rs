@@ -173,6 +173,8 @@ pub struct Vmcraft {
     picker: Option<Box<dyn PathPicker>>,
     /// Reads the host's clipboard, for the guest.
     host_clipboard: Option<Box<dyn HostClipboard>>,
+    /// The host's clipboard was asked for its text, and hasn't answered yet.
+    host_clipboard_asked: bool,
     /// The open VM tabs; the Home tab is always first and is not in the list.
     tabs: Vec<VmTab>,
     /// 0 for Home, else the VM tab at `selected - 1`.
@@ -267,6 +269,7 @@ impl Vmcraft {
             library_error: None,
             picker: None,
             host_clipboard: None,
+            host_clipboard_asked: false,
             tabs: Vec::new(),
             selected: 0,
             notes: Vec::new(),
@@ -1304,7 +1307,7 @@ impl Vmcraft {
             }
         });
         self.drop_files(dropped);
-        self.offer_host_clipboard();
+        self.offer_host_clipboard(ui.ctx());
         if toggle {
             self.fire("view.full-screen-console");
         }
@@ -1666,21 +1669,30 @@ impl Vmcraft {
         }
     }
 
-    /// Offers the host's clipboard text to the guest when the console has just taken
-    /// the keyboard.
-    fn offer_host_clipboard(&mut self) {
-        let Some(view) = &mut self.console else {
+    /// Asks for the host's clipboard text when the console has just taken the keyboard,
+    /// and offers it to the guest once it comes, a frame or more later: the read never
+    /// holds the window up.
+    fn offer_host_clipboard(&mut self, ctx: &egui::Context) {
+        let Some(clipboard) = self.host_clipboard.as_mut() else {
             return;
         };
-        if !view.take_capture_started() {
+        if let Some(view) = &mut self.console
+            && view.take_capture_started()
+        {
+            clipboard.ask_text();
+            self.host_clipboard_asked = true;
+        }
+        if !self.host_clipboard_asked {
             return;
         }
-        if let Some(text) = self
-            .host_clipboard
-            .as_mut()
-            .and_then(|clipboard| clipboard.read_text())
-        {
-            view.offer_host_text(text);
+        match clipboard.take_text() {
+            Some(answer) => {
+                self.host_clipboard_asked = false;
+                if let (Some(text), Some(view)) = (answer, &mut self.console) {
+                    view.offer_host_text(text);
+                }
+            }
+            None => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
         }
     }
 
@@ -1768,7 +1780,7 @@ impl Vmcraft {
                     .show(ui);
             }
         }
-        self.offer_host_clipboard();
+        self.offer_host_clipboard(ui.ctx());
         if toggle {
             self.fire("view.full-screen-console");
         }

@@ -199,20 +199,85 @@ impl ui_egui::backend::PathPicker for NativePicker {
 }
 
 /// The system clipboard, read when a VM's console takes the keyboard, so the guest can
-/// paste what was copied here. Opened on first use.
+/// paste what was copied here.
+///
+/// Read on a thread of its own: the desktop's clipboard waits for the program that holds
+/// the copy to answer, which took 24 seconds when that program was stuck (and on GNOME
+/// Wayland this window may be that program, its UI thread the one waiting). The window
+/// never waits; a read that never ends only means nothing is offered.
 #[derive(Default)]
 pub struct SystemClipboard {
-    clipboard: Option<craft::platform::clipboard::Clipboard>,
+    reader: Option<Reader>,
+    /// A read is under way.
+    asked: bool,
+}
+
+struct Reader {
+    ask: std::sync::mpsc::Sender<()>,
+    answers: std::sync::mpsc::Receiver<Option<String>>,
+}
+
+impl Reader {
+    /// The reading thread, which opens the clipboard on first use.
+    fn start() -> Option<Self> {
+        use craft::platform::clipboard::{Clipboard, SystemClipboard};
+
+        let (ask, asked) = std::sync::mpsc::channel::<()>();
+        let (answer, answers) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("host-clipboard".into())
+            .spawn(move || {
+                let mut clipboard = None;
+                while asked.recv().is_ok() {
+                    let text = clipboard
+                        .get_or_insert_with(|| Clipboard::new(SystemClipboard::new()))
+                        .read_text()
+                        .ok()
+                        .flatten();
+                    if answer.send(text).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { ask, answers })
+    }
 }
 
 impl ui_egui::backend::HostClipboard for SystemClipboard {
-    fn read_text(&mut self) -> Option<String> {
-        use craft::platform::clipboard::{Clipboard, SystemClipboard};
+    fn ask_text(&mut self) {
+        if self.asked {
+            return;
+        }
+        if self.reader.is_none() {
+            self.reader = Reader::start();
+        }
+        self.asked = self
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.ask.send(()).is_ok());
+        if !self.asked {
+            // The thread is gone; a later ask starts another.
+            self.reader = None;
+        }
+    }
 
-        self.clipboard
-            .get_or_insert_with(|| Clipboard::new(SystemClipboard::new()))
-            .read_text()
-            .ok()
-            .flatten()
+    fn take_text(&mut self) -> Option<Option<String>> {
+        if !self.asked {
+            return None;
+        }
+        let reader = self.reader.as_ref()?;
+        match reader.answers.try_recv() {
+            Ok(text) => {
+                self.asked = false;
+                Some(text)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.asked = false;
+                self.reader = None;
+                Some(None)
+            }
+        }
     }
 }

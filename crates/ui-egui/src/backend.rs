@@ -59,9 +59,20 @@ impl Backend for Offline {
 
 /// Reads the host's clipboard: the desktop app's system clipboard. egui's own can only
 /// be written, and the window's writes still go through craft's `ClipboardHandle`.
+///
+/// Reading never blocks the window: the desktop's clipboard waits for whichever program
+/// holds the copy to answer, which can take many seconds (or never come), and that
+/// program may be this window itself.
 pub trait HostClipboard {
-    /// The clipboard's text, if it holds any.
-    fn read_text(&mut self) -> Option<String>;
+    /// Starts reading the clipboard's text; the answer comes from
+    /// [`take_text`](Self::take_text) on a later frame. Asking again while a read is
+    /// under way changes nothing.
+    fn ask_text(&mut self);
+
+    /// The answer to [`ask_text`](Self::ask_text) once it came: `Some(Some(text))`, or
+    /// `Some(None)` when the clipboard holds no text; `None` while still waiting (or
+    /// when nothing was asked).
+    fn take_text(&mut self) -> Option<Option<String>>;
 }
 
 /// What a path is picked for, so its answer goes back to what asked.

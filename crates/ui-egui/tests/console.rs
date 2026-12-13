@@ -189,12 +189,46 @@ impl FakeClipboard {
     }
 }
 
-/// The host's clipboard, as the test sets it.
-struct CannedClipboard(Rc<RefCell<Option<String>>>);
+/// The host's clipboard, as the test sets it. It answers a frame after it is asked, as
+/// the real one (read on a thread) does at best.
+struct CannedClipboard(
+    Rc<RefCell<Option<String>>>,
+    Rc<RefCell<Asked>>,
+    /// Never answers, as a clipboard whose owner is stuck.
+    Rc<RefCell<bool>>,
+);
+
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+enum Asked {
+    #[default]
+    No,
+    Waiting,
+    Ready,
+}
 
 impl HostClipboard for CannedClipboard {
-    fn read_text(&mut self) -> Option<String> {
-        self.0.borrow().clone()
+    fn ask_text(&mut self) {
+        let mut asked = self.1.borrow_mut();
+        if *asked == Asked::No {
+            *asked = Asked::Waiting;
+        }
+    }
+    fn take_text(&mut self) -> Option<Option<String>> {
+        if *self.2.borrow() {
+            return None;
+        }
+        let mut asked = self.1.borrow_mut();
+        match *asked {
+            Asked::No => None,
+            Asked::Waiting => {
+                *asked = Asked::Ready;
+                None
+            }
+            Asked::Ready => {
+                *asked = Asked::No;
+                Some(self.0.borrow().clone())
+            }
+        }
     }
 }
 
@@ -369,6 +403,7 @@ struct Setup {
     clips: Log,
     guest_text: Arc<Mutex<String>>,
     host_text: Rc<RefCell<Option<String>>>,
+    clipboard_stuck: Rc<RefCell<bool>>,
     vnc_closed: mpsc::Receiver<UnixStream>,
     head_listeners: mpsc::Receiver<Connection>,
 }
@@ -389,6 +424,7 @@ fn setup_with(vnc: bool, heads: u32) -> Setup {
     let clips = Log::default();
     let guest_text = Arc::new(Mutex::new(String::new()));
     let host_text = Rc::new(RefCell::new(None));
+    let clipboard_stuck = Rc::new(RefCell::new(false));
     let (vnc_closed_tx, vnc_closed) = mpsc::channel();
     let (head_listeners_tx, head_listeners) = mpsc::channel();
     let backend = Canned {
@@ -407,8 +443,13 @@ fn setup_with(vnc: bool, heads: u32) -> Setup {
         consoles: Rc::clone(&consoles),
     };
     let app = Rc::new(RefCell::new(
-        Vmcraft::new(Box::new(backend), BuildInfo::UNKNOWN, false)
-            .with_host_clipboard(Box::new(CannedClipboard(Rc::clone(&host_text)))),
+        Vmcraft::new(Box::new(backend), BuildInfo::UNKNOWN, false).with_host_clipboard(Box::new(
+            CannedClipboard(
+                Rc::clone(&host_text),
+                Rc::default(),
+                Rc::clone(&clipboard_stuck),
+            ),
+        )),
     ));
     app.borrow_mut().show_vm(0);
     let input = app.borrow_mut().command_input();
@@ -438,6 +479,7 @@ fn setup_with(vnc: bool, heads: u32) -> Setup {
         clips,
         guest_text,
         host_text,
+        clipboard_stuck,
         vnc_closed,
         head_listeners,
     }
@@ -1095,4 +1137,66 @@ fn the_clipboard_goes_both_ways_through_the_console() {
     assert!(setup.clips.lock().unwrap().is_empty());
 
     let _ = (display, listener);
+}
+
+/// Regression: the window read the host's clipboard on its own thread when the console
+/// took the keyboard, and froze (GNOME's "not responding") while the clipboard's owner
+/// took its time; it was 24 seconds with a stuck owner.
+#[test]
+fn a_clipboard_that_never_answers_holds_nothing_up() {
+    let mut setup = setup();
+    *setup.clipboard_stuck.borrow_mut() = true;
+    *setup.host_text.borrow_mut() = Some("never read".into());
+    setup.fixture.idle(1);
+    let _display = setup
+        .displays
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let listener = setup
+        .listeners
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    send(
+        &listener,
+        "Scanout",
+        &(4_u32, 2_u32, 16_u32, XRGB, vec![0_u8; 32]),
+    );
+    setup.app.borrow_mut().fire("view.autofit-guest");
+    setup.app.borrow_mut().fire("vm.console");
+    until(&mut setup, "the screen is drawn", |app| {
+        app.console()
+            .is_some_and(|view| view.drawn().is_some() && view.absolute())
+    });
+    clipped(&mut setup, &["register"]);
+    let rect = setup.app.borrow().console().unwrap().drawn().unwrap();
+    let at = egui::pos2(rect.max.x - 1.0, rect.min.y + 1.0);
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    setup.fixture.frame(vec![egui::Event::PointerMoved(at)]);
+    setup
+        .fixture
+        .frame(vec![press(true)])
+        .frame(vec![press(false)]);
+    logged(
+        &mut setup,
+        &["at 3,0", "at 3,0", "button 0 down", "at 3,0", "button 0 up"],
+    );
+    assert!(setup.app.borrow().context().console_captured);
+
+    // Typing reaches the guest while the clipboard still hasn't answered.
+    typed(
+        &mut setup,
+        vec![
+            key(egui::Key::A, true, egui::Modifiers::NONE),
+            key(egui::Key::A, false, egui::Modifiers::NONE),
+        ],
+    );
+    logged(&mut setup, &["key 0x1e down", "key 0x1e up"]);
+    // And nothing was offered to the guest.
+    setup.fixture.idle(4);
+    assert!(setup.clips.lock().unwrap().is_empty());
 }
