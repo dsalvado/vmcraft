@@ -130,6 +130,19 @@ fn clone(engine: &mut Engine, params: &Params) -> Output {
             }
         }
     }
+    // The clone's disk has the source's console password, if it has one.
+    if let Err(e) = crate::cloud_init::copy_console_password(
+        &engine.host,
+        &source.spec().id,
+        (&cloned.bundle.spec().id, &cloned.bundle.spec().name),
+    ) {
+        result.insert(
+            "warnings".into(),
+            json!([format!(
+                "The console password couldn't be kept for the clone: {e}"
+            )]),
+        );
+    }
     result.insert("linked".into(), json!(linked));
     result.insert("bundle".into(), json!(cloned.bundle.root()));
     result.insert("id".into(), json!(cloned.bundle.spec().id));

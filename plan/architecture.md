@@ -444,6 +444,17 @@ NoCloud seed (`engine::cloud_init`, the `seed` crate):
 - A clone (full or linked) gets a new seed from the source's `config.json`: the same
   account and keys, a new host key, its own host name, and its own id as instance id,
   so cloud-init runs again in it.
+- Console password (M5.10, on by default with cloud-init; `console-password` off locks
+  the account's password as before): a random 20-character password
+  (`unattend::generate_password`) kept in the keyring as `console-password-<id>`; the
+  seed gets `lock_passwd: false` and `passwd:` with its SHA-512 crypt hash only
+  (`seed::crypt`, 5000 rounds, a 16-character random salt; `seed::crypt::is_hash`
+  checks what goes into the YAML). `vm.info` reports `password` (account, whether the
+  keyring still has it); `vm.password` gives it; `vm.forget-password` removes it. The
+  VM page's Console Sign-in panel copies it without drawing it, then forgets it, a
+  one-time offer shown with a green check mark. A clone's seed has `lock_passwd: false`
+  with no hash, so the disk's password stays, and the clone gets a copy of the keyring
+  entry. SSH logins stay key-only (`ssh_pwauth: false`).
 
 Every VM has a serial port (COM1, the PL011 on Arm) on `serial.sock` in its runtime
 folder, since cloud images put their boot loader and console there and Debian's don't

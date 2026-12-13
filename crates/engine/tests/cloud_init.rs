@@ -412,6 +412,10 @@ fn a_cloud_image_shows_its_login_on_the_serial_console() {
                        "memory-mib": 1024, "cpu-model": "host", "cloud-init": true,
                        "guest-user": "tester"}))
         .unwrap();
+    let password = lab.run("vm.password", json!({"bundle": root})).unwrap()["password"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     lab.run("vm.power-on", json!({"bundle": root})).unwrap();
     lab.run("vm.serial-console", json!({"bundle": root}))
         .unwrap();
@@ -422,22 +426,72 @@ fn a_cloud_image_shows_its_login_on_the_serial_console() {
     let deadline = Instant::now() + Duration::from_secs(300);
     let mut seen = Vec::new();
     let mut buffer = [0_u8; 4096];
-    let shown = loop {
-        match serial.read(&mut buffer) {
-            Ok(0) => break false,
-            Ok(n) => seen.extend_from_slice(&buffer[..n]),
-            // Quiet for a while: Enter asks getty for its prompt again.
-            Err(_) => {
-                let _ = serial.write_all(b"\r");
+    // Reads until `want` shows after `from`, pressing Enter when the port is quiet.
+    let mut wait_for = |serial: &mut std::os::unix::net::UnixStream,
+                        seen: &mut Vec<u8>,
+                        from: usize,
+                        want: &[&str],
+                        enter: bool|
+     -> Option<usize> {
+        loop {
+            match serial.read(&mut buffer) {
+                Ok(0) => return None,
+                Ok(n) => seen.extend_from_slice(&buffer[..n]),
+                Err(_) if enter => {
+                    let _ = serial.write_all(b"\r");
+                }
+                Err(_) => {}
+            }
+            let text = String::from_utf8_lossy(seen.get(from..).unwrap_or_default());
+            if let Some(found) = want.iter().position(|w| text.contains(w)) {
+                return Some(found);
+            }
+            if Instant::now() > deadline {
+                return None;
             }
         }
-        if String::from_utf8_lossy(&seen).contains("login:") {
-            break true;
-        }
-        if Instant::now() > deadline {
-            break false;
-        }
     };
+    let shown = wait_for(&mut serial, &mut seen, 0, &["login:"], true).is_some();
+
+    // The account's console password, made by vmcraft and set through the seed's hash,
+    // logs in at the console. cloud-init may still be making the account at the first
+    // prompt, so a refusal is tried again.
+    let mut logged_in = false;
+    for _ in 0..10 {
+        if !shown {
+            break;
+        }
+        let from = seen.len();
+        serial.write_all(b"tester\r").unwrap();
+        if wait_for(&mut serial, &mut seen, from, &["Password:"], false).is_none() {
+            break;
+        }
+        let from = seen.len();
+        serial
+            .write_all(format!("{password}\r").as_bytes())
+            .unwrap();
+        // The account's shell may be sh, whose prompt is a bare `$ `.
+        match wait_for(
+            &mut serial,
+            &mut seen,
+            from,
+            &["incorrect", "tester@", "$ "],
+            false,
+        ) {
+            Some(1 | 2) => {
+                let from = seen.len();
+                serial.write_all(b"echo logged-in-$((6*7))\r").unwrap();
+                logged_in =
+                    wait_for(&mut serial, &mut seen, from, &["logged-in-42"], false).is_some();
+                break;
+            }
+            Some(_) => {
+                let from = seen.len();
+                let _ = wait_for(&mut serial, &mut seen, from, &["login:"], true);
+            }
+            None => break,
+        }
+    }
     let _ = lab.run("vm.power-off", json!({"bundle": root}));
     let tail: String = String::from_utf8_lossy(&seen)
         .chars()
@@ -454,6 +508,11 @@ fn a_cloud_image_shows_its_login_on_the_serial_console() {
     assert!(
         String::from_utf8_lossy(&seen).contains("Linux"),
         "the kernel's messages came too"
+    );
+    assert!(logged_in, "the console password didn't log in:\n{tail}");
+    assert!(
+        !String::from_utf8_lossy(&seen).contains(&password),
+        "the password is never echoed"
     );
 }
 
@@ -626,4 +685,103 @@ fn a_live_iso_boots_without_a_disk() {
         .skip(text.chars().count().saturating_sub(2000))
         .collect();
     assert!(shown, "no login prompt from the live ISO:\n{tail}");
+}
+
+#[test]
+fn a_console_password_is_offered_once_and_only_its_hash_is_in_the_bundle() {
+    let mut lab = Lab::new(false);
+    let root = lab
+        .create(json!({"cloud-init": true, "guest-user": "tester"}))
+        .unwrap();
+    let bundle = Bundle::open(&root).unwrap();
+    assert!(
+        cloud_init::config_of(&bundle)
+            .unwrap()
+            .unwrap()
+            .console_password
+    );
+
+    // The keyring has it; the info says so without giving it.
+    let info = lab.run("vm.info", json!({"bundle": root})).unwrap();
+    assert_eq!(
+        info["password"],
+        json!({"user": "tester", "available": true, "error": null})
+    );
+    let shown = lab.run("vm.password", json!({"bundle": root})).unwrap();
+    assert_eq!(shown["user"], "tester");
+    let password = shown["password"].as_str().unwrap().to_owned();
+    assert_eq!(password.len(), 20);
+
+    // The seed has the hash of exactly that password, and no file has the password.
+    let image = fs::read(bundle.seed_path().unwrap().unwrap()).unwrap();
+    let text = String::from_utf8_lossy(&image);
+    let at = text.find("passwd: \"$6$").unwrap() + "passwd: \"".len();
+    let hash = &text[at..at + text[at..].find('"').unwrap()];
+    let salt = hash.split('$').nth(2).unwrap();
+    assert_eq!(seed::crypt::sha512_crypt(password.as_bytes(), salt), hash);
+    assert!(text.contains("lock_passwd: false"));
+    for entry in walk(&root) {
+        let bytes = fs::read(&entry).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(&password),
+            "{}",
+            entry.display()
+        );
+    }
+
+    // A clone shares the disk's password, so it gets the keyring entry too, and its
+    // seed leaves the password as it is.
+    let cloned = lab
+        .run("vm.clone", json!({"bundle": root, "name": "Copy"}))
+        .unwrap();
+    let clone = PathBuf::from(cloned["bundle"].as_str().unwrap());
+    assert_eq!(
+        lab.run("vm.password", json!({"bundle": clone})).unwrap()["password"],
+        password.as_str()
+    );
+    let clone_seed = fs::read(Bundle::open(&clone).unwrap().seed_path().unwrap().unwrap()).unwrap();
+    let clone_text = String::from_utf8_lossy(&clone_seed);
+    assert!(clone_text.contains("lock_passwd: false"));
+    assert!(!clone_text.contains("passwd: \""));
+
+    // Once copied, it is forgotten: offered only this once.
+    lab.run("vm.forget-password", json!({"bundle": root}))
+        .unwrap();
+    let info = lab.run("vm.info", json!({"bundle": root})).unwrap();
+    assert_eq!(info["password"]["available"], false);
+    let gone = lab
+        .run("vm.password", json!({"bundle": root}))
+        .unwrap_err()
+        .to_string();
+    assert!(gone.contains("offered once"), "{gone}");
+    // The clone's copy is its own.
+    assert!(lab.run("vm.password", json!({"bundle": clone})).is_ok());
+}
+
+#[test]
+fn without_a_console_password_the_account_is_locked() {
+    let mut lab = Lab::new(false);
+    let root = lab
+        .create(json!({"cloud-init": true, "console-password": false}))
+        .unwrap();
+    let bundle = Bundle::open(&root).unwrap();
+    let image = fs::read(bundle.seed_path().unwrap().unwrap()).unwrap();
+    assert!(String::from_utf8_lossy(&image).contains("lock_passwd: true"));
+    let info = lab.run("vm.info", json!({"bundle": root})).unwrap();
+    assert_eq!(info["password"], Value::Null);
+    let error = lab
+        .run("vm.password", json!({"bundle": root}))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("SSH key"), "{error}");
+    assert!(
+        lab.run("vm.forget-password", json!({"bundle": root}))
+            .is_err()
+    );
+    // A VM without cloud-init has no password either.
+    let plain = lab.create(json!({"name": "Plain"})).unwrap();
+    assert_eq!(
+        lab.run("vm.info", json!({"bundle": plain})).unwrap()["password"],
+        Value::Null
+    );
 }

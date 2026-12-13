@@ -204,6 +204,11 @@ pub struct Vmcraft {
     to_copy: Vec<String>,
     /// What was last put on the clipboard.
     last_copied: Option<String>,
+    /// A VM's console password to put on the clipboard on the next pass, by bundle: never
+    /// shown or said, and forgotten by the engine once copied.
+    password_to_copy: Option<(String, zeroize::Zeroizing<String>)>,
+    /// The VMs whose console password was copied in this window, for the check mark.
+    passwords_copied: std::collections::HashSet<String>,
     /// The console of the VM in front, while it runs.
     console: Option<ConsoleView>,
     /// The VM in front's other displays (heads past the first), each in a window of
@@ -284,6 +289,8 @@ impl Vmcraft {
             devices_line: None,
             to_copy: Vec::new(),
             last_copied: None,
+            password_to_copy: None,
+            passwords_copied: std::collections::HashSet::new(),
             console: None,
             heads: Vec::new(),
             consoles_shown: std::collections::BTreeMap::new(),
@@ -1245,6 +1252,7 @@ impl Vmcraft {
                 Err(error) => self.notes.push(format!("Couldn't copy: {error}")),
             }
         }
+        self.copy_password(ui.ctx());
         self.poll_copies(ui.ctx());
         self.poll_jobs(ui.ctx());
         for note in std::mem::take(&mut self.notes) {
@@ -1832,6 +1840,7 @@ impl Vmcraft {
         };
         let mut open_console = false;
         let mut tools_action = None;
+        let mut copy_password = false;
         let info = self.hardware_of(&tab.bundle);
         let devices = crate::hardware::devices(&info);
         let details = crate::hardware::details(&info, &tab.bundle);
@@ -1892,6 +1901,7 @@ impl Vmcraft {
                             if let Some(copy) = self.network_panel(ui) {
                                 self.to_copy.push(copy);
                             }
+                            copy_password = self.password_panel(ui, &info, &tab.bundle);
                             if tab.running == Some(true)
                                 && let Some(id) = self.tools_panel(ui)
                             {
@@ -1906,8 +1916,133 @@ impl Vmcraft {
         if let Some(id) = tools_action {
             self.fire(id);
         }
+        if copy_password {
+            self.ask_password(&tab.bundle);
+        }
+    }
+
+    /// The Console Sign-in panel of a VM vmcraft made a console password for (a cloud
+    /// image's account): the account, and the password to copy, offered once. Returns
+    /// whether Copy Password was pressed.
+    fn password_panel(&self, ui: &mut Ui, info: &Value, bundle: &str) -> bool {
+        let Some(report) = info.get("password").filter(|report| report.is_object()) else {
+            return false;
+        };
+        let user: String = report
+            .get("user")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .chars()
+            .take(64)
+            .collect();
+        let available = report.get("available").and_then(Value::as_bool) == Some(true);
+        let error = report.get("error").and_then(Value::as_str).map(|e| {
+            let e: String = e.chars().take(200).collect();
+            format!("The keyring couldn't be read: {e}")
+        });
+        let copied = self.passwords_copied.contains(bundle);
+        let mut pressed = false;
+        look::section(ui, "Console Sign-in");
+        Grid::new(DETAIL_COLUMNS)
+            .gap(Gap::Item)
+            .fit(GridFit::Fixed)
+            .fill_width()
+            .show(ui, |ui, _| {
+                Text::new("Account").show(ui);
+                Text::new(user.clone()).shade(Shade::Muted).show(ui);
+                Text::new("Password").show(ui);
+                if copied {
+                    Row::new().show(ui, |ui, _| {
+                        Icon::new(IconSpec::svg(IconId::new("check")))
+                            .tone(craft::theme::variant::Tone::Good)
+                            .label("Copied")
+                            .show(ui);
+                        Text::new("Copied").show(ui);
+                    });
+                } else if available {
+                    Row::new().show(ui, |ui, _| {
+                        Text::new("••••••••••••").shade(Shade::Muted).show(ui);
+                        pressed = Button::new("Copy Password")
+                            .icon(IconSpec::svg(IconId::new("copy")))
+                            .show(ui)
+                            .clicked();
+                    });
+                } else {
+                    Text::new("No longer kept").shade(Shade::Muted).show(ui);
+                }
+            });
+        let note = if copied {
+            Some(PASSWORD_COPIED)
+        } else if available {
+            Some(
+                "Offered once: copy it into your password manager. vmcraft forgets it as soon as it is copied.",
+            )
+        } else if error.is_none() {
+            Some(
+                "It was offered once and is wherever you stored it. To set a new one, sign in with Connect now and run passwd.",
+            )
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            Text::new(note).shade(Shade::Muted).show(ui);
+        }
+        if let Some(error) = error {
+            Text::new(error).shade(Shade::Muted).show(ui);
+        }
+        pressed
+    }
+
+    /// Reads the VM's console password from the engine, to copy on the next pass.
+    fn ask_password(&mut self, bundle: &str) {
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle.to_owned()));
+        match self.backend.run("vm.password", &arguments) {
+            Ok(answer) => match answer.get("password").and_then(Value::as_str) {
+                Some(password) => {
+                    self.password_to_copy = Some((
+                        bundle.to_owned(),
+                        zeroize::Zeroizing::new(password.to_owned()),
+                    ));
+                }
+                None => self.notes.push("The engine gave no password.".into()),
+            },
+            Err(error) => self
+                .notes
+                .push(format!("Couldn't copy the password: {error}")),
+        }
+    }
+
+    /// Puts the console password asked for on the clipboard, then has the engine forget
+    /// it: it is offered once. Nothing is forgotten when the copy fails.
+    fn copy_password(&mut self, ctx: &egui::Context) {
+        let Some((bundle, password)) = self.password_to_copy.take() else {
+            return;
+        };
+        let clipboard = ClipboardHandle::of(ctx);
+        if let Err(error) = clipboard.offer(&[ClipItem::Text(password.as_str().into())]) {
+            self.notes.push(format!(
+                "Couldn't copy the password: {error}. It is still kept."
+            ));
+            return;
+        }
+        drop(password);
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle.clone()));
+        match self.backend.run("vm.forget-password", &arguments) {
+            Ok(_) => self.notes.push(PASSWORD_COPIED.into()),
+            Err(error) => self.notes.push(format!(
+                "Password copied; store it in your password manager now. vmcraft couldn't forget it: {error}"
+            )),
+        }
+        self.passwords_copied.insert(bundle);
+        // The panel reads the keyring's state again.
+        self.hardware = None;
     }
 }
+
+/// Said when a console password was copied.
+const PASSWORD_COPIED: &str = "Password copied. Store it in your password manager now: this was a one-time offer, and vmcraft no longer keeps it.";
 
 /// The summary page's two columns: devices and details, then console, network and
 /// guest tools.

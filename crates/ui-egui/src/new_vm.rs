@@ -703,7 +703,7 @@ impl NewVmForm {
         lines.push(format!("Operating system: {system}"));
         lines.push(match self.source {
             Source::CloudImage => {
-                "Starts from the downloaded cloud image, copied into the VM.".into()
+                "Starts from the downloaded cloud image, copied into the VM: already installed, so no installer runs.".into()
             }
             Source::Installer if self.no_disk && self.guest != "windows" => {
                 format!("Boots {} with no disk.", clean_path(&self.image))
@@ -980,8 +980,8 @@ impl NewVmForm {
                 Some(os) => {
                     if os.cloud_image {
                         Radio::new(Source::CloudImage)
-                            .label("The cloud image")
-                            .detail("Downloaded from the publisher and verified; set up by cloud-init, with the guest tools at the first boot.")
+                            .label("The ready-made cloud image (no installer)")
+                            .detail("Already installed by the publisher, so it starts in seconds: cloud-init sets up your account at the first boot, and the guest tools. Downloaded and verified.")
                             .show(ui);
                     }
                     Radio::new(Source::Installer)
@@ -993,7 +993,7 @@ impl NewVmForm {
                         .detail(if os.windows() {
                             "vmcraft never downloads Windows: bring your own ISO."
                         } else {
-                            "Booted from the CD/DVD drive; you install by hand."
+                            "Booted from the CD/DVD drive; you install with its own installer."
                         })
                         .show(ui);
                 }
@@ -1160,7 +1160,7 @@ impl NewVmForm {
                     .show(ui);
             }
         } else {
-            Text::new("Your vmcraft SSH key logs in to it; Connect Now uses it.")
+            Text::new("Your vmcraft SSH key logs in to it; Connect Now uses it. For the console, vmcraft makes a password and offers it once on the VM's page, to copy into your password manager.")
                 .shade(Shade::Faint)
                 .show(ui);
         }

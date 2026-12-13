@@ -127,7 +127,10 @@ fn a_vm_is_made_from_the_form() {
         f.choose("debian-13");
         f.page = Page::Source;
     });
-    shows(&app, &["The cloud image", "Download"]);
+    shows(
+        &app,
+        &["The ready-made cloud image (no installer)", "Download"],
+    );
     assert_eq!(form(&app).download, None, "nothing is downloading");
     app.borrow_mut().accept_dialog();
     assert!(app.borrow().notes().iter().any(|n| n.contains("Download")));

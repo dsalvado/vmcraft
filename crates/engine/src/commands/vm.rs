@@ -196,6 +196,12 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         ParamKind::Text { max_len: 32 },
         "With cloud-init or an unattended Windows install, the account's name; by default your own user name.",
     ),
+    ParamSpec::with_default(
+        "console-password",
+        ParamKind::Bool,
+        "true",
+        "With cloud-init, give the account a random password for logging in at the console (SSH still takes the key only). The seed holds only its hash; the password is kept in your keyring until you copy it: vm.password shows it, vm.forget-password forgets it. Off: the account's password is locked.",
+    ),
     ParamSpec::optional(
         "unattended",
         ParamKind::Bool,
@@ -455,12 +461,21 @@ pub fn commands() -> Vec<Command> {
         },
         Command {
             id: "vm.password",
-            label: "Show Windows Password",
-            description: "Gives the account and password of the Windows account an unattended install made, from your keyring.",
+            label: "Show Password",
+            description: "Gives the account and password vmcraft made for the VM, from your keyring: a Windows unattended install's account, or a cloud-init account's console password (until vm.forget-password).",
             shortcut: None,
             params: BUNDLE_PARAMS,
             enabled: always,
-            implementation: Implementation::Ready(windows_password),
+            implementation: Implementation::Ready(password),
+        },
+        Command {
+            id: "vm.forget-password",
+            label: "Forget Password",
+            description: "Removes the VM's console password from your keyring, once you have copied it somewhere safe: vmcraft offers it only this once. The guest keeps it.",
+            shortcut: None,
+            params: BUNDLE_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(forget_password),
         },
         Command {
             id: "vm.microphone",
@@ -793,6 +808,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         catalog_image.is_some()
     };
     let install_tools = cloud_init && catalog_image.is_some();
+    let console_password = cloud_init && params.flag("console-password").unwrap_or(true);
     // A Windows OS from the catalog given its ISO installs unattended unless turned off.
     let unattended = if params.given("unattended") {
         params.flag("unattended").unwrap_or(false)
@@ -959,7 +975,13 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         }
     }
     if cloud_init
-        && let Err(e) = cloud_init::seed_new(&engine.host, &bundle, &guest_user, install_tools)
+        && let Err(e) = cloud_init::seed_new(
+            &engine.host,
+            &bundle,
+            &guest_user,
+            install_tools,
+            console_password,
+        )
     {
         let _ = std::fs::remove_dir_all(&root);
         return Err(CommandError::failed(e));
@@ -1097,7 +1119,25 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
         },
         "display": display_report(bundle.spec()),
         "disk_sizes": disk_sizes(&bundle),
+        "password": password_report(engine, &bundle),
     }))
+}
+
+/// The console password of a VM made with one (cloud-init): its account, and whether
+/// the keyring still has it to copy. `null` for other VMs.
+fn password_report(engine: &Engine, bundle: &Bundle) -> Value {
+    let Ok(Some(config)) = cloud_init::config_of(bundle) else {
+        return Value::Null;
+    };
+    if !config.console_password {
+        return Value::Null;
+    }
+    let kept = cloud_init::console_password(&engine.host, &bundle.spec().id);
+    json!({
+        "user": config.user,
+        "available": kept.as_ref().is_ok_and(Option::is_some),
+        "error": kept.err().map(|e| e.to_string()),
+    })
 }
 
 /// Each disk's size as the guest sees it, in bytes, by id: a qcow2 disk's from its
@@ -1989,8 +2029,26 @@ fn generalize(engine: &mut Engine, params: &Params) -> Output {
     }))
 }
 
-fn windows_password(engine: &mut Engine, params: &Params) -> Output {
+fn password(engine: &mut Engine, params: &Params) -> Output {
     let bundle = open(params)?;
+    if bundle.spec().guest.family != GuestFamily::Windows {
+        let config = cloud_init::config_of(&bundle)
+            .map_err(CommandError::failed)?
+            .filter(|config| config.console_password)
+            .ok_or_else(|| {
+                CommandError::Failed(
+                    "vmcraft made no password for this VM: its account logs in with your SSH key (Connect now)".into(),
+                )
+            })?;
+        let password = cloud_init::console_password(&engine.host, &bundle.spec().id)
+            .map_err(CommandError::failed)?
+            .ok_or_else(|| {
+                CommandError::Failed(
+                    "the console password was offered once and has been forgotten: it is wherever you stored it. To set a new one, sign in with Connect now and run passwd".into(),
+                )
+            })?;
+        return Ok(json!({"user": config.user, "password": password.as_str()}));
+    }
     let password = crate::windows_install::password(&engine.host, bundle.spec())
         .map_err(CommandError::failed)?
         .ok_or_else(|| {
@@ -2002,6 +2060,21 @@ fn windows_password(engine: &mut Engine, params: &Params) -> Output {
         .map_err(CommandError::failed)?
         .map(|state| state.user);
     Ok(json!({"user": user, "password": password.as_str()}))
+}
+
+fn forget_password(engine: &mut Engine, params: &Params) -> Output {
+    let bundle = open(params)?;
+    let has_one = cloud_init::config_of(&bundle)
+        .map_err(CommandError::failed)?
+        .is_some_and(|config| config.console_password);
+    if !has_one {
+        return Err(CommandError::Failed(
+            "the VM has no console password vmcraft keeps".into(),
+        ));
+    }
+    cloud_init::forget_console_password(&engine.host, &bundle.spec().id)
+        .map_err(CommandError::failed)?;
+    Ok(json!({"forgotten": true}))
 }
 
 /// Whether to offer virtio devices (`offered`), or say they come at the next start

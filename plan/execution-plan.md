@@ -206,6 +206,7 @@ here and tuned in M9.
 | M5.7 | New VM wizard: Typical and Custom. An OS page with the catalog (searchable, by family), the image (download with progress, or an ISO on this computer: for Linux and BSD a live or installer ISO, booted from the CD/DVD drive, with the disk optional so a live ISO can run without one), an account page (user name; for Windows a generated password or the user's own), and a summary of what will happen. What this host lacks is said up front: no virtio-win (SATA and e1000e, M4.6), no swtpm (no Windows 11, and why). Done 10 Dec 2026: Typical skips the hardware page; Custom also asks the Windows edition, product key and Setup language; `vm.create` gained `password` for the user's own. | M5.3, M5.6 |
 | M5.8 | Install once, clone many: an installed Windows VM can become a template after `sysprep /generalize /oobe /shutdown` run through the guest agent, and each linked clone (M1) gets its own small answer disk for the out-of-box pass (computer name, account), as Linux clones get a new seed. Done 10 Dec 2026: sysprep keeps local accounts, so clones log on to an unattended install's account with its password rather than making it again; the answer files Setup cached are deleted before sysprep; full clones are answered too, and a generalized VM started again is answered as its own clone. | M5.6, M1 |
 | M5.9 | Real tests: ignored tests that download a Debian cloud image from the catalog (skipped without the internet) and boot it to an `installed` badge; and, with a Windows ISO in `VMCRAFT_TEST_WINDOWS_ISO` and virtio-win, install Windows 11 unattended to a desktop with the tools installed and Remote Desktop reachable through Connect now, timing the install for the polish bar. Done 11 Dec 2026: on Windows Server 2019 evaluation media (no Windows 11 ISO at hand), install in 5 minutes, clone ready 2.5 minutes later; six faults real Windows showed are fixed (see status.md). | M5.3, M5.6 |
+| M5.10 | Console password for cloud images (asked for 13 Dec 2026: a catalog Ubuntu VM could be used only through Connect now, since its account's password was locked). `vm.create` gives a cloud-init account a random 20-character password (`console-password`, on by default with cloud-init): the seed holds only its SHA-512 crypt hash (`seed::crypt`, written here from the published description), the password is kept in the keyring until copied. The VM's page shows Console Sign-in with Copy Password; copying puts it on the clipboard without showing it, then `vm.forget-password` removes it from the keyring, and a green check mark and a message say to store it now (a one-time offer). A clone gets a copy of the keyring entry, and its seed leaves the disk's password alone. The wizard says plainly that a cloud image is already installed and has no installer. Done 13 Dec 2026. | M5.3 |
 
 Order: M5.1 and M5.2 first; M5.3 then; M5.4 to M5.6 in order; M5.7 once M5.3 and M5.6
 are in; M5.8 and M5.9 last.
@@ -292,6 +293,21 @@ its template along. OVA/OVF import and export are both in M7.
 | M7.8 | Real tests: a VM with snapshots and a linked clone moved by package and booted on a second library; an OVA exported and imported back and booted; the exported OVA read by `VBoxManage import --dry-run` when VirtualBox is installed (read-only; no VirtualBox VM is touched). | M7.3 to M7.7 |
 
 Order: M7.1 and M7.2 first; then M7.3 to M7.6 in any order; M7.7 and M7.8 last.
+
+## Hardware editing (after M7; decided 13 Dec 2026)
+
+The design's Settings › Hardware has Add and Remove, but no task took it on: after
+creation a VM's network connections, displays, microphone, clipboard, shared folders, USB
+and autostart can be changed, and nothing else. Found 13 Dec 2026 when a user wanted to
+change the ISO, add a disk and add adapters; done after M7, before M8.
+
+| Task | What | Needs |
+| --- | --- | --- |
+| HW.1 | CD/DVD: `vm.cdrom` puts an ISO in a drive or ejects it (shut down: in the spec; running: QMP `blockdev-change-medium` and eject, the guest seeing the change), and adds or removes a drive while shut down. Boot order follows. | M0 |
+| HW.2 | Disks: `vm.disk-add` (a new qcow2 of a size, or a copy of an existing image; bus; Report as SSD and discard) and `vm.disk-remove` (keeping or deleting the file) while shut down; `vm.disk-grow`. Snapshots and linked clones are respected (no removing a disk a snapshot needs). | M1 |
+| HW.3 | Network adapters: `vm.nic-add` (model, MAC made or given, network: its own NAT, a host-only, NAT, bridged or private network) and `vm.nic-remove`, while shut down. | M2 |
+| HW.4 | Memory and processors: `vm.set-memory` and `vm.set-cpus` (and CPU model) while shut down, checked against the host. | M0 |
+| HW.5 | Settings › Hardware: Add and Remove in the device list, a pane for each new device kind, the CD/DVD's Browse, and the summary's device list following. Real tests. | HW.1 to HW.4 |
 
 ## Done
 

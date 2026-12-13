@@ -7,6 +7,11 @@
 //!   connection; its private half is only in the seed, which the guest reads.
 //! - A clone gets a new seed: a new host key and the clone's id as instance id, so
 //!   cloud-init sets the clone up again and no two VMs share a host key.
+//! - With a console password, the account gets a random password for logging in at the
+//!   console. The seed holds only its SHA-512 crypt hash; the password is kept in the OS
+//!   keyring until the user has copied it and it is forgotten (`vm.forget-password`), a
+//!   one-time offer. A clone's disk has the same password, so its keyring entry is
+//!   copied while the source's is still there.
 
 use bundle::Bundle;
 use seed::{Config, keys, uuid_text};
@@ -35,6 +40,44 @@ pub enum CloudInitError {
     Config(String),
     #[error("{0:?} can't be a guest user name: use lowercase letters, digits, _ and -")]
     User(String),
+    #[error("no console password could be made: {0}")]
+    Password(String),
+}
+
+/// The keyring entry holding VM `id`'s console password.
+fn password_name(id: &uuid::Uuid) -> String {
+    format!("console-password-{id}")
+}
+
+/// The console password of VM `id`, while the keyring still has it.
+pub fn console_password(
+    host: &Host,
+    id: &uuid::Uuid,
+) -> Result<Option<Zeroizing<String>>, CloudInitError> {
+    Ok(host.secrets.store()?.get(&password_name(id))?)
+}
+
+/// Removes VM `id`'s console password from the keyring: the user has copied it.
+pub fn forget_console_password(host: &Host, id: &uuid::Uuid) -> Result<(), CloudInitError> {
+    Ok(host.secrets.store()?.remove(&password_name(id))?)
+}
+
+/// Gives clone `to` the console password of `from` (their disks share it), if the
+/// keyring still has it.
+pub fn copy_console_password(
+    host: &Host,
+    from: &uuid::Uuid,
+    to: (&uuid::Uuid, &str),
+) -> Result<(), CloudInitError> {
+    let store = host.secrets.store()?;
+    if let Some(password) = store.get(&password_name(from))? {
+        store.set(&password_name(to.0), &password_label(to.1), &password)?;
+    }
+    Ok(())
+}
+
+fn password_label(vm: &str) -> String {
+    format!("{} console password: {vm}", vm_core::branding::DISPLAY_NAME)
 }
 
 /// The user's SSH private key, made and kept in the keyring the first time.
@@ -64,8 +107,13 @@ pub fn default_guest_user() -> String {
         .unwrap_or_else(|| "vmcraft".to_owned())
 }
 
-/// Writes a seed for `bundle` with `config`'s account and keys and a new host key.
-fn write(bundle: &Bundle, mut config: Config) -> Result<Config, CloudInitError> {
+/// Writes a seed for `bundle` with `config`'s account and keys and a new host key, and
+/// the console password's hash when one was made.
+fn write(
+    bundle: &Bundle,
+    mut config: Config,
+    password_hash: Option<&str>,
+) -> Result<Config, CloudInitError> {
     let host_key = keys::generate(HOST_KEY_COMMENT)?;
     config.host_key = host_key.public.clone();
     config.check()?;
@@ -76,7 +124,13 @@ fn write(bundle: &Bundle, mut config: Config) -> Result<Config, CloudInitError> 
         path: TOOLS_SCRIPT,
         script: &script,
     });
-    let image = seed::image(&config, &host_key.private, &instance, first_boot.as_ref())?;
+    let image = seed::image(
+        &config,
+        &host_key.private,
+        &instance,
+        first_boot.as_ref(),
+        password_hash,
+    )?;
     let text =
         serde_json::to_string_pretty(&config).map_err(|e| CloudInitError::Config(e.to_string()))?;
     bundle.write_seed(&image, &text)?;
@@ -89,12 +143,14 @@ const TOOLS_SCRIPT: &str = "/var/tmp/guest-tools-install.sh";
 
 /// Gives `bundle` a seed: an account `user` that the user's key logs in to, and a host
 /// key of its own; with `install_tools`, the guest tools are installed at the first boot
-/// from the guest's own packages (the tools disk's `install.sh`).
+/// from the guest's own packages (the tools disk's `install.sh`); with
+/// `console_password`, the account gets a random password, kept in the keyring.
 pub fn seed_new(
     host: &Host,
     bundle: &Bundle,
     user: &str,
     install_tools: bool,
+    console_password: bool,
 ) -> Result<Config, CloudInitError> {
     if !seed::valid_user(user) {
         return Err(CloudInitError::User(user.to_owned()));
@@ -105,8 +161,26 @@ pub fn seed_new(
         authorized_keys: vec![user_public_key(host)?],
         host_key: String::new(),
         install_tools,
+        console_password,
     };
-    write(bundle, config)
+    if !console_password {
+        return write(bundle, config, None);
+    }
+    let password =
+        unattend::generate_password().map_err(|e| CloudInitError::Password(e.to_string()))?;
+    let hash = seed::crypt::hash_password(&password)?;
+    // Kept first: a VM whose password nobody can know is no use.
+    let id = bundle.spec().id;
+    host.secrets.store()?.set(
+        &password_name(&id),
+        &password_label(&bundle.spec().name),
+        &password,
+    )?;
+    let written = write(bundle, config, Some(&hash));
+    if written.is_err() {
+        let _ = forget_console_password(host, &id);
+    }
+    written
 }
 
 /// The seed's settings, if `bundle` has a seed.
@@ -129,9 +203,9 @@ pub fn config_of(bundle: &Bundle) -> Result<Option<Config>, CloudInitError> {
 pub fn seed_clone(clone: &Bundle, source: Config) -> Result<Config, CloudInitError> {
     let config = Config {
         hostname: seed::hostname_for(&clone.spec().name),
-        // The clone's disk has them already.
+        // The clone's disk has them already, and its password.
         install_tools: false,
         ..source
     };
-    write(clone, config)
+    write(clone, config, None)
 }
