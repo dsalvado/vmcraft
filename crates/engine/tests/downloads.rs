@@ -140,15 +140,20 @@ fn every_pinned_key_is_the_one_its_publisher_gives() {
     let https = Https::default();
     let mut problems = Vec::new();
     for key in KEYS {
-        let page = https.get(key.published, 0).and_then(|fetched| {
-            let mut bytes = Vec::new();
-            fetched
-                .body
-                .take(4 << 20)
-                .read_to_end(&mut bytes)
-                .map_err(|e| e.to_string())?;
-            Ok(bytes)
-        });
+        // Some publishers' pages are slow to answer (the Ubuntu wiki can take 20 s), so
+        // a network failure is tried again; a page without the key fails at once.
+        let fetch = || {
+            https.get(key.published, 0).and_then(|fetched| {
+                let mut bytes = Vec::new();
+                fetched
+                    .body
+                    .take(4 << 20)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                Ok(bytes)
+            })
+        };
+        let page = fetch().or_else(|_| fetch()).or_else(|_| fetch());
         let found = match page {
             Ok(bytes) if bytes.starts_with(b"-----BEGIN PGP PUBLIC KEY BLOCK-----") => {
                 openpgp_verify::read_keys(&bytes)
