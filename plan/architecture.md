@@ -964,6 +964,16 @@ come from egui's input; keys, text and Copy/Cut/Paste come from
 Ctrl+C, Ctrl+X and Ctrl+V into clipboard events, so a captured console turns them back
 into key presses (`Capture::clipboard_key`).
 
+craft's key stage keeps the window's navigation keys when nothing holds them (Tab and
+Shift+Tab move focus, Escape cancels, F10 and a lone Alt focus the menu bar, Alt and a
+letter open a menu, F6 moves between panes), so they never reach the leftovers. While a
+console (or the serial console) has the keyboard, `guest_input::hold` makes its screen a
+focused craft canvas (`focus::host_canvas` with `KeyUse::CANVAS`, keeping Tab, claiming
+those chords, listing every edit command), claims the next lone Alt
+(`keys::claim_alt_tap`) and sets egui's focus-lock filter (Tab, arrows, Escape); its keys
+then stay in egui's input, where the console reads them. Without the capture it gives the
+focus back.
+
 The clipboard (M3.6) goes through QEMU's vdagent: a `qemu-vdagent` chardev (clipboard
 on, pointer off) on a `com.redhat.spice.0` virtio-serial port, which spice-vdagent in
 the guest opens. The console is the D-Bus display's clipboard peer

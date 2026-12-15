@@ -214,7 +214,15 @@ impl SerialView {
             }
         }
         let area = rect.intersect(clip);
-        let events = self.once.events(ui);
+        // Clicked into, the terminal holds the keyboard: Tab, Escape and Alt are the
+        // guest's, as on the graphical console.
+        let keys = ui.interact(
+            area,
+            ui.scope_id().with("serial-keys"),
+            egui::Sense::click(),
+        );
+        let focused = crate::guest_input::hold(ui, &keys, self.captured);
+        let events = self.once.events(ui, focused);
         self.take_input(&events, area);
     }
 

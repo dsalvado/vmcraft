@@ -205,6 +205,14 @@ fn the_serial_console_shows_the_guest_and_types_into_it() {
     setup.fixture.idle(2);
     assert!(setup.app.borrow().context().bundle.is_some());
 
+    // Tab, Shift+Tab and Escape are the guest's too, not the window's focus moves and
+    // cancel (reported 15 Dec 2026 on the graphical console).
+    typed(&mut setup, vec![key(Key::Tab, Modifiers::NONE)]);
+    typed(&mut setup, vec![key(Key::Tab, Modifiers::SHIFT)]);
+    typed(&mut setup, vec![key(Key::Escape, Modifiers::NONE)]);
+    guest_reads(&mut guest, b"\t\x1b[Z\x1b");
+    assert!(setup.app.borrow().context().console_captured);
+
     // A paste in bracketed mode stays inside its bracket.
     guest.write_all(b"\x1b[?2004h").unwrap();
     until(&mut setup, "bracketed paste is on", |app| {

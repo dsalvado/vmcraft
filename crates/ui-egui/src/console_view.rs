@@ -578,7 +578,15 @@ impl ConsoleView {
             size: self.size,
             absolute: self.absolute,
         };
-        let events = self.once.events(ui);
+        // The screen holds the keyboard while captured, so the window's navigation keys
+        // (Tab, Escape, F10, Alt) reach the guest too.
+        let keys = ui.interact(
+            rect,
+            ui.scope_id().with(("console-keys", self.head)),
+            Sense::click(),
+        );
+        let focused = crate::guest_input::hold(ui, &keys, self.capture.captured());
+        let events = self.once.events(ui, focused);
         let inputs = self.capture.handle(&events, area);
         let captured = self.capture.captured();
         if captured && !self.clipboard.was_captured {

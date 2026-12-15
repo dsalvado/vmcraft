@@ -885,6 +885,136 @@ fn a_click_hands_the_keyboard_to_the_guest_and_ctrl_alt_takes_it_back() {
     assert!(setup.log.lock().unwrap().is_empty());
 }
 
+/// The keys the window keeps for itself when nothing holds them (Tab and Shift+Tab move
+/// focus, Escape cancels, F10 and a lone Alt focus the menu bar, Alt and a letter open a
+/// menu, F6 moves between panes) go to the guest while the console has the keyboard: an
+/// installer is driven with Tab. Reported 15 Dec 2026 (Tab went to the window).
+#[test]
+fn keys_the_window_navigates_with_go_to_a_captured_guest() {
+    let mut setup = setup();
+    setup.fixture.idle(1);
+    let _display = setup
+        .displays
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let listener = setup
+        .listeners
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    send(
+        &listener,
+        "Scanout",
+        &(4_u32, 2_u32, 16_u32, XRGB, vec![0_u8; 32]),
+    );
+    setup.app.borrow_mut().fire("view.autofit-guest");
+    setup.app.borrow_mut().fire("vm.console");
+    until(&mut setup, "the screen is drawn", |app| {
+        app.console()
+            .is_some_and(|view| view.drawn().is_some() && view.absolute())
+    });
+    let rect = setup.app.borrow().console().unwrap().drawn().unwrap();
+    let at = egui::pos2(rect.max.x - 1.0, rect.min.y + 1.0);
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    setup
+        .fixture
+        .frame(vec![egui::Event::PointerMoved(at)])
+        .frame(vec![press(true)])
+        .frame(vec![press(false)]);
+    logged(
+        &mut setup,
+        &["at 3,0", "at 3,0", "button 0 down", "at 3,0", "button 0 up"],
+    );
+    assert!(setup.app.borrow().context().console_captured);
+
+    let none = egui::Modifiers::NONE;
+    let shift = egui::Modifiers::SHIFT;
+    let alt = egui::Modifiers::ALT;
+    // Each key alone, a frame each, as a person types them.
+    for (keys, expected) in [
+        (
+            vec![
+                key(egui::Key::Tab, true, none),
+                key(egui::Key::Tab, false, none),
+            ],
+            vec!["key 0xf down", "key 0xf up"],
+        ),
+        (
+            vec![
+                key(egui::Key::Tab, true, none),
+                key(egui::Key::Tab, false, none),
+                key(egui::Key::Tab, true, none),
+                key(egui::Key::Tab, false, none),
+            ],
+            vec!["key 0xf down", "key 0xf up", "key 0xf down", "key 0xf up"],
+        ),
+        (
+            vec![
+                key(egui::Key::ShiftLeft, true, shift),
+                key(egui::Key::Tab, true, shift),
+                key(egui::Key::Tab, false, shift),
+                key(egui::Key::ShiftLeft, false, none),
+            ],
+            vec!["key 0x2a down", "key 0xf down", "key 0xf up", "key 0x2a up"],
+        ),
+        (
+            vec![
+                key(egui::Key::Escape, true, none),
+                key(egui::Key::Escape, false, none),
+            ],
+            vec!["key 0x1 down", "key 0x1 up"],
+        ),
+        (
+            vec![
+                key(egui::Key::F10, true, none),
+                key(egui::Key::F10, false, none),
+            ],
+            vec!["key 0x44 down", "key 0x44 up"],
+        ),
+        (
+            vec![
+                key(egui::Key::F6, true, none),
+                key(egui::Key::F6, false, none),
+            ],
+            vec!["key 0x40 down", "key 0x40 up"],
+        ),
+        (
+            vec![
+                key(egui::Key::AltLeft, true, alt),
+                key(egui::Key::AltLeft, false, none),
+            ],
+            vec!["key 0x38 down", "key 0x38 up"],
+        ),
+        (
+            vec![
+                key(egui::Key::AltLeft, true, alt),
+                key(egui::Key::F, true, alt),
+                key(egui::Key::F, false, alt),
+                key(egui::Key::AltLeft, false, none),
+            ],
+            vec![
+                "key 0x38 down",
+                "key 0x21 down",
+                "key 0x21 up",
+                "key 0x38 up",
+            ],
+        ),
+    ] {
+        typed(&mut setup, keys);
+        logged(&mut setup, &expected);
+        assert!(
+            setup.app.borrow().context().console_captured,
+            "{expected:?} kept the capture"
+        );
+    }
+    // No menu opened and the VM's tab is still in front.
+    assert!(setup.app.borrow().context().bundle.is_some());
+}
+
 #[test]
 fn the_guest_follows_the_window_and_the_console_goes_full_screen() {
     let mut setup = setup();
