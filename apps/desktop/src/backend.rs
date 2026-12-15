@@ -30,11 +30,20 @@ mod unix {
     pub fn connect() -> Box<dyn Backend> {
         let socket = agent::socket_path(&host::default_runtime_root());
         match agent::Client::connect(&socket) {
-            Ok(_) => Box::new(Agent { socket }),
-            Err(_) => Box::new(Local {
-                engine: Engine::new(Host::detect()),
-                registry: Registry::default(),
-            }),
+            Ok(_) => {
+                log::info!("commands run in the host agent ({})", socket.display());
+                Box::new(Agent { socket })
+            }
+            Err(e) => {
+                log::info!(
+                    "no host agent at {} ({e}): commands run in this process",
+                    socket.display()
+                );
+                Box::new(Local {
+                    engine: Engine::new(Host::detect()),
+                    registry: Registry::default(),
+                })
+            }
         }
     }
 
@@ -55,7 +64,14 @@ mod unix {
         }
 
         fn run(&mut self, id: &str, arguments: &Map<String, Value>) -> Result<Value, String> {
-            self.client()?.run(id, arguments).map_err(|e| e.to_string())
+            let result = self
+                .client()
+                .and_then(|mut client| client.run(id, arguments).map_err(|e| e.to_string()));
+            if let Err(problem) = &result {
+                // The agent's own log has the details; this says what the window asked.
+                log::debug!("{id} in the host agent: {problem}");
+            }
+            result
         }
 
         fn place(&self) -> String {

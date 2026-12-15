@@ -51,6 +51,8 @@ dependencies = [
  "agent",
  "ctrlc",
  "engine",
+ "log",
+ "logging",
  "tempfile",
 ]
 
@@ -722,6 +724,7 @@ dependencies = [
  "agent",
  "ctrlc",
  "engine",
+ "logging",
  "serde_json",
  "tempfile",
  "vm-core",
@@ -2112,6 +2115,8 @@ dependencies = [
  "eframe",
  "egui",
  "engine",
+ "log",
+ "logging",
  "serde_json",
  "ui-egui",
  "vm-core",
@@ -2507,6 +2512,7 @@ dependencies = [
  "bundle",
  "dhcp",
  "iso",
+ "log",
  "lzma-rs",
  "net",
  "netd",
@@ -4086,6 +4092,16 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "logging"
+version = "0.1.0"
+dependencies = [
+ "craft-platform",
+ "log",
+ "tempfile",
+ "vm-core",
+]
 
 [[package]]
 name = "lzma-rs"

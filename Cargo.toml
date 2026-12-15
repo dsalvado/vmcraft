@@ -34,12 +34,16 @@ engine = { path = "crates/engine" }
 agent = { path = "crates/agent" }
 console = { path = "crates/console" }
 rfb = { path = "crates/rfb" }
+logging = { path = "crates/logging" }
 ui-egui = { path = "crates/ui-egui" }
 
 # The Craft suite's shared libraries, one pinned commit for every craft crate (craft-libs has no
 # release tags on GitHub yet). Move this pin together with the [patch.crates-io] revisions below,
 # which must equal craft::egui_fork::{REV, WINIT_REV} at this commit.
 craft = { git = "https://github.com/storytold/craft-libs", rev = "f116cce875594b8012b772b1a9d0f1854973da2e" }
+# Only its log file and crash log (`logs`), for the programs without a window.
+craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "f116cce875594b8012b772b1a9d0f1854973da2e", default-features = false }
+log = "0.4"
 
 qapi = { version = "0.15", default-features = false, features = ["qmp"] }
 ctrlc = { version = "3", features = ["termination"] }

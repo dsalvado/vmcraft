@@ -77,7 +77,18 @@ mod app {
             Invocation::Version => println!("{PROGRAM} {}", env!("CARGO_PKG_VERSION")),
             Invocation::Commands if line.json => print_json(&registry.describe()),
             Invocation::Commands => list(&registry),
-            Invocation::Run { id, arguments } => return run(&registry, id, &arguments, line.json),
+            Invocation::Run { id, arguments } => {
+                // Only runs log: help and listings leave no file behind.
+                let _log = logging::start(
+                    logging::Program {
+                        name: env!("CARGO_BIN_NAME"),
+                        version: env!("CARGO_PKG_VERSION"),
+                        stderr: false,
+                    },
+                    logging::folder().as_deref(),
+                );
+                return run(&registry, id, &arguments, line.json);
+            }
         }
         ExitCode::SUCCESS
     }

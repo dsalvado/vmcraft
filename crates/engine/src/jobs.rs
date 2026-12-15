@@ -138,6 +138,7 @@ impl Job {
         }
         self.cancel.store(true, Ordering::SeqCst);
         *state = State::Cancelled;
+        log::info!("job {} cancelled: {}", self.id, self.label);
         // A last step not taken yet never runs.
         finish.take();
     }
@@ -153,6 +154,11 @@ impl Job {
         let mut state = lock(&self.state);
         // A cancelled job stays cancelled, whatever its thread was doing.
         if *state != State::Cancelled {
+            match &next {
+                State::Done(_) => log::info!("job {} done: {}", self.id, self.label),
+                State::Failed(why) => log::warn!("job {} failed: {}: {why}", self.id, self.label),
+                _ => {}
+            }
             *state = next;
         }
     }
@@ -258,6 +264,7 @@ impl Jobs {
             finish: Mutex::new(None),
             thread: Mutex::new(None),
         });
+        log::info!("job {} started: {} ({})", job.id, job.label, job.command);
         all.push(Arc::clone(&job));
         forget_old(&mut all);
         drop(all);

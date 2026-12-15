@@ -20,6 +20,9 @@ path = "src/main.rs"
 agent.workspace = true
 engine.workspace = true
 ctrlc.workspace = true
+# Its log file (and the journal, through standard error).
+logging.workspace = true
+log.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

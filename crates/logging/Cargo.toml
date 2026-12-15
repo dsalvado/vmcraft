@@ -1,0 +1,23 @@
+[package]
+name = "logging"
+description = "The programs' own log: craft's log file and crash log in the user's state folder, at debug level for vmcraft's crates, with the host's details and a note when the previous run ended unexpectedly."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+layer = "low"
+
+[dependencies]
+vm-core.workspace = true
+log.workspace = true
+craft-platform.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

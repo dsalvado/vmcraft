@@ -271,6 +271,42 @@ needs them):
 - Host shutdown (M6.2): decided 12 Dec 2026: running VMs are shut down cleanly (ACPI
   power button, then forced off after a timeout). No suspend at host shutdown.
 
+## Logging and the console's device bar (before M7.3; decided 15 Dec 2026)
+
+Asked for by the user on 15 Dec 2026, done before M7.3. vmcraft keeps a log of its own
+(at debug level for now: information, warnings, errors and crashes) and a log per VM in
+the VM's folder, detailed enough to analyse a problem afterwards (start and end times, the
+host's processor, QEMU's version and command line, every device attached, what happened
+while it ran, how it ended). A log viewer in the app colours each entry by level so errors
+and crashes stand out; the console screen's bar opens it. The console gets a device bar
+along its bottom edge, in the manner of other VM software's: one icon per kind of device
+showing the running VM's state, with quick actions (eject or change the CD/DVD image,
+connect USB devices, ...).
+
+Decided 15 Dec 2026:
+
+- The device bar's icons are vmcraft's own: craft-libs' icons where one fits, original
+  drawings (in `assets/`, listed in `ATTRIBUTION.md`) for the rest. Never another
+  product's icons: VirtualBox's are Oracle's GPL artwork, and the clean-room and branding
+  rules forbid them.
+- HW.1 (CD/DVD) moves here from Hardware editing, so the bar's CD/DVD menu works.
+- A VM's logs stay behind when it is moved to another host (M7.3): they describe this
+  host. The moved VM starts a fresh log on the other host.
+- Logs never hold secrets (passwords, keys, tokens): values that carry one are written
+  as `[hidden]`, and tests check it.
+
+| Id | Task | Depends on |
+| --- | --- | --- |
+| LOG.1 | The app's log: the `log` facade (already used by egui, wgpu and winit) in the engine, agent and programs, written by craft-libs' logger (`craft_platform::logs`, as the other Craft apps) to the user's state folder (`~/.local/state/<app>/logs/`, one file per program: desktop, agent, CLI). Debug level for vmcraft's crates by default for now, warnings for libraries; `RUST_LOG` changes it. A panic is written to the log and to a crash log with its backtrace; a run that ended without closing its log is reported at the next start. The agent's lines still go to its standard error too (the systemd journal). Done 15 Dec 2026 (`logging` crate: each start moves the previous log to `.1.log` and `.2.log`, a log stops growing at 16 MiB, the folder is private (0700); each command is logged with its arguments' names, never their values, polled reads at trace level; jobs, VM starts and stops at info; the host's OS, kernel, processor, memory and KVM in each log's opening lines; `vmcraft-netd` runs as root under systemd and keeps to the journal). | M0 |
+| LOG.2 | The VM's log: `Logs/vm.log` in the VM's folder, one per start, the last four kept (`vm.log`, `vm.1.log` to `vm.3.log`). Each run writes: start time, vmcraft's build, the host (OS, kernel, processor model, cores and virtualization features, KVM, memory), QEMU's version and path, the machine type and firmware, every device (processors, memory, disks with format, size, bus and Report as SSD, CD/DVD images, adapters with network and MAC, USB, shared folders, display, TPM), QEMU's command line with secrets hidden, then QMP events and the commands run on the VM with their times, QEMU's and its helpers' (swtpm, virtiofsd) error output, how it ended (shut down, powered off, QEMU's exit status or signal) and the end time and running time. Logs are not bundle content: verify, clone and move leave them out. | LOG.1 |
+| LOG.3 | Log commands: `log.read` (the app's log) and `vm.log` (a VM's, current or an earlier run) give parsed entries (time, level, source, message) with a level filter, a search and paging; `log.folder` and `vm.log-folder` give the folder. Log files are read as hostile (size caps, invalid UTF-8 kept readable, malformed lines shown as they are). | LOG.1, LOG.2 |
+| LOG.4 | Log viewer: a window listing entries coloured by level (crashes and errors in red with an icon, warnings in amber, information plain, debug faint), level filters, search, Next Error, the run to show (current or earlier), copy of selected lines and Open Folder. View Log in the console screen's bar opens the VM's log; Help > View Log opens the app's. | LOG.3 |
+| HW.1 | CD/DVD (moved here from Hardware editing): `vm.cdrom` puts an ISO in a drive or ejects it (shut down: in the spec; running: QMP `blockdev-change-medium` and `eject`, the guest seeing the change), and adds or removes a drive while shut down. Boot order follows. Settings' CD/DVD gets Browse and Eject. | M0 |
+| LOG.5 | The console's device bar: icons along the console's bottom edge for hard disks (activity from QMP's block statistics), CD/DVD (image shown; Choose Image, Eject), network adapters (network and link; Connect or Disconnect the cable through QMP `set_link`, a new `vm.link` command), USB (devices; connect and disconnect, M6), shared folders, display (scale, full screen), keyboard and mouse capture, processor (KVM or emulation) and the log. Each icon's tooltip gives the details; its menu holds the quick actions, all through commands. vmcraft's own icons (above). | LOG.4, HW.1 |
+| LOG.6 | Real tests: a VM started, its CD/DVD changed and ejected while running, its cable disconnected and connected, then shut down, with its log holding each step, the host and device details and no secret; a forced QEMU exit recorded as such; the viewer finding the error. | LOG.1 to LOG.5 |
+
+Order: LOG.1 to LOG.4, then HW.1, then LOG.5 and LOG.6; M7.3 after.
+
 ## M7: moves and interchange (about 2 developer-months)
 
 Shut-down VMs move between hosts as a package file, and VMs come in from and go out to
@@ -303,7 +339,7 @@ change the ISO, add a disk and add adapters; done after M7, before M8.
 
 | Task | What | Needs |
 | --- | --- | --- |
-| HW.1 | CD/DVD: `vm.cdrom` puts an ISO in a drive or ejects it (shut down: in the spec; running: QMP `blockdev-change-medium` and eject, the guest seeing the change), and adds or removes a drive while shut down. Boot order follows. | M0 |
+| HW.1 | CD/DVD: moved to "Logging and the console's device bar" on 15 Dec 2026, so the console's device bar can eject and change images. | M0 |
 | HW.2 | Disks: `vm.disk-add` (a new qcow2 of a size, or a copy of an existing image; bus; Report as SSD and discard) and `vm.disk-remove` (keeping or deleting the file) while shut down; `vm.disk-grow`. Snapshots and linked clones are respected (no removing a disk a snapshot needs). | M1 |
 | HW.3 | Network adapters: `vm.nic-add` (model, MAC made or given, network: its own NAT, a host-only, NAT, bridged or private network) and `vm.nic-remove`, while shut down. | M2 |
 | HW.4 | Memory and processors: `vm.set-memory` and `vm.set-cpus` (and CPU model) while shut down, checked against the host. | M0 |

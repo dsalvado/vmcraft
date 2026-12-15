@@ -77,10 +77,19 @@ mod app {
                 return ExitCode::from(2);
             }
         }
+        // Its records also go to standard error, so the journal has them.
+        let _log = logging::start(
+            logging::Program {
+                name: PROGRAM,
+                version: env!("CARGO_PKG_VERSION"),
+                stderr: true,
+            },
+            logging::folder().as_deref(),
+        );
         match run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(problem) => {
-                eprintln!("{PROGRAM}: {problem}");
+                log::error!("{problem}");
                 ExitCode::FAILURE
             }
         }
@@ -104,10 +113,10 @@ mod app {
             .map_err(|e| format!("can't watch for SIGTERM: {e}"))?;
 
         if host.qemu_x86_64.is_none() {
-            eprintln!("{PROGRAM}: QEMU is not installed; VMs can't start until it is");
+            log::warn!("QEMU is not installed; VMs can't start until it is");
         }
-        eprintln!("{PROGRAM}: listening on {}", socket.display());
-        eprintln!("{PROGRAM}: REST API on {}", api_socket.display());
+        log::info!("listening on {}", socket.display());
+        log::info!("REST API on {}", api_socket.display());
         let server = Server::new(Engine::new(host));
         // VMs that start with the host start in the background, so the sockets serve
         // at once; the thread ends when they have started or the agent stops.
@@ -117,7 +126,7 @@ mod app {
                 .name("agent-autostart".into())
                 .spawn(move || {
                     agent::autostart::start_all(&server, &stop, &mut |line| {
-                        eprintln!("{PROGRAM}: {line}");
+                        log::info!("{line}");
                     });
                 })
                 .map_err(|e| format!("can't start VMs with the host: {e}"))?
@@ -129,7 +138,7 @@ mod app {
                 .name("agent-usb".into())
                 .spawn(move || {
                     agent::usb_watch::watch(&server, &stop, &mut |line| {
-                        eprintln!("{PROGRAM}: {line}");
+                        log::info!("{line}");
                     });
                 })
                 .map_err(|e| format!("can't watch USB devices: {e}"))?
@@ -149,12 +158,12 @@ mod app {
 
         let running = server.engine().running_count();
         if running > 0 {
-            eprintln!("{PROGRAM}: stopping; asking {running} VM(s) to shut down");
+            log::info!("stopping; asking {running} VM(s) to shut down");
         }
         server.engine().shut_down_all(SHUTDOWN_GRACE);
         let _ = std::fs::remove_file(&socket);
         let _ = std::fs::remove_file(&api_socket);
-        eprintln!("{PROGRAM}: stopped");
+        log::info!("stopped");
         Ok(())
     }
 

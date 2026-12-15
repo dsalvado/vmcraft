@@ -57,6 +57,15 @@ fn main() -> ExitCode {
         println!("{}\n{}", BUILD.short(), BUILD.report());
         return ExitCode::SUCCESS;
     }
+    let _log = logging::start(
+        logging::Program {
+            name: env!("CARGO_BIN_NAME"),
+            version: env!("CARGO_PKG_VERSION"),
+            stderr: false,
+        },
+        logging::folder().as_deref(),
+    );
+    log::info!("build: {}", BUILD.report().replace('\n', ", "));
     let spec = AppSpec::new(
         vm_core::branding::APP_ID,
         vm_core::branding::DISPLAY_NAME,
@@ -72,6 +81,7 @@ fn main() -> ExitCode {
     }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            log::error!("the window couldn't run: {error}");
             eprintln!("{}", BUILD.short());
             eprintln!("{}: {error}", vm_core::branding::DISPLAY_NAME);
             ExitCode::FAILURE

@@ -213,6 +213,32 @@ impl Registry {
     /// Jobs whose work is through get their last step first ([`Engine::settle_jobs`]),
     /// and a command that would change a VM a job is working on is refused.
     pub fn run(&self, engine: &mut Engine, id: &str, arguments: &Map<String, Value>) -> Output {
+        let started = std::time::Instant::now();
+        let result = self.run_unlogged(engine, id, arguments);
+        let took = started.elapsed().as_millis();
+        let call = logged_call(id, arguments);
+        match &result {
+            // The window polls these every few seconds: at debug level they'd bury the rest.
+            Ok(_) if polled(id) => log::trace!("{call}: done in {took} ms"),
+            Ok(_) => log::debug!("{call}: done in {took} ms"),
+            // The user asked for something that can't be done now: worth a line, not a warning.
+            Err(
+                error @ (CommandError::Unknown(_)
+                | CommandError::NotImplemented { .. }
+                | CommandError::BadArguments(_)
+                | CommandError::Disabled(_)),
+            ) => log::info!("{call}: refused: {error}"),
+            Err(error) => log::warn!("{call}: failed after {took} ms: {error}"),
+        }
+        result
+    }
+
+    fn run_unlogged(
+        &self,
+        engine: &mut Engine,
+        id: &str,
+        arguments: &Map<String, Value>,
+    ) -> Output {
         engine.settle_jobs();
         let command = self
             .get(id)
@@ -257,9 +283,77 @@ impl Registry {
     }
 }
 
+/// Commands that only read, which windows and scripts poll: logged at trace level when
+/// they succeed. Their failures are logged like any other.
+pub fn polled(id: &str) -> bool {
+    READS_ONLY.contains(&id)
+        || id.ends_with(".list")
+        || id.ends_with("-status")
+        || id.ends_with(".status")
+        || id == "host.info"
+}
+
+/// How a command call is logged: its id and its arguments' names, never their values,
+/// which can be passwords, keys or the user's paths (`vm.create (name, folder, iso)`).
+pub fn logged_call(id: &str, arguments: &Map<String, Value>) -> String {
+    let id: String = id.chars().take(100).collect();
+    if arguments.is_empty() {
+        return format!("command {id}");
+    }
+    let names: Vec<String> = arguments
+        .keys()
+        .take(32)
+        .map(|name| name.chars().take(40).collect())
+        .collect();
+    format!("command {id} ({})", names.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polled_reads_are_quiet_and_changes_are_not() {
+        for id in [
+            "job.list",
+            "library.list",
+            "vm.status",
+            "vm.info",
+            "host.setup-status",
+            "snapshot.list",
+        ] {
+            assert!(polled(id), "{id}");
+        }
+        for id in [
+            "vm.power-on",
+            "vm.create",
+            "vm.forget-password",
+            "snapshot.take",
+            "job.cancel",
+        ] {
+            assert!(!polled(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_logged_call_names_its_arguments_and_never_their_values() {
+        let serial = "VK7JG-NPHTM-C97JM-9MPGT-3V66T";
+        let mut arguments = json!({"bundle": "/home/a/Win.vmcraft", "password": "hunter2-secret"});
+        arguments["product-key"] = json!(serial);
+        let line = logged_call("vm.create", arguments.as_object().unwrap());
+        assert_eq!(line, "command vm.create (bundle, password, product-key)");
+        for value in ["VK7JG", "hunter2", "/home/a"] {
+            assert!(!line.contains(value), "{line}");
+        }
+        assert_eq!(logged_call("host.info", &Map::new()), "command host.info");
+        // Hostile ids and names are cut short.
+        let long = "x".repeat(10_000);
+        let mut many = Map::new();
+        for n in 0..1000 {
+            many.insert(format!("{long}{n}"), Value::Null);
+        }
+        assert!(logged_call(&long, &many).len() < 100 + 32 * 42 + 20);
+    }
     use std::collections::HashSet;
 
     fn is_kebab(text: &str) -> bool {

@@ -12,6 +12,8 @@ publish.workspace = true
 layer = "engine"
 
 [dependencies]
+# Records for the programs' log (LOG.1); the program installs the logger.
+log.workspace = true
 bundle.workspace = true
 release-verify.workspace = true
 qmp.workspace = true

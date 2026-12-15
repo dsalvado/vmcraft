@@ -290,6 +290,7 @@ mod engine_state {
         }
 
         pub(crate) fn insert_running(&mut self, id: Uuid, vm: RunningVm) {
+            log::info!("VM {id} is running ({})", vm.runtime_dir().display());
             self.running.insert(id, vm);
         }
 
@@ -327,6 +328,7 @@ mod engine_state {
                 .filter_map(|(id, vm)| vm.has_exited().then_some(*id))
                 .collect();
             for id in &exited {
+                log::info!("VM {id} stopped: its QEMU exited");
                 self.running.remove(id);
             }
             let in_use: HashSet<String> = self

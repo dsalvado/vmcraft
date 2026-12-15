@@ -18,6 +18,8 @@ name = "vmcraft-cli"
 path = "src/main.rs"
 
 [dependencies]
+# Its log file, for commands that run in this process.
+logging.workspace = true
 agent.workspace = true
 engine.workspace = true
 vm-core.workspace = true

@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs), `package` (move packages) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs), `package` (move packages), `logging` (the programs' log, on craft-libs' logger) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
@@ -1155,6 +1155,34 @@ try the lock without waiting: if they can't get it, the VM is running elsewhere,
 they report that instead of "stopped" and refuse to control it (QMP serves one client).
 They never probe the QMP socket: QEMU accepts nothing while its client is connected, so
 probes fill the listen queue and a later `connect` blocks.
+
+## Logs (LOG.1)
+
+The engine and programs write records through the `log` facade; only the programs
+install a logger, through `logging::start` (craft-libs' `craft_platform::logs`, as the
+other Craft apps). Each program has its own file in `~/.local/state/vmcraft/logs/`
+(`$XDG_STATE_HOME` when set; the folder is made 0700): `vmcraft.log` (desktop),
+`vmcraft-agent.log` (also on standard error, so the journal has it) and
+`vmcraft-cli.log` (only for commands, which may run a VM in the CLI's process). Each start
+moves the previous log to `.1.log` and that to `.2.log`; a second instance writes
+`<program>-<pid>.log` instead; a log stops growing at 16 MiB. craft's crash hook writes a
+panic to the log and, with a backtrace, to `crash-<day>.log`. `vmcraft-netd` runs as
+root under systemd and keeps to the journal.
+
+The filter is `logging::default_filter()`: debug for every vmcraft crate (a test checks
+the list against the workspace) and the `vmcraft*` programs, warning for libraries;
+`RUST_LOG` replaces it. Each run's log opens with `log opened: <program> <version>,
+process <pid>` and the host's facts (`logging::host::Facts`: OS, kernel, processor,
+threads, VT-x or AMD-V, memory, KVM), and ends with `log closed: ... stopped after <time>`
+when the program ends normally; a start that rotates finds a previous log opened and never
+closed and warns that the run ended unexpectedly.
+
+`Registry::run` logs every command as `logged_call(id, arguments)`: the id and its
+arguments' names, never their values (passwords, keys, the user's paths), with the time
+it took. Success is debug, or trace for polled reads (`polled`: `READS_ONLY`, `*.list`,
+`*-status`, `*.status`, `host.info`); refusals (unknown, not implemented, bad arguments,
+disabled) are info; failures are warnings. Jobs log their start, end, failure and cancel,
+and the engine logs VMs starting and stopping, at info.
 
 ## Command line
 
