@@ -59,6 +59,10 @@ pub const INSTALL_FILE: &str = "install/windows.json";
 /// for their first start.
 pub const GENERALIZE_FILE: &str = "install/generalize.json";
 
+/// The VM's own logs, one per run (`vm.log`, then `vm.1.log` ...). Not bundle content:
+/// [`Bundle::verify_files`] doesn't list them, so a clone or a move leaves them behind.
+pub const LOGS_DIR: &str = "Logs";
+
 /// A suspended VM's saved state: QEMU's memory and device state, then the record that
 /// makes it count, written last.
 pub const SUSPEND_MEMORY_FILE: &str = "suspend/memory.state";
@@ -346,6 +350,11 @@ impl Bundle {
             .map_err(|e| io_error(&temporary, &e))?;
         fs::rename(&temporary, &path).map_err(|e| io_error(&path, &e))?;
         Ok(())
+    }
+
+    /// The folder of the VM's logs ([`LOGS_DIR`]).
+    pub fn logs_dir(&self) -> PathBuf {
+        self.root.join(LOGS_DIR)
     }
 
     /// The swtpm state folder, if the VM has a TPM.

@@ -27,6 +27,10 @@ use craft_platform::logs::{AppLogger, Filter, LogNames, crash};
 
 pub mod host;
 
+/// The line format every vmcraft log uses (`<time> <LEVEL> [<thread>] <target>: <message>`)
+/// and its UTC timestamp, so one reader reads the programs' logs and the VMs'.
+pub use craft_platform::logs::{format_line, timestamp};
+
 /// Every crate of vmcraft's, by the name its log records carry (`-` written `_`). The
 /// programs' own records carry their binary's name, which [`PROGRAMS`] covers.
 pub const CRATES: &[&str] = &[

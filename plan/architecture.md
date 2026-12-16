@@ -1166,7 +1166,7 @@ they report that instead of "stopped" and refuse to control it (QMP serves one c
 They never probe the QMP socket: QEMU accepts nothing while its client is connected, so
 probes fill the listen queue and a later `connect` blocks.
 
-## Logs (LOG.1)
+## Logs (LOG.1, LOG.2)
 
 The engine and programs write records through the `log` facade; only the programs
 install a logger, through `logging::start` (craft-libs' `craft_platform::logs`, as the
@@ -1193,6 +1193,21 @@ it took. Success is debug, or trace for polled reads (`polled`: `READS_ONLY`, `*
 `*-status`, `*.status`, `host.info`); refusals (unknown, not implemented, bad arguments,
 disabled) are info; failures are warnings. Jobs log their start, end, failure and cancel,
 and the engine logs VMs starting and stopping, at info.
+
+Each VM also has its own log, `Logs/vm.log` in its folder (`bundle::LOGS_DIR`; 0700,
+files 0600), written by `engine::vm_log::VmLog` rather than the `log` facade, in the
+same line format (`logging::format_line`, thread `vm`, target `vmcraft`, `event`,
+`command` or the helper's name). `launcher::launch` opens it (moving earlier runs to
+`vm.1.log` to `vm.3.log`) once QEMU's arguments are built and writes `vm_log::header`: the
+host, QEMU, machine and every device, then the command line with `hide_secrets`. The
+`RunningVm` holds it: `record_events` reads QMP events without waiting
+(`qmp::Client::poll_events`) and is called by `Engine::reap_exited` and before the VM is
+stopped; `Registry::run` sends each finished command that names a `bundle` to
+`Engine::log_to_vm`. When the `RunningVm` is dropped it ends the log with the tail of
+the runtime folder's `qemu.log`, `swtpm.log` and `virtiofs-*.log` (each line at a level
+read from its words), QEMU's exit (`vm_log::ending`) and the running time. A run's log
+stops at 8 MiB. `Logs/` is not bundle content: `verify_files` lists only known files, so
+verify, clone and move leave it out.
 
 ## Command line
 

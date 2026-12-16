@@ -159,6 +159,10 @@ pub struct RunningVm {
     clock: Option<crate::clock::ClockSync>,
     /// The host's USB devices given to the VM ([`crate::usb_attach`]).
     usb: Vec<AttachedUsb>,
+    /// The VM's own log for this run ([`crate::vm_log`]); `Drop` writes its end.
+    log: crate::vm_log::VmLog,
+    /// The VM's folder, for finding the running VM a command names.
+    root: PathBuf,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
@@ -388,7 +392,7 @@ fn launch(
 
     // A linked clone's chains go on into its template's bundle.
     let disk_chains = crate::linked::full_chains(bundle, &host.library)?;
-    let disk_ssd = spec
+    let disk_ssd: Vec<bool> = spec
         .disks
         .iter()
         .zip(&disk_chains)
@@ -402,6 +406,9 @@ fn launch(
                 .unwrap_or(false),
         })
         .collect();
+    let chosen_firmware = firmware;
+    let ssd_reported = disk_ssd.clone();
+    let accel = host.accel_for(spec.arch);
     let args = cmdline::qemu_args(&Launch {
         spec,
         disk_chains,
@@ -425,11 +432,28 @@ fn launch(
         qemu_version: host.qemu_version,
         dbus_display: host.dbus_display,
         audio: host.audio,
-        accel: host.accel_for(spec.arch),
+        accel,
         sandbox: host.sandbox,
         incoming,
         virtiofs_sockets,
     })?;
+
+    // The run's own log in the VM's folder, opened before QEMU starts so a start that
+    // fails is in it too.
+    let mut vm_log = crate::vm_log::VmLog::open(bundle.root());
+    crate::vm_log::header(
+        &mut vm_log,
+        &crate::vm_log::Start {
+            bundle,
+            host,
+            qemu: qemu_program,
+            args: &args,
+            incoming,
+            firmware: chosen_firmware,
+            disk_ssd: &ssd_reported,
+            accel,
+        },
+    );
 
     let qemu_log = runtime_dir.join("qemu.log");
     let log = File::create(&qemu_log).map_err(|e| io(&qemu_log, &e))?;
@@ -456,13 +480,34 @@ fn launch(
             message: e.to_string(),
         });
     drop(devices);
-    let mut qemu = qemu?;
+    let mut qemu = match qemu {
+        Ok(qemu) => qemu,
+        Err(e) => {
+            vm_log.write(
+                log::Level::Error,
+                crate::vm_log::Source::Vmcraft,
+                &format!("the start failed: {e}"),
+            );
+            return Err(e);
+        }
+    };
+    vm_log.write(
+        log::Level::Info,
+        crate::vm_log::Source::Vmcraft,
+        &format!("QEMU started (process {})", qemu.id()),
+    );
 
     let qmp = match connect_qmp(&mut qemu, &qmp_socket, &qemu_log) {
         Ok(qmp) => qmp,
         Err(e) => {
             let _ = qemu.kill();
-            let _ = qemu.wait();
+            let status = qemu.wait().ok();
+            vm_log.write(
+                log::Level::Error,
+                crate::vm_log::Source::Vmcraft,
+                &format!("the start failed: {e}"),
+            );
+            end_log(&mut vm_log, &runtime_dir, status);
             return Err(e);
         }
     };
@@ -492,11 +537,79 @@ fn launch(
         networks: named_networks(spec),
         connect_forwards: Vec::new(),
         dbus_display: host.dbus_display,
+        log: vm_log,
+        root: bundle.root().to_path_buf(),
         _lock: lock,
     })
 }
 
+/// The end of a run's log: its helpers' error output, how QEMU ended and the running
+/// time. The runtime folder still holds the helpers' output files.
+fn end_log(log: &mut crate::vm_log::VmLog, runtime_dir: &Path, status: Option<ExitStatus>) {
+    use crate::vm_log::{Source, output_level, tail};
+    let mut outputs = vec![("qemu", runtime_dir.join("qemu.log"))];
+    outputs.push(("swtpm", runtime_dir.join("swtpm.log")));
+    if let Ok(entries) = fs::read_dir(runtime_dir) {
+        let mut shares: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("virtiofs-") && name.ends_with(".log"))
+            })
+            .collect();
+        shares.sort();
+        outputs.extend(shares.into_iter().map(|path| ("virtiofsd", path)));
+    }
+    for (program, path) in outputs {
+        let Some(text) = tail(&path) else {
+            continue;
+        };
+        log.write(
+            log::Level::Info,
+            Source::Vmcraft,
+            &format!("{program}'s error output:"),
+        );
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            log.write(output_level(line), Source::Program(program), line);
+        }
+    }
+    let (level, words) = crate::vm_log::ending(status);
+    log.write(level, Source::Vmcraft, &words);
+    let seconds = log.running_time().as_secs();
+    log.write(
+        log::Level::Info,
+        Source::Vmcraft,
+        &format!("stopped after {}", logging::running_time(seconds)),
+    );
+}
+
 impl RunningVm {
+    /// Writes QEMU's events since the last call to the VM's log, with QEMU's own times.
+    /// Never waits: called by the engine's reaper and before the VM goes.
+    pub fn record_events(&mut self) {
+        let Ok(events) = self.qmp.poll_events() else {
+            return;
+        };
+        for event in events {
+            let (level, text) = crate::vm_log::event(&event.name, &event.data);
+            let at = crate::vm_log::event_time(event.seconds, event.microseconds);
+            self.log
+                .write_at(at, level, crate::vm_log::Source::Event, &text);
+        }
+    }
+
+    /// Writes a line to the VM's log.
+    pub fn log(&mut self, level: log::Level, source: crate::vm_log::Source, text: &str) {
+        self.log.write(level, source, text);
+    }
+
+    /// The VM's folder.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// A new peer-to-peer D-Bus connection to QEMU's display, for a console: vmcraft
     /// makes a socket pair, hands QEMU one end over QMP (`getfd`, then `add_client`
     /// with `@dbus-display`) and returns the other. Each call gives a connection of its
@@ -991,10 +1104,18 @@ impl RunningVm {
 
 impl Drop for RunningVm {
     fn drop(&mut self) {
+        self.record_events();
         if matches!(self.qemu.try_wait(), Ok(None)) {
+            self.log.write(
+                log::Level::Warn,
+                crate::vm_log::Source::Vmcraft,
+                "QEMU was still running: vmcraft ends it",
+            );
             let _ = self.qemu.kill();
             let _ = self.qemu.wait();
         }
+        let status = self.qemu.try_wait().ok().flatten();
+        end_log(&mut self.log, &self.runtime_dir, status);
         if let Some(mut swtpm) = self.swtpm.take()
             && matches!(swtpm.try_wait(), Ok(None))
         {

@@ -2513,6 +2513,7 @@ dependencies = [
  "dhcp",
  "iso",
  "log",
+ "logging",
  "lzma-rs",
  "net",
  "netd",

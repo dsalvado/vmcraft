@@ -158,6 +158,64 @@ fn a_graceful_shutdown_request_reaches_the_guest() {
     vm.power_off().unwrap();
 }
 
+/// The VM's own log (LOG.2): the header with the host and devices, QEMU's events with
+/// their times while it runs, and how it ended.
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_run_is_told_in_the_vms_own_log() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+        }),
+    );
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    // The power button: QEMU sends POWERDOWN, which nothing in this disk answers.
+    vm.request_shutdown().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    vm.record_events();
+    vm.power_off().unwrap();
+
+    let logs = bundle.root().join(bundle::LOGS_DIR);
+    let text = std::fs::read_to_string(logs.join("vm.log")).unwrap();
+    for words in [
+        "INFO  [vm] vmcraft: VM ",
+        "vmcraft: host: ",
+        "vmcraft: QEMU: ",
+        "vmcraft: firmware: BIOS; TPM: off",
+        "vmcraft: disk disk0: disks/disk0.qcow2 (qcow2, 64.0 MiB, ",
+        "vmcraft: network adapter ",
+        "DEBUG [vm] vmcraft: command line: ",
+        "vmcraft: QEMU started (process ",
+        "INFO  [vm] event: POWERDOWN",
+        "vmcraft: QEMU exited normally (status 0)",
+        "vmcraft: stopped after ",
+    ] {
+        assert!(text.contains(words), "no {words:?} in\n{text}");
+    }
+    // The next start keeps this run as vm.1.log.
+    let vm = launcher::start(&bundle, &host).unwrap();
+    drop(vm);
+    assert!(logs.join("vm.1.log").exists());
+    let text = std::fs::read_to_string(logs.join("vm.log")).unwrap();
+    assert!(
+        text.contains("QEMU was still running: vmcraft ends it"),
+        "{text}"
+    );
+    assert!(text.contains("signal 9"), "{text}");
+    // Logs are no bundle content.
+    assert!(
+        bundle
+            .verify_files()
+            .unwrap()
+            .iter()
+            .all(|f| !f.as_str().starts_with(bundle::LOGS_DIR))
+    );
+}
+
 #[test]
 #[ignore = "needs QEMU; run with --ignored"]
 fn qemu_errors_are_reported_with_its_log() {
@@ -176,6 +234,16 @@ fn qemu_errors_are_reported_with_its_log() {
     assert!(
         std::fs::read_dir(dir.path().join("run")).unwrap().count() <= 1,
         "nothing but the VM's runtime folder"
+    );
+    // The VM's log says so, with QEMU's own words as an error.
+    let text =
+        std::fs::read_to_string(bundle.root().join(bundle::LOGS_DIR).join("vm.log")).unwrap();
+    assert!(text.contains("vmcraft: the start failed: "), "{text}");
+    assert!(text.contains("vmcraft: qemu's error output:"), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.contains(" [vm] qemu: ") && line.contains("no-such-cpu")),
+        "{text}"
     );
 }
 

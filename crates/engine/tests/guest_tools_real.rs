@@ -562,10 +562,14 @@ fn from_catalog(os: &str, name: &str, memory_mib: u32, limit: Duration) -> Optio
     Some(lab)
 }
 
-/// Waits for the tools badge to read `installed` at vmcraft's version.
+/// Waits for the tools badge to read `installed` at vmcraft's version. `install.sh` starts
+/// the guest agent before it writes its marker, so the agent can answer a moment before
+/// the tools disk's version is there: wait for both.
 fn until_installed(lab: &mut Lab, limit: Duration) {
     let tools = lab
-        .until("vm.tools", limit, |said| said["state"] == "installed")
+        .until("vm.tools", limit, |said| {
+            said["state"] == "installed" && said["tools_version"].is_string()
+        })
         .unwrap_or_else(|said| panic!("never installed: {said}"));
     assert_eq!(
         tools["tools_version"],

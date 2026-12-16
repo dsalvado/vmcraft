@@ -133,6 +133,47 @@ fn next_event_waits_for_one() {
     fake.join().unwrap();
 }
 
+/// A log follows the VM between commands: events are taken without waiting, a line
+/// still arriving waits for the next poll, and commands still work after.
+#[test]
+fn polled_events_come_without_waiting() {
+    let (ready, go) = std::sync::mpsc::channel::<()>();
+    let (sent, wait) = std::sync::mpsc::channel::<()>();
+    let (mut client, fake) = connected(move |f| {
+        go.recv().unwrap();
+        f.send(r#"{"event": "RESET", "data": {"guest": true}, "timestamp": {"seconds": 5, "microseconds": 0}}"#);
+        // Half a line: the rest comes later.
+        f.writer
+            .write_all(br#"{"event": "STOP", "timesta"#)
+            .unwrap();
+        sent.send(()).unwrap();
+        go.recv().unwrap();
+        f.writer
+            .write_all(b"mp\": {\"seconds\": 6, \"microseconds\": 0}}\n")
+            .unwrap();
+        sent.send(()).unwrap();
+        let id = f.expect("stop");
+        f.send(&json!({"return": {}, "id": id}).to_string());
+    });
+    // Nothing yet: no wait, no events.
+    let started = std::time::Instant::now();
+    assert!(client.poll_events().unwrap().is_empty());
+    assert!(started.elapsed() < Duration::from_secs(1));
+
+    ready.send(()).unwrap();
+    wait.recv().unwrap();
+    let names = |events: Vec<qmp::Event>| events.into_iter().map(|e| e.name).collect::<Vec<_>>();
+    assert_eq!(names(client.poll_events().unwrap()), ["RESET"]);
+    ready.send(()).unwrap();
+    wait.recv().unwrap();
+    assert_eq!(names(client.poll_events().unwrap()), ["STOP"]);
+    // The socket is blocking again for commands.
+    client.execute(&stop {}).unwrap();
+    fake.join().unwrap();
+    // Once QEMU has gone, a poll says so.
+    assert!(matches!(client.poll_events(), Err(QmpError::Closed)));
+}
+
 #[test]
 fn refused_commands_report_qemus_reason() {
     let (mut client, fake) = connected(|f| {

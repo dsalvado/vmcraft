@@ -230,6 +230,22 @@ impl Registry {
             ) => log::info!("{call}: refused: {error}"),
             Err(error) => log::warn!("{call}: failed after {took} ms: {error}"),
         }
+        // The VM's own log has the commands run on it while it runs (not the polled
+        // reads), so its story is in one place.
+        if let Some(bundle) = arguments.get("bundle").and_then(Value::as_str)
+            && !(result.is_ok() && polled(id))
+        {
+            let (level, words) = match &result {
+                Ok(_) => (log::Level::Info, "done".to_owned()),
+                Err(error) => (log::Level::Warn, format!("failed: {error}")),
+            };
+            engine.log_to_vm(
+                std::path::Path::new(bundle),
+                level,
+                crate::vm_log::Source::Command,
+                &format!("{call}: {words}"),
+            );
+        }
         result
     }
 

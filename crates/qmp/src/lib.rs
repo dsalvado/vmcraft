@@ -126,6 +126,60 @@ impl Client<std::os::unix::net::UnixStream> {
         Self::handshake(stream)
     }
 
+    /// The events QEMU has sent and nobody took, without waiting: what is queued, and
+    /// whatever has arrived on the socket since. For a log that follows the VM between
+    /// commands. Commands run one at a time, so nothing waiting there is a reply; a late
+    /// reply to a command that timed out is dropped, as [`Client::next_event`] drops it.
+    pub fn poll_events(&mut self) -> Result<Vec<Event>, QmpError> {
+        self.check_usable()?;
+        self.stream
+            .set_nonblocking(true)
+            .map_err(|e| self.io_failure(&e))?;
+        let mut read_failure = None;
+        let mut chunk = vec![0_u8; READ_CHUNK];
+        while self.buffer.len() <= MAX_LINE {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => {
+                    read_failure = Some(QmpError::Closed);
+                    break;
+                }
+                Ok(read) => self
+                    .buffer
+                    .extend_from_slice(chunk.get(..read).unwrap_or_default()),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => {
+                    read_failure = Some(self.io_failure(&e));
+                    break;
+                }
+            }
+        }
+        self.stream
+            .set_nonblocking(false)
+            .map_err(|e| self.io_failure(&e))?;
+        // Only whole lines: a line still arriving waits for the next poll.
+        while self.buffer.contains(&b'\n') {
+            let message = self.read_message()?;
+            match classify(message)? {
+                Message::Event(event) => self.queue(event),
+                Message::Reply { id: Some(id), .. } if id < self.next_id => {}
+                Message::Reply { .. } => {
+                    return Err(self.break_with("a reply arrived with no command waiting"));
+                }
+            }
+        }
+        if let Some(failure) = read_failure {
+            if matches!(failure, QmpError::Closed) {
+                self.broken = Some("the connection closed".into());
+            }
+            // What arrived before the end is still given.
+            if self.events.is_empty() {
+                return Err(failure);
+            }
+        }
+        Ok(self.take_events())
+    }
+
     /// Runs command `name` with `fd` attached to it (`SCM_RIGHTS`), as `getfd` and
     /// `add-fd` take one: QEMU keeps its own copy, and the caller's stays open.
     pub fn execute_with_fd(

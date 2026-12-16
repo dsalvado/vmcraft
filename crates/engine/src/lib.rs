@@ -53,6 +53,7 @@ pub mod transfer;
 pub mod usb_access;
 pub mod usb_attach;
 pub mod virtiofs;
+pub mod vm_log;
 pub mod windows_install;
 
 #[cfg(unix)]
@@ -294,6 +295,24 @@ mod engine_state {
             self.running.insert(id, vm);
         }
 
+        /// Writes `text` to the log of the running VM whose folder is `bundle`, if one
+        /// runs in this engine.
+        pub fn log_to_vm(
+            &mut self,
+            bundle: &std::path::Path,
+            level: log::Level,
+            source: crate::vm_log::Source,
+            text: &str,
+        ) {
+            let wanted = std::fs::canonicalize(bundle).ok();
+            if let Some(vm) = self.running.values_mut().find(|vm| {
+                let root = std::fs::canonicalize(vm.root()).ok();
+                root.is_some() && root == wanted
+            }) {
+                vm.log(level, source, text);
+            }
+        }
+
         pub(crate) fn take_running(&mut self, id: &Uuid) -> Option<RunningVm> {
             self.running.remove(id)
         }
@@ -322,6 +341,10 @@ mod engine_state {
         /// Forgets VMs whose QEMU has exited (the guest shut down), returning their ids,
         /// stops switches nothing uses any more, and settles finished jobs.
         pub fn reap_exited(&mut self) -> Vec<Uuid> {
+            // Each running VM's log follows its events between commands.
+            for vm in self.running.values_mut() {
+                vm.record_events();
+            }
             let exited: Vec<Uuid> = self
                 .running
                 .iter_mut()
