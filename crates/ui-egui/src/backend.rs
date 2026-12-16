@@ -88,6 +88,8 @@ pub enum PickFor {
     ShareFolder,
     /// VM Settings' disc image for a CD/DVD drive.
     CdromImage,
+    /// The console's device bar: a disc image for a CD/DVD drive.
+    BarImage,
 }
 
 /// What kind of path a dialog picks.

@@ -163,6 +163,10 @@ pub struct RunningVm {
     clock: Option<crate::clock::ClockSync>,
     /// The host's USB devices given to the VM ([`crate::usb_attach`]).
     usb: Vec<AttachedUsb>,
+    /// How QEMU runs the guest: KVM or emulation.
+    accel: cmdline::Accel,
+    /// The adapters whose cable is pulled out ([`RunningVm::set_link`]), by id.
+    links_down: Vec<String>,
     /// The VM's own log for this run ([`crate::vm_log`]); `Drop` writes its end.
     log: crate::vm_log::VmLog,
     /// The VM's folder, for finding the running VM a command names.
@@ -170,6 +174,15 @@ pub struct RunningVm {
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
     /// `Drop` has removed the runtime folder.
     _lock: File,
+}
+
+/// One disk's or drive's reads and writes since QEMU started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockStats {
+    /// The device's id: a disk's or drive's id in the spec.
+    pub id: String,
+    pub read_bytes: u64,
+    pub written_bytes: u64,
 }
 
 /// A host USB device the VM has: QEMU's `usb-host` device on the VM's USB controller,
@@ -536,6 +549,8 @@ fn launch(
         tools_seen: None,
         clock: None,
         usb: Vec::new(),
+        accel,
+        links_down: Vec::new(),
         runtime_dir,
         disk_nodes,
         networks: named_networks(spec),
@@ -936,6 +951,60 @@ impl RunningVm {
     pub fn eject_tools(&mut self) -> Result<(), LaunchError> {
         self.tools_media()?;
         self.eject_drive(cmdline::TOOLS_DRIVE)
+    }
+
+    /// How QEMU runs the guest.
+    pub fn accel(&self) -> cmdline::Accel {
+        self.accel
+    }
+
+    /// Plugs adapter `nic`'s cable in (`up`) or pulls it out (QMP `set_link`): the guest
+    /// sees its link go up or down, as with a real cable.
+    pub fn set_link(&mut self, nic: &str, up: bool) -> Result<(), LaunchError> {
+        self.qmp
+            .execute_raw("set_link", serde_json::json!({"name": nic, "up": up}))?;
+        self.links_down.retain(|down| down != nic);
+        if !up {
+            self.links_down.push(nic.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Whether adapter `nic`'s cable is plugged in (as it is at each start).
+    pub fn link_up(&self, nic: &str) -> bool {
+        !self.links_down.iter().any(|down| down == nic)
+    }
+
+    /// The bytes each disk and drive has read and written since QEMU started, by device
+    /// id, from QMP `query-blockstats`. QEMU's answer is hostile: entries that aren't
+    /// read as expected are left out.
+    pub fn block_stats(&mut self) -> Result<Vec<BlockStats>, LaunchError> {
+        let answer = self.qmp.execute_raw(
+            "query-blockstats",
+            serde_json::json!({"query-nodes": false}),
+        )?;
+        Ok(answer
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(64)
+            .filter_map(|entry| {
+                let qdev = entry.get("qdev")?.as_str()?;
+                let id = qdev
+                    .trim_end_matches("/virtio-backend")
+                    .rsplit('/')
+                    .next()?
+                    .chars()
+                    .take(64)
+                    .collect::<String>();
+                let stats = entry.get("stats")?;
+                Some(BlockStats {
+                    id,
+                    read_bytes: stats.get("rd_bytes")?.as_u64()?,
+                    written_bytes: stats.get("wr_bytes")?.as_u64()?,
+                })
+            })
+            .collect())
     }
 
     /// What is in CD/DVD drive `drive` (its device id): an image's path, or `None` when

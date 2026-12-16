@@ -34,6 +34,7 @@ use crate::about::{About, BuildInfo};
 use crate::backend::{Backend, HostClipboard, PathPicker, Pick, PickFor};
 use crate::commands::{CommandInfo, Commands, Context};
 use crate::console_view::{ConsoleView, Polled, Scale};
+use crate::device_bar::{self, DeviceBar};
 use crate::serial_view::SerialView;
 
 /// What a running VM's tab shows instead of its summary.
@@ -152,6 +153,9 @@ impl VmTab {
     }
 }
 
+/// The height kept under the console for the device bar.
+const BAR_HEIGHT: f32 = 40.0;
+
 /// The main window's state.
 pub struct Vmcraft {
     backend: Box<dyn Backend>,
@@ -187,6 +191,10 @@ pub struct Vmcraft {
     about_open: bool,
     /// The open log viewers: vmcraft's own and VMs' ([`crate::log_view`]).
     log_views: Vec<crate::log_view::LogViewer>,
+    /// The console's device bar, for the VM whose console shows.
+    device_bar: Option<DeviceBar>,
+    /// The VM and CD/DVD drive the device bar asked a disc image for.
+    bar_drive: Option<(String, String)>,
     /// The dialog open over the window, if any.
     dialog: Option<Open>,
     /// The Snapshot Manager comes back when the dialog opened from it finishes.
@@ -284,6 +292,8 @@ impl Vmcraft {
             about: About::new(build),
             about_open: false,
             log_views: Vec::new(),
+            device_bar: None,
+            bar_drive: None,
             dialog: None,
             back_to_manager: false,
             back_to_editor: false,
@@ -1257,6 +1267,7 @@ impl Vmcraft {
                     (PickFor::CdromImage, Some(Open::Settings(settings))) => {
                         settings.picked_cdrom_image(&path);
                     }
+                    (PickFor::BarImage, _) => self.bar_picked(&path),
                     // The dialog that asked was closed meanwhile.
                     _ => {}
                 },
@@ -1869,23 +1880,98 @@ impl Vmcraft {
         self.copies_line(ui);
         let autofit = self.autofit;
         let mut toggle = false;
-        match &mut self.console {
+        // The console fills what the device bar leaves.
+        let room = ui.available_size() - egui::vec2(0.0, BAR_HEIGHT);
+        let mut dropped = Vec::new();
+        ui.allocate_ui(room.max(egui::Vec2::ZERO), |ui| match &mut self.console {
             Some(view) => {
                 view.show(ui, scale, autofit);
                 toggle = view.take_full_screen();
-                let dropped = view.take_dropped();
-                self.drop_files(dropped);
+                dropped = view.take_dropped();
             }
             None => {
                 Text::new("Opening the console…")
                     .shade(Shade::Muted)
                     .show(ui);
             }
-        }
+        });
+        self.drop_files(dropped);
+        self.device_bar(ui);
         self.offer_host_clipboard(ui.ctx());
         if toggle {
             self.fire("view.full-screen-console");
         }
+    }
+
+    /// The device bar under the console of the VM in front: read again when due, and
+    /// its actions run.
+    fn device_bar(&mut self, ui: &mut Ui) {
+        let Some(bundle) = self.current().map(|tab| tab.bundle.clone()) else {
+            return;
+        };
+        if self
+            .device_bar
+            .as_ref()
+            .is_none_or(|bar| bar.bundle() != bundle)
+        {
+            self.device_bar = Some(DeviceBar::new(&bundle));
+        }
+        let now = ui.input(|input| input.time);
+        if let Some(bar) = &mut self.device_bar
+            && bar.due(now)
+        {
+            let answer = self.backend.run("vm.device-status", &bar.arguments());
+            bar.load(answer, now);
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(device_bar::POLL_SECS));
+        let action = self.device_bar.as_mut().and_then(|bar| bar.show(ui));
+        match action {
+            Some(device_bar::Action::Run { id, arguments }) => {
+                self.run_with(id, &arguments);
+                if let Some(bar) = &mut self.device_bar {
+                    bar.refresh();
+                }
+            }
+            Some(device_bar::Action::Fire(id)) => self.fire(id),
+            Some(device_bar::Action::PickImage(drive)) => {
+                if let Some(picker) = &mut self.picker {
+                    self.bar_drive = Some((bundle, drive));
+                    picker.ask(
+                        PickFor::BarImage,
+                        "Disc Image",
+                        Pick::File {
+                            filter: "Disc images",
+                            extensions: &["iso"],
+                        },
+                    );
+                } else {
+                    self.notes
+                        .push("Choose the disc image in the VM's settings.".into());
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Puts the disc image picked for the device bar in its drive.
+    fn bar_picked(&mut self, path: &str) {
+        let Some((bundle, drive)) = self.bar_drive.take() else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle));
+        arguments.insert("drive".into(), Value::String(drive));
+        arguments.insert("image".into(), Value::String(path.to_owned()));
+        self.run_with("vm.cdrom", &arguments);
+        if let Some(bar) = &mut self.device_bar {
+            bar.refresh();
+        }
+    }
+
+    /// The device bar under the console, once the console has shown.
+    pub fn device_bar_state(&mut self) -> Option<&mut DeviceBar> {
+        self.device_bar.as_mut()
     }
 
     fn home(&mut self, ui: &mut Ui) {

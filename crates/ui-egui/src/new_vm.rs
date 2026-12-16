@@ -421,7 +421,10 @@ impl NewVmForm {
         match purpose {
             PickFor::WizardImage => self.image = clean_path(path),
             PickFor::WizardFolder => self.folder = clean_path(path),
-            PickFor::OpenBundle | PickFor::ShareFolder | PickFor::CdromImage => {}
+            PickFor::OpenBundle
+            | PickFor::ShareFolder
+            | PickFor::CdromImage
+            | PickFor::BarImage => {}
         }
     }
 

@@ -1183,6 +1183,26 @@ it was. The tools drive goes through the same methods (`media`, by the drive's q
 Each change is written in the VM's log. Images must be readable files given by absolute
 paths.
 
+## Device bar (LOG.5)
+
+Under the console page's screen, `ui_egui::device_bar::DeviceBar` draws one icon per kind
+of device (hard disks, CD/DVD, network, USB, shared folders, display, processors) and
+View VM Log. The window keeps one bar, for the VM in front, and reads
+`vm.device-status` when it is due (once a second; at once after an action), through the
+backend like any command. `vm.device-status` (`engine::commands::devices`, a read that
+runs during jobs and is never written in the VM's log) gives the spec's devices and, for
+a running VM, QMP's `query-blockstats` bytes per disk, `query-block` media per drive,
+each adapter's cable, the USB devices given to it and the accelerator (`RunningVm::accel`).
+The disk icon lights for 1.5 s whenever the disks' total changes. Each icon opens a
+popover whose buttons answer with a `device_bar::Action`: a command to run (`vm.cdrom`,
+`vm.link`), a window command to fire (`vm.settings`, `vm.removable-devices`,
+`view.fit-console`, `view.autofit-guest`, `view.full-screen-console`, `vm.log`), or a disc
+image to pick (`PickFor::BarImage`, then `vm.cdrom`). `vm.link` uses QMP `set_link` on the
+adapter's device id; `RunningVm` remembers which cables are out, and every start plugs
+them in (an adapter set to Disconnected stays so and can't be plugged in). The disc, USB
+plug and processor icons are `DeviceGlyph`, painted in code for vmcraft (ATTRIBUTION.md);
+the rest are craft's catalogue icons.
+
 ## Logs (LOG.1 to LOG.4)
 
 The engine and programs write records through the `log` facade; only the programs

@@ -9,6 +9,15 @@ missing from this list.
 | --- | --- | --- |
 | (none yet) | | |
 
+## Drawn in code
+
+Icons drawn by vmcraft's own code rather than kept as files:
+
+| What | Source | Licence |
+| --- | --- | --- |
+| The console device bar's disc, USB plug and processor icons (`crates/ui-egui/src/device_bar.rs`, `DeviceGlyph`) | Original drawings for vmcraft (no other product's icons were used or traced) | MIT OR Apache-2.0 |
+| The device bar's other icons (drive, network, unlink, folder, monitor, list) | craft-libs' icon catalogue | craft-libs' licence (MIT OR Apache-2.0) |
+
 ## Bundled through dependencies
 
 Not files under `assets/`, but built into the app through libraries it uses:

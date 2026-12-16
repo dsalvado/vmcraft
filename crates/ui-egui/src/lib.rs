@@ -8,6 +8,7 @@ pub mod commands;
 pub mod console_input;
 pub mod console_view;
 pub mod copies;
+pub mod device_bar;
 pub mod devices;
 pub mod dialogs;
 pub mod editor;
