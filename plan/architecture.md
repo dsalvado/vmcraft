@@ -1183,6 +1183,17 @@ it was. The tools drive goes through the same methods (`media`, by the drive's q
 Each change is written in the VM's log. Images must be readable files given by absolute
 paths.
 
+## Memory and processors (HW.4)
+
+`engine::commands::hardware` has `vm.set-memory` and `vm.set-cpus` (with an optional CPU
+model: `host` or an x86-64 level). Both need the VM shut down and not a template
+(`network::when_changeable`), check against this computer through `logging::host::Facts`
+(refused past its memory or logical processors, a warning past half its memory), and
+save the spec. A VM's own log covers runs only, so the change goes to the app's log; the
+next start's log shows the new values in its command line. Snapshots keep the settings
+they were taken with, so returning to one restores the memory its saved state needs.
+Settings' Hardware page has Memory and Processors panes in place of their read-outs.
+
 ## Device bar (LOG.5)
 
 Under the console page's screen, `ui_egui::device_bar::DeviceBar` draws one icon per kind

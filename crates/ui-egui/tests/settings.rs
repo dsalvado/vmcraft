@@ -135,7 +135,7 @@ fn an_adapter_moves_between_networks_and_gets_forwards() {
     ] {
         assert!(labels.iter().any(|l| l == label), "{label} in {labels:?}");
     }
-    assert_eq!(opened.pane(), Some(Pane::Readout(0)), "memory comes first");
+    assert_eq!(opened.pane(), Some(Pane::Memory), "memory comes first");
     show_pane(&app, Pane::Adapter(0));
     let fixture = {
         let input = app.borrow_mut().command_input();
@@ -419,4 +419,54 @@ fn a_cd_dvd_drive_takes_a_disc_ejects_it_and_goes() {
 
     act(&app, |_| {}, NetworkSettings::remove_cdrom);
     assert!(settings(&app).cdroms.iter().all(|c| c.id != drive));
+}
+
+/// Memory and processors change from their panes while the VM is shut down (HW.4), and
+/// Settings comes back on the same pane showing the new values.
+#[test]
+fn memory_and_processors_change_from_settings() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    show_pane(&app, Pane::Memory);
+    {
+        let input = app.borrow_mut().command_input();
+        let shown = Rc::clone(&app);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+        fixture
+            .commands(input)
+            .room(Vec2::new(1400.0, 1000.0))
+            .idle(6);
+        for label in ["Memory (MiB)", "4 GiB", "Apply"] {
+            assert!(fixture.by_label(label).is_some(), "{label} is shown");
+        }
+    }
+    // Junk is refused with why.
+    let mut junk = settings(&app);
+    junk.memory_text = "lots".into();
+    assert!(junk.set_memory().unwrap_err().contains("whole number"));
+
+    act(
+        &app,
+        |s| s.memory_text = "4096".into(),
+        NetworkSettings::set_memory,
+    );
+    let back = settings(&app);
+    assert_eq!(back.pane(), Some(Pane::Memory), "back on the same pane");
+    assert_eq!(back.memory_text, "4096");
+
+    app.borrow_mut().dialog();
+    show_pane(&app, Pane::Processors);
+    act(
+        &app,
+        |s| {
+            s.cpus_text = "1".into();
+            s.cpu_model_wanted = "x86-64-v3".into();
+        },
+        NetworkSettings::set_cpus,
+    );
+    let back = settings(&app);
+    assert_eq!(back.pane(), Some(Pane::Processors));
+    assert_eq!(back.cpus_text, "1");
+    assert_eq!(back.cpu_model_wanted, "x86-64-v3");
 }

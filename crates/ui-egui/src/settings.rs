@@ -138,6 +138,10 @@ pub enum Pane {
     /// A device the VM was made with (memory, processors, a disk, a drive, firmware,
     /// TPM): what it has, by `devices` index.
     Readout(usize),
+    /// The memory, changed while the VM is shut down.
+    Memory,
+    /// The processors and CPU model, changed while the VM is shut down.
+    Processors,
     /// A network adapter, by index.
     Adapter(usize),
     /// A CD/DVD drive, by index among the drives.
@@ -149,6 +153,17 @@ pub enum Pane {
     Autostart,
     Shares,
 }
+
+/// The fewest MiB of memory the backend takes.
+const MIN_MEMORY_MIB: u64 = 16;
+
+/// The CPU models the backend takes, with what each means.
+const CPU_MODELS: &[(&str, &str)] = &[
+    ("host", "This computer's CPU (fastest)"),
+    ("x86-64-v2", "x86-64-v2 (movable to most computers)"),
+    ("x86-64-v3", "x86-64-v3 (movable to computers with AVX2)"),
+    ("x86-64-v4", "x86-64-v4 (movable to computers with AVX-512)"),
+];
 
 /// The list's width beside the pane.
 const LIST_COLUMNS: &[ColumnWidth] = &[ColumnWidth::Fixed(250.0), ColumnWidth::fill(1.0)];
@@ -231,6 +246,13 @@ pub struct NetworkSettings {
     pub cdroms: Vec<CdromRow>,
     /// The disc image typed or picked for the drive shown.
     pub cdrom_path: String,
+    /// The memory and processors the VM has, and what the panes' fields say.
+    memory_mib: Option<u64>,
+    pub memory_text: String,
+    cpus: Option<u64>,
+    pub cpus_text: String,
+    cpu_model: String,
+    pub cpu_model_wanted: String,
     /// The window can show file dialogs (Add Folder's and the CD/DVD's Browse).
     pub can_browse: bool,
     /// Browse was pressed: for a folder to share, or a disc image.
@@ -574,6 +596,26 @@ impl NetworkSettings {
             browse: None,
             cdroms: cdroms(&spec),
             cdrom_path: String::new(),
+            memory_mib: spec.pointer("/memory_mib").and_then(Value::as_u64),
+            memory_text: spec
+                .pointer("/memory_mib")
+                .and_then(Value::as_u64)
+                .map(|mib| mib.to_string())
+                .unwrap_or_default(),
+            cpus: spec.pointer("/cpu/count").and_then(Value::as_u64),
+            cpus_text: spec
+                .pointer("/cpu/count")
+                .and_then(Value::as_u64)
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+            cpu_model: spec
+                .get("cpu")
+                .map(|cpu| text(cpu, "model"))
+                .unwrap_or_default(),
+            cpu_model_wanted: spec
+                .get("cpu")
+                .map(|cpu| text(cpu, "model"))
+                .unwrap_or_default(),
             page: HARDWARE,
             autostart_on: autostart.on,
             autostart_order: autostart.order.to_string(),
@@ -669,6 +711,8 @@ impl NetworkSettings {
                         Pane::Cdrom(cdrom - 1)
                     }
                     "volume" => Pane::Sound,
+                    "layers" => Pane::Memory,
+                    "gauge" => Pane::Processors,
                     "monitor" => Pane::Display,
                     _ => Pane::Readout(at),
                 };
@@ -729,6 +773,130 @@ impl NetworkSettings {
             );
         }
         Ok(())
+    }
+
+    /// Gives the VM the memory typed, in MiB.
+    pub fn set_memory(&self) -> Result<Outcome, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        let mib = self
+            .memory_text
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|mib| *mib >= MIN_MEMORY_MIB)
+            .ok_or_else(|| {
+                format!("The memory must be a whole number of MiB, at least {MIN_MEMORY_MIB}.")
+            })?;
+        Ok(run(
+            "vm.set-memory",
+            json!({"bundle": self.target.bundle, "memory-mib": mib}),
+        ))
+    }
+
+    /// Gives the VM the processors typed and the CPU model chosen.
+    pub fn set_cpus(&self) -> Result<Outcome, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        let count = self
+            .cpus_text
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n >= 1)
+            .ok_or("The processors must be a whole number, at least 1.")?;
+        let mut arguments = json!({"bundle": self.target.bundle, "cpus": count});
+        if CPU_MODELS
+            .iter()
+            .any(|(model, _)| *model == self.cpu_model_wanted)
+            && let Some(object) = arguments.as_object_mut()
+        {
+            object.insert("cpu-model".into(), json!(self.cpu_model_wanted));
+        }
+        Ok(run("vm.set-cpus", arguments))
+    }
+
+    /// The Memory pane: the memory in MiB, with common sizes a click away.
+    fn memory_section(&mut self, ui: &mut Ui, changeable: bool) -> Option<Result<Outcome, String>> {
+        let mut answer = None;
+        look::section(ui, "Memory");
+        Field::new("Memory (MiB)")
+            .help(Help::Text(
+                "The system memory the guest sees. Desktops such as KDE Plasma or GNOME want 4096 MiB or more."
+                    .into(),
+            ))
+            .show(ui, |ui, _| {
+                TextField::new("Memory (MiB)", Bind::bound(&mut self.memory_text))
+                    .enabled(changeable)
+                    .show(ui)
+            });
+        Row::new().wrap(true).show(ui, |ui, _| {
+            for gib in [2u64, 4, 8, 16] {
+                if Button::new(format!("{gib} GiB"))
+                    .enabled(changeable)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.memory_text = (gib * 1024).to_string();
+                }
+            }
+        });
+        let changed =
+            Some(self.memory_text.trim()) != self.memory_mib.map(|m| m.to_string()).as_deref();
+        if Button::new("Apply")
+            .enabled(changeable && changed)
+            .show(ui)
+            .clicked()
+        {
+            answer = Some(self.set_memory());
+        }
+        if let Some(why) = &self.locked {
+            Text::new(why.clone()).shade(Shade::Faint).show(ui);
+        }
+        answer
+    }
+
+    /// The Processors pane: how many, and the CPU model.
+    fn processors_section(
+        &mut self,
+        ui: &mut Ui,
+        changeable: bool,
+    ) -> Option<Result<Outcome, String>> {
+        let mut answer = None;
+        look::section(ui, "Processors");
+        Field::new("Processors")
+            .help(Help::Text(
+                "The virtual CPUs the guest gets, at most this computer's logical processors."
+                    .into(),
+            ))
+            .show(ui, |ui, _| {
+                TextField::new("Processors", Bind::bound(&mut self.cpus_text))
+                    .enabled(changeable)
+                    .show(ui)
+            });
+        RadioGroup::new("CPU model", Bind::bound(&mut self.cpu_model_wanted)).show(ui, |ui, _| {
+            for (model, words) in CPU_MODELS {
+                Radio::new((*model).to_owned())
+                    .label(*words)
+                    .enabled(changeable)
+                    .show(ui);
+            }
+        });
+        let changed = Some(self.cpus_text.trim()) != self.cpus.map(|n| n.to_string()).as_deref()
+            || self.cpu_model_wanted != self.cpu_model;
+        if Button::new("Apply")
+            .enabled(changeable && changed)
+            .show(ui)
+            .clicked()
+        {
+            answer = Some(self.set_cpus());
+        }
+        if let Some(why) = &self.locked {
+            Text::new(why.clone()).shade(Shade::Faint).show(ui);
+        }
+        answer
     }
 
     /// Puts the typed or picked image in the drive shown.
@@ -1315,8 +1483,6 @@ impl NetworkSettings {
                 let device = self.devices.get(at)?.clone();
                 look::section(ui, &device.label);
                 let help = match device.icon {
-                    "layers" => "The system memory the guest sees, set when the VM was made.",
-                    "gauge" => "The virtual CPUs the guest gets, set when the VM was made.",
                     "drive" => {
                         "The disk's size as the guest sees it. On this computer it takes only the room the guest has filled."
                     }
@@ -1336,6 +1502,8 @@ impl NetworkSettings {
             }
             Pane::Adapter(_) => self.network_pane(ui, changeable, saved, current),
             Pane::Cdrom(at) => self.cdrom_section(ui, at),
+            Pane::Memory => self.memory_section(ui, changeable),
+            Pane::Processors => self.processors_section(ui, changeable),
             Pane::Usb => self.usb_section(ui),
             Pane::Sound => self.sound_section(ui, changeable),
             Pane::Display => {

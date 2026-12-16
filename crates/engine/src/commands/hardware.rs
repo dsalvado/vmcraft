@@ -1,0 +1,184 @@
+//! Memory and processors (HW.4): changed while the VM is shut down, checked against this
+//! host. A snapshot keeps the settings it was taken with, so returning to it brings back
+//! the memory its saved state needs.
+
+use serde_json::{Value, json};
+use spec::VmSpec;
+
+use super::vm::open_repaired;
+use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params};
+use crate::Engine;
+
+const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
+
+/// The CPU models a VM may be given: the host's own, or an x86-64 level.
+const CPU_MODELS: &[&str] = &["host", "x86-64-v2", "x86-64-v3", "x86-64-v4"];
+
+const MEMORY_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "memory-mib",
+        ParamKind::Integer {
+            min: spec::MIN_MEMORY_MIB,
+            max: spec::MAX_MEMORY_MIB,
+        },
+        "Memory in MiB, at most this computer's.",
+    ),
+];
+
+const CPU_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "cpus",
+        ParamKind::Integer { min: 1, max: 1024 },
+        "Number of virtual CPUs, at most this computer's logical processors.",
+    ),
+    ParamSpec::optional(
+        "cpu-model",
+        ParamKind::Choice(CPU_MODELS),
+        "host is fastest; an x86-64 level keeps the VM movable between different hosts. Default: as it is.",
+    ),
+];
+
+pub fn commands() -> Vec<Command> {
+    vec![
+        Command {
+            id: "vm.set-memory",
+            label: "Change Memory",
+            description: "Changes the shut-down VM's memory, up to this computer's. More than half of it is allowed, with a warning.",
+            shortcut: None,
+            params: MEMORY_PARAMS,
+            enabled: super::network::when_changeable,
+            implementation: Implementation::Ready(set_memory),
+        },
+        Command {
+            id: "vm.set-cpus",
+            label: "Change Processors",
+            description: "Changes the shut-down VM's number of virtual CPUs, up to this computer's logical processors, and optionally its CPU model.",
+            shortcut: None,
+            params: CPU_PARAMS,
+            enabled: super::network::when_changeable,
+            implementation: Implementation::Ready(set_cpus),
+        },
+    ]
+}
+
+/// What the VM has now, with a warning when there is one.
+fn report(spec: &VmSpec, warning: Option<String>) -> Value {
+    let mut out = json!({
+        "memory_mib": spec.memory_mib,
+        "cpus": spec.cpu.count,
+        "cpu_model": spec.cpu.model,
+    });
+    if let (Some(warning), Some(object)) = (warning, out.as_object_mut()) {
+        object.insert("warning".into(), json!(warning));
+    }
+    out
+}
+
+/// Checks `memory_mib` against a host with `host_bytes` of memory: refused past it, a
+/// warning past half of it.
+pub fn check_memory(memory_mib: u64, host_bytes: Option<u64>) -> Result<Option<String>, String> {
+    let Some(host_mib) = host_bytes.map(|bytes| bytes / (1024 * 1024)) else {
+        return Ok(None);
+    };
+    if memory_mib > host_mib {
+        return Err(format!(
+            "This computer has {host_mib} MiB of memory: give the VM at most that."
+        ));
+    }
+    if memory_mib > host_mib / 2 {
+        return Ok(Some(format!(
+            "The VM may use more than half of this computer's {host_mib} MiB of memory: this computer may slow down while it runs."
+        )));
+    }
+    Ok(None)
+}
+
+/// Checks `cpus` against a host with `threads` logical processors (0 when unknown).
+pub fn check_cpus(cpus: u64, threads: usize) -> Result<(), String> {
+    if threads > 0 && cpus > threads as u64 {
+        return Err(format!(
+            "This computer has {threads} logical processors: give the VM at most that."
+        ));
+    }
+    Ok(())
+}
+
+fn save(
+    engine: &mut Engine,
+    params: &Params,
+    change: impl FnOnce(&mut VmSpec) -> Result<String, CommandError>,
+    warning: Option<String>,
+) -> Output {
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let mut spec = bundle.spec().clone();
+    let said = change(&mut spec)?;
+    bundle
+        .save_spec(spec.clone())
+        .map_err(|e| CommandError::Disabled(e.to_string()))?;
+    log::info!("VM {}: {said}", spec.name);
+    Ok(report(&spec, warning))
+}
+
+fn set_memory(engine: &mut Engine, params: &Params) -> Output {
+    let memory_mib = params
+        .integer("memory-mib")
+        .ok_or_else(|| CommandError::BadArguments(vec!["memory-mib is needed.".into()]))?;
+    let warning = check_memory(memory_mib, logging::host::Facts::read().memory)
+        .map_err(CommandError::Disabled)?;
+    save(
+        engine,
+        params,
+        |spec| {
+            let before = spec.memory_mib;
+            spec.memory_mib = memory_mib;
+            Ok(format!("memory: {before} MiB changed to {memory_mib} MiB"))
+        },
+        warning,
+    )
+}
+
+fn set_cpus(engine: &mut Engine, params: &Params) -> Output {
+    let cpus = params
+        .integer("cpus")
+        .ok_or_else(|| CommandError::BadArguments(vec!["cpus is needed.".into()]))?;
+    check_cpus(cpus, logging::host::Facts::read().threads).map_err(CommandError::Disabled)?;
+    let count = u32::try_from(cpus)
+        .map_err(|_| CommandError::BadArguments(vec!["cpus is too large.".into()]))?;
+    let model = params.text("cpu-model").map(str::to_owned);
+    save(
+        engine,
+        params,
+        |spec| {
+            let before = format!("{} ({})", spec.cpu.count, spec.cpu.model);
+            spec.cpu.count = count;
+            if let Some(model) = model {
+                spec.cpu.model = model;
+            }
+            Ok(format!(
+                "processors: {before} changed to {} ({})",
+                spec.cpu.count, spec.cpu.model
+            ))
+        },
+        None,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_and_processors_are_checked_against_the_host() {
+        let gib = 1024 * 1024 * 1024;
+        assert_eq!(check_memory(8192, Some(64 * gib)), Ok(None));
+        assert!(check_memory(40 * 1024, Some(64 * gib)).unwrap().is_some());
+        assert!(check_memory(65 * 1024, Some(64 * gib)).is_err());
+        assert_eq!(check_memory(1 << 20, None), Ok(None), "unknown: allowed");
+        assert!(check_cpus(8, 8).is_ok());
+        assert!(check_cpus(9, 8).is_err());
+        assert!(check_cpus(64, 0).is_ok(), "unknown: allowed");
+    }
+}
