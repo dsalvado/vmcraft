@@ -221,3 +221,63 @@ fn a_vm_never_started_says_it_has_no_log() {
     assert!(shows(&fixture, "There is no log for this run yet."));
     assert!(shows(&fixture, "No log yet."));
 }
+
+/// LOG.6: a QEMU killed from outside, on this host's QEMU, is the error Next Error finds
+/// in the VM's log.
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn next_error_finds_a_qemu_killed_from_outside() {
+    let dir = TempDir::new().unwrap();
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    host.secrets = Secrets::Folder(dir.path().join("secrets"));
+    host.logs = dir.path().join("logs");
+    let mut local = Local {
+        engine: Engine::new(host),
+        registry: Registry::default(),
+    };
+    let arguments = |value: Value| value.as_object().unwrap().clone();
+    let made = local
+        .run(
+            "vm.create",
+            &arguments(json!({"folder": dir.path(), "name": "Desk", "disk-gib": 0,
+                              "memory-mib": 256, "cpus": 1, "firmware": "bios"})),
+        )
+        .unwrap();
+    let bundle = made["bundle"].as_str().unwrap().to_owned();
+    let started = local
+        .run("vm.power-on", &arguments(json!({"bundle": bundle})))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let pid = started["pid"].as_u64().unwrap().to_string();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-KILL", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    // The engine notices at a later command.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !local
+        .run("vm.status", &arguments(json!({"bundle": bundle})))
+        .is_ok_and(|status| status["state"] == "stopped")
+    {
+        assert!(std::time::Instant::now() < deadline, "still running");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    let mut app = Vmcraft::new(Box::new(local), BuildInfo::UNKNOWN, false);
+    app.show_vm(0);
+    let app = Rc::new(RefCell::new(app));
+    let mut fixture = draw(&app);
+    press_command(&app, &mut fixture, "View VM Log", "vm.log");
+    assert!(shows(&fixture, "Log of Desk"));
+    assert!(shows(&fixture, "1 error, "), "{:?}", fixture.texts());
+    click(&mut fixture, "Next Error");
+    fixture.idle(4);
+    assert!(shows(&fixture, "from vmcraft (line "));
+    assert!(shows(&fixture, "something outside ended it"));
+}

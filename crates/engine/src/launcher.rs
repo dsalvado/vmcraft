@@ -169,6 +169,9 @@ pub struct RunningVm {
     links_down: Vec<String>,
     /// The VM's own log for this run ([`crate::vm_log`]); `Drop` writes its end.
     log: crate::vm_log::VmLog,
+    /// Whether vmcraft asked QEMU to stop or killed it, so the log can tell that from
+    /// QEMU ended by something outside.
+    stopping: bool,
     /// The VM's folder, for finding the running VM a command names.
     root: PathBuf,
     /// Held while this process owns the VM; see [`is_owned_elsewhere`]. Released after
@@ -524,7 +527,7 @@ fn launch(
                 crate::vm_log::Source::Vmcraft,
                 &format!("the start failed: {e}"),
             );
-            end_log(&mut vm_log, &runtime_dir, status);
+            end_log(&mut vm_log, &runtime_dir, status, true);
             return Err(e);
         }
     };
@@ -551,6 +554,7 @@ fn launch(
         usb: Vec::new(),
         accel,
         links_down: Vec::new(),
+        stopping: false,
         runtime_dir,
         disk_nodes,
         networks: named_networks(spec),
@@ -564,7 +568,12 @@ fn launch(
 
 /// The end of a run's log: its helpers' error output, how QEMU ended and the running
 /// time. The runtime folder still holds the helpers' output files.
-fn end_log(log: &mut crate::vm_log::VmLog, runtime_dir: &Path, status: Option<ExitStatus>) {
+fn end_log(
+    log: &mut crate::vm_log::VmLog,
+    runtime_dir: &Path,
+    status: Option<ExitStatus>,
+    asked: bool,
+) {
     use crate::vm_log::{Source, output_level, tail};
     let mut outputs = vec![("qemu", runtime_dir.join("qemu.log"))];
     outputs.push(("swtpm", runtime_dir.join("swtpm.log")));
@@ -594,7 +603,7 @@ fn end_log(log: &mut crate::vm_log::VmLog, runtime_dir: &Path, status: Option<Ex
             log.write(output_level(line), Source::Program(program), line);
         }
     }
-    let (level, words) = crate::vm_log::ending(status);
+    let (level, words) = crate::vm_log::ending(status, asked);
     log.write(level, Source::Vmcraft, &words);
     let seconds = log.running_time().as_secs();
     log.write(
@@ -1152,6 +1161,7 @@ impl RunningVm {
     /// Turns the VM off at once, like pulling the plug: asks QEMU to quit, and kills it
     /// if it doesn't.
     pub fn power_off(mut self) -> Result<ExitStatus, LaunchError> {
+        self.stopping = true;
         // QEMU may close the connection before or after replying to quit.
         if !matches!(self.qmp.execute(&quit {}), Ok(_) | Err(QmpError::Closed)) {
             let _ = self.qemu.kill();
@@ -1204,11 +1214,12 @@ impl Drop for RunningVm {
                 crate::vm_log::Source::Vmcraft,
                 "QEMU was still running: vmcraft ends it",
             );
+            self.stopping = true;
             let _ = self.qemu.kill();
             let _ = self.qemu.wait();
         }
         let status = self.qemu.try_wait().ok().flatten();
-        end_log(&mut self.log, &self.runtime_dir, status);
+        end_log(&mut self.log, &self.runtime_dir, status, self.stopping);
         if let Some(mut swtpm) = self.swtpm.take()
             && matches!(swtpm.try_wait(), Ok(None))
         {

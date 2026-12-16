@@ -1214,7 +1214,7 @@ them in (an adapter set to Disconnected stays so and can't be plugged in). The d
 plug and processor icons are `DeviceGlyph`, painted in code for vmcraft (ATTRIBUTION.md);
 the rest are craft's catalogue icons.
 
-## Logs (LOG.1 to LOG.4)
+## Logs (LOG.1 to LOG.4, LOG.6)
 
 The engine and programs write records through the `log` facade; only the programs
 install a logger, through `logging::start` (craft-libs' `craft_platform::logs`, as the
@@ -1253,7 +1253,13 @@ host, QEMU, machine and every device, then the command line with `hide_secrets`.
 stopped; `Registry::run` sends each finished command that names a `bundle` to
 `Engine::log_to_vm`. When the `RunningVm` is dropped it ends the log with the tail of
 the runtime folder's `qemu.log`, `swtpm.log` and `virtiofs-*.log` (each line at a level
-read from its words), QEMU's exit (`vm_log::ending`) and the running time. A run's log
+read from its words), QEMU's exit (`vm_log::ending`) and the running time. `RunningVm::stopping` records
+whether vmcraft ended QEMU (Power Off's `quit`, or the kill in `Drop`): a signal it
+didn't send (the out-of-memory killer, `kill` from a shell) is an error, "something
+outside ended it", so Next Error finds it; a clean exit (the guest shut down, or `quit`)
+is info either way. The real tests are `engine/tests/logs_real.rs` (a run step by step,
+checked through `vm.log`, with no word of the secret store in any log; QEMU killed from
+outside) and `next_error_finds_a_qemu_killed_from_outside` in `ui-egui/tests/logs.rs`. A run's log
 stops at 8 MiB. `Logs/` is not bundle content: `verify_files` lists only known files, so
 verify, clone and move leave it out.
 

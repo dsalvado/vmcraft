@@ -306,8 +306,10 @@ fn split_options(arg: &str) -> Vec<String> {
     parts
 }
 
-/// How QEMU ended, from its exit status: its level and words.
-pub fn ending(status: Option<std::process::ExitStatus>) -> (Level, String) {
+/// How QEMU ended, from its exit status: its level and words. `asked` says whether
+/// vmcraft ended it (Power Off, or vmcraft closing): a signal nobody in vmcraft sent
+/// (the kernel's out-of-memory killer, `kill` from a shell, a crash) is an error.
+pub fn ending(status: Option<std::process::ExitStatus>, asked: bool) -> (Level, String) {
     let Some(status) = status else {
         return (Level::Warn, "QEMU's end is unknown".into());
     };
@@ -332,7 +334,7 @@ pub fn ending(status: Option<std::process::ExitStatus>) -> (Level, String) {
                 15 => " (SIGTERM: asked to stop)",
                 _ => "",
             };
-            let level = if matches!(signal, 6 | 11) {
+            let level = if matches!(signal, 6 | 11) || !asked {
                 Level::Error
             } else {
                 Level::Warn
@@ -342,9 +344,14 @@ pub fn ending(status: Option<std::process::ExitStatus>) -> (Level, String) {
             } else {
                 ""
             };
+            let unasked = if asked {
+                ""
+            } else {
+                ": vmcraft didn't stop it, so something outside ended it"
+            };
             return (
                 level,
-                format!("QEMU was ended by signal {signal}{name}{core}"),
+                format!("QEMU was ended by signal {signal}{name}{core}{unasked}"),
             );
         }
     }

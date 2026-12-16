@@ -176,17 +176,22 @@ fn how_qemu_ended_is_said_plainly() {
     let exited = |code: i32| std::process::ExitStatus::from_raw(code << 8);
     let signalled = |signal: i32| std::process::ExitStatus::from_raw(signal);
     assert_eq!(
-        ending(Some(exited(0))),
+        ending(Some(exited(0)), false),
         (Level::Info, "QEMU exited normally (status 0)".into())
     );
-    assert_eq!(ending(Some(exited(1))).0, Level::Error);
-    let (level, words) = ending(Some(signalled(11)));
+    assert_eq!(ending(Some(exited(1)), true).0, Level::Error);
+    let (level, words) = ending(Some(signalled(11)), true);
     assert_eq!(level, Level::Error);
     assert!(words.contains("SIGSEGV"), "{words}");
-    let (level, words) = ending(Some(signalled(9)));
+    let (level, words) = ending(Some(signalled(9)), true);
     assert_eq!(level, Level::Warn);
     assert!(words.contains("powered off, or killed"), "{words}");
-    assert_eq!(ending(None).0, Level::Warn);
+    assert!(!words.contains("outside"), "{words}");
+    // A signal vmcraft didn't send: killed from outside.
+    let (level, words) = ending(Some(signalled(9)), false);
+    assert_eq!(level, Level::Error);
+    assert!(words.contains("something outside ended it"), "{words}");
+    assert_eq!(ending(None, true).0, Level::Warn);
 }
 
 #[test]
