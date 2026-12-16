@@ -21,8 +21,8 @@ use uuid::Uuid;
 pub use mac::{MacAddress, MacError};
 pub use path::{BundlePath, BundlePathError};
 pub use validate::{
-    MAX_AUTOSTART_DELAY_SECS, MAX_AUTOSTART_ORDER, MAX_DISPLAYS, MAX_FORWARDS, MAX_SHARED_FOLDERS,
-    MAX_USB_RULES, Problem,
+    MAX_AUTOSTART_DELAY_SECS, MAX_AUTOSTART_ORDER, MAX_CDROMS, MAX_DISPLAYS, MAX_FORWARDS,
+    MAX_SHARED_FOLDERS, MAX_USB_RULES, Problem,
 };
 
 /// The spec version this build writes, and the newest it can read.

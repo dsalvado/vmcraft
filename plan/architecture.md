@@ -58,14 +58,16 @@ it over the REST API later.
   `copy_text`. `Vmcraft::command_input` gives tests the catalog the driver hands the
   runtime, so command buttons have their labels in a fixture (`ui-egui/tests/network.rs`).
 - VM Settings (`ui-egui::settings`, M2.11b; pages since M6.8) has two pages, Hardware
-  (network adapters, displays, sound, and the VM's USB rules with an auto-connect
-  checkbox and Remove each) and Options (clipboard; Start with this computer: on/off,
+  (network adapters, CD/DVD drives (HW.1: the disc's path, a path with Browse, Put In
+  and Eject through `vm.cdrom`, also while the VM runs, and Remove Drive through
+  `vm.cdrom-remove` while it is shut down), displays, sound, and the VM's USB rules with
+  an auto-connect checkbox and Remove each) and Options (clipboard; Start with this computer: on/off,
   order, delay, wait for the guest agent, applied with `vm.autostart`, changeable while
   the VM runs; Shared folders: each with its host folder, read-only, missing or not and
   its guest path, Add Folder with a typed path, an optional name and read-only
   (`vm.share-add`), Remove (`vm.share-remove`), Mount in the Guest Now while it runs
-  (`vm.mount-shares`), and what they turn off). It comes back on the same page after
-  each command. It is built from `vm.info` (adapters and forwards; the spec's autostart,
+  (`vm.mount-shares`), and what they turn off). It comes back on the same page and pane
+  after each command. It is built from `vm.info` (adapters and forwards; the spec's autostart,
   shared folders and USB rules), `network.list`, `host.setup-status` and `vm.shares`. Each adapter's choices are the VM's
   own NAT, each of this host's networks with its kind in words, a one-line description
   and its subnet, a line for each kind with no network yet (pointing to the Virtual
@@ -1165,6 +1167,21 @@ try the lock without waiting: if they can't get it, the VM is running elsewhere,
 they report that instead of "stopped" and refuse to control it (QMP serves one client).
 They never probe the QMP socket: QEMU accepts nothing while its client is connected, so
 probes fill the listen queue and a later `connect` blocks.
+
+## CD/DVD drives (HW.1)
+
+`engine::commands::cdrom` has `vm.cdrom` (put a disc image in a drive, or eject it, by
+drive id or the first drive), `vm.cdrom-status` (the drives, and for a running VM what
+QEMU has in each, as `inserted`), `vm.cdrom-add` and `vm.cdrom-remove` (shut down only;
+a new drive is the first free `cd<n>`, has no boot order, and is refused when the SATA
+ports would leave none for the tools drive). `vm.cdrom` runs while the VM is shut down
+or running, never while it is suspended (its saved state holds the drives) or in
+another process, or on a template. The spec keeps the choice; a running VM's
+`RunningVm::change_medium` (QMP `blockdev-change-medium`, raw, read-only, forced) or
+`eject_drive` (QMP `eject`, forced) applies it first, so a refused change keeps the spec as
+it was. The tools drive goes through the same methods (`media`, by the drive's qdev id).
+Each change is written in the VM's log. Images must be readable files given by absolute
+paths.
 
 ## Logs (LOG.1 to LOG.4)
 

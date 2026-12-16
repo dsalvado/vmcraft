@@ -15,6 +15,7 @@
 
 mod autostart;
 mod catalog;
+mod cdrom;
 mod clone;
 mod host;
 mod jobs;
@@ -118,6 +119,7 @@ impl CommandError {
 pub fn all() -> Vec<Command> {
     let mut commands = Vec::new();
     commands.extend(vm::commands());
+    commands.extend(cdrom::commands());
     commands.extend(snapshot::commands());
     commands.extend(template::commands());
     commands.extend(clone::commands());
@@ -148,6 +150,7 @@ pub const READS_ONLY: &[&str] = &[
     "snapshot.list",
     "vm.log",
     "vm.log-folder",
+    "vm.cdrom-status",
 ];
 
 /// Refuses command `id` when it would change the VM a job is working on.

@@ -804,11 +804,14 @@ impl Vmcraft {
                 return;
             }
         };
-        // Settings comes back after each of its commands, on the same page and adapter.
+        // Settings comes back after each of its commands, on the same page, pane and
+        // adapter.
         let back_to_settings = match &self.dialog {
-            Some(Open::Settings(settings)) => {
-                Some((settings.current().map(|a| a.id.clone()), settings.page))
-            }
+            Some(Open::Settings(settings)) => Some((
+                settings.current().map(|a| a.id.clone()),
+                settings.page,
+                settings.pane(),
+            )),
             _ => None,
         };
         // So does the network editor, on the network it showed; a failed command
@@ -834,8 +837,11 @@ impl Vmcraft {
         match (outcome, target) {
             (Outcome::Run { id, arguments }, _) => {
                 let made = self.run_with(&id, &arguments);
-                if let Some((adapter, page)) = back_to_settings {
+                if let Some((adapter, page, pane)) = back_to_settings {
                     self.open_settings(adapter, page);
+                    if let (Some(pane), Some(Open::Settings(settings))) = (pane, &mut self.dialog) {
+                        settings.show_pane(pane);
+                    }
                 } else if back_to_devices {
                     self.open_devices();
                 } else if let Some(select) = back_to_editor {
@@ -932,10 +938,20 @@ impl Vmcraft {
             Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Settings(dialog)) => {
                 let answer = dialog.show(ui);
-                if dialog.take_browse()
+                if let Some(purpose) = dialog.take_browse()
                     && let Some(picker) = &mut self.picker
                 {
-                    picker.ask(PickFor::ShareFolder, "Folder to Share", Pick::Folder);
+                    match purpose {
+                        PickFor::CdromImage => picker.ask(
+                            purpose,
+                            "Disc Image",
+                            Pick::File {
+                                filter: "Disc images",
+                                extensions: &["iso"],
+                            },
+                        ),
+                        _ => picker.ask(PickFor::ShareFolder, "Folder to Share", Pick::Folder),
+                    }
                 }
                 answer
             }
@@ -1237,6 +1253,9 @@ impl Vmcraft {
                     }
                     (PickFor::ShareFolder, Some(Open::Settings(settings))) => {
                         settings.picked_share_folder(&path);
+                    }
+                    (PickFor::CdromImage, Some(Open::Settings(settings))) => {
+                        settings.picked_cdrom_image(&path);
                     }
                     // The dialog that asked was closed meanwhile.
                     _ => {}

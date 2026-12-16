@@ -86,6 +86,8 @@ pub enum PickFor {
     WizardFolder,
     /// VM Settings' new shared folder.
     ShareFolder,
+    /// VM Settings' disc image for a CD/DVD drive.
+    CdromImage,
 }
 
 /// What kind of path a dialog picks.

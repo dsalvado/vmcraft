@@ -72,6 +72,10 @@ pub enum LaunchError {
     )]
     NoToolsDrive,
     #[error(
+        "the running VM has no CD/DVD drive {0:?}: drives added since it started appear when it starts again"
+    )]
+    NoDrive(String),
+    #[error(
         "the VM's saved state is from an earlier version whose virtual hardware differs, so it can't be loaded; discard the saved state to start the VM afresh"
     )]
     OtherDevices,
@@ -913,10 +917,32 @@ impl RunningVm {
     }
 
     /// What is in the tools drive ([`cmdline::TOOLS_DRIVE`]): an image's path, or
-    /// `None` when empty. QEMU's answer is hostile: only the drive's own entry is read.
+    /// `None` when empty.
     pub fn tools_media(&mut self) -> Result<Option<PathBuf>, LaunchError> {
+        self.media(cmdline::TOOLS_DRIVE).map_err(|e| match e {
+            LaunchError::NoDrive(_) => LaunchError::NoToolsDrive,
+            e => e,
+        })
+    }
+
+    /// Puts the image at `image` in the tools drive, read-only, in place of whatever
+    /// was there; a guest's tray lock doesn't stop it.
+    pub fn insert_tools(&mut self, image: &Path) -> Result<(), LaunchError> {
+        self.tools_media()?;
+        self.change_medium(cmdline::TOOLS_DRIVE, image)
+    }
+
+    /// Empties the tools drive, even when the guest locked its tray.
+    pub fn eject_tools(&mut self) -> Result<(), LaunchError> {
+        self.tools_media()?;
+        self.eject_drive(cmdline::TOOLS_DRIVE)
+    }
+
+    /// What is in CD/DVD drive `drive` (its device id): an image's path, or `None` when
+    /// empty. QEMU's answer is hostile: only the drive's own entry is read.
+    pub fn media(&mut self, drive: &str) -> Result<Option<PathBuf>, LaunchError> {
         let blocks = self.qmp.execute_raw("query-block", serde_json::json!({}))?;
-        let drive = blocks
+        let found = blocks
             .as_array()
             .into_iter()
             .flatten()
@@ -924,10 +950,10 @@ impl RunningVm {
                 block
                     .get("qdev")
                     .and_then(serde_json::Value::as_str)
-                    .is_some_and(is_tools_drive)
+                    .is_some_and(|qdev| qdev_is(qdev, drive))
             })
-            .ok_or(LaunchError::NoToolsDrive)?;
-        Ok(drive
+            .ok_or_else(|| LaunchError::NoDrive(drive.to_owned()))?;
+        Ok(found
             .get("inserted")
             .and_then(|inserted| inserted.get("file"))
             .and_then(serde_json::Value::as_str)
@@ -935,31 +961,29 @@ impl RunningVm {
             .map(PathBuf::from))
     }
 
-    /// Puts the image at `image` in the tools drive, read-only, in place of whatever
-    /// was there; a guest's tray lock doesn't stop it.
-    pub fn insert_tools(&mut self, image: &Path) -> Result<(), LaunchError> {
-        self.tools_media()?;
+    /// Puts the image at `image` in drive `drive`, read-only, in place of whatever was
+    /// there; a guest's tray lock doesn't stop it, and the guest sees the change.
+    pub fn change_medium(&mut self, drive: &str, image: &Path) -> Result<(), LaunchError> {
         let filename = image
             .to_str()
             .ok_or(LaunchError::BadPath(image.to_owned(), "not UTF-8"))?;
         self.qmp.execute_raw(
             "blockdev-change-medium",
-            serde_json::json!({"id": cmdline::TOOLS_DRIVE, "filename": filename,
+            serde_json::json!({"id": drive, "filename": filename,
                                "format": "raw", "read-only-mode": "read-only",
                                "force": true}),
         )?;
         Ok(())
     }
 
-    /// Empties the tools drive, even when the guest locked its tray.
-    pub fn eject_tools(&mut self) -> Result<(), LaunchError> {
-        if self.tools_media()?.is_none() {
+    /// Empties drive `drive`, even when the guest locked its tray. An empty drive stays
+    /// as it is.
+    pub fn eject_drive(&mut self, drive: &str) -> Result<(), LaunchError> {
+        if self.media(drive)?.is_none() {
             return Ok(());
         }
-        self.qmp.execute_raw(
-            "eject",
-            serde_json::json!({"id": cmdline::TOOLS_DRIVE, "force": true}),
-        )?;
+        self.qmp
+            .execute_raw("eject", serde_json::json!({"id": drive, "force": true}))?;
         Ok(())
     }
 
@@ -1504,7 +1528,8 @@ fn log_tail(path: &Path) -> String {
 }
 
 /// Whether `qdev`, from `query-block`, names the tools drive: its id, or its QOM path.
-fn is_tools_drive(qdev: &str) -> bool {
+/// Whether QEMU's `qdev` (an id, or a QOM path ending in one) names device `id`.
+fn qdev_is(qdev: &str, id: &str) -> bool {
     let path = qdev.trim_end_matches("/virtio-backend");
-    path == cmdline::TOOLS_DRIVE || path.ends_with(&format!("/{}", cmdline::TOOLS_DRIVE))
+    path == id || path.ends_with(&format!("/{id}"))
 }

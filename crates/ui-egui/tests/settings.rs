@@ -364,3 +364,59 @@ fn options_set_autostart_and_shared_folders_and_usb_rules_change_on_hardware() {
     assert!(settings(&app).usb_rules.is_empty());
     assert_eq!(spec(&app).get("usb"), None);
 }
+
+/// HW.1: the CD/DVD pane puts a disc image in the drive and ejects it, coming back on
+/// the same pane each time; the drive can be removed while the VM is shut down.
+#[test]
+fn a_cd_dvd_drive_takes_a_disc_ejects_it_and_goes() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    let iso = dir.path().join("installer.iso");
+    std::fs::write(&iso, b"not really a disc").unwrap();
+    app.borrow_mut().fire("vm.settings");
+    show_pane(&app, Pane::Cdrom(0));
+    let opened = settings(&app);
+    let drive = opened.cdroms[0].id.clone();
+    assert_eq!(opened.cdroms[0].image, None);
+    // Nothing typed: Put In says what to do.
+    assert!(opened.put_in_cdrom().unwrap_err().contains("disc image"));
+    assert!(opened.eject_cdrom().unwrap_err().contains("empty already"));
+    {
+        let input = app.borrow_mut().command_input();
+        let shown = Rc::clone(&app);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+        fixture
+            .commands(input)
+            .room(Vec2::new(1400.0, 1000.0))
+            .idle(6);
+        for label in [
+            "Put In",
+            "Eject",
+            "Remove Drive",
+            "Disc image on this computer",
+        ] {
+            assert!(fixture.by_label(label).is_some(), "{label} is shown");
+        }
+        assert!(
+            fixture
+                .texts()
+                .iter()
+                .any(|t| t.text.contains(&format!("CD/DVD drive {drive}")))
+        );
+    }
+
+    act(
+        &app,
+        |s| s.picked_cdrom_image(iso.to_str().unwrap()),
+        NetworkSettings::put_in_cdrom,
+    );
+    let back = settings(&app);
+    assert_eq!(back.pane(), Some(Pane::Cdrom(0)), "back on the same pane");
+    assert_eq!(back.cdroms[0].image.as_deref(), iso.to_str());
+
+    act(&app, |_| {}, NetworkSettings::eject_cdrom);
+    assert_eq!(settings(&app).cdroms[0].image, None);
+
+    act(&app, |_| {}, NetworkSettings::remove_cdrom);
+    assert!(settings(&app).cdroms.iter().all(|c| c.id != drive));
+}

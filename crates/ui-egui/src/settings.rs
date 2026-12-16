@@ -140,6 +140,8 @@ pub enum Pane {
     Readout(usize),
     /// A network adapter, by index.
     Adapter(usize),
+    /// A CD/DVD drive, by index among the drives.
+    Cdrom(usize),
     Usb,
     Sound,
     Display,
@@ -225,10 +227,14 @@ pub struct NetworkSettings {
     pub devices: Vec<Device>,
     /// The entry of the page's list shown on the right, by index.
     pub entry: usize,
-    /// The window can show file dialogs (Add Folder's Browse).
+    /// The VM's CD/DVD drives.
+    pub cdroms: Vec<CdromRow>,
+    /// The disc image typed or picked for the drive shown.
+    pub cdrom_path: String,
+    /// The window can show file dialogs (Add Folder's and the CD/DVD's Browse).
     pub can_browse: bool,
-    /// Browse was pressed for a folder to share.
-    browse: bool,
+    /// Browse was pressed: for a folder to share, or a disc image.
+    browse: Option<crate::backend::PickFor>,
     open: bool,
 }
 
@@ -420,6 +426,27 @@ fn shares(spec: &Value) -> Vec<ShareRow> {
 }
 
 /// The USB rules in a spec.
+/// A CD/DVD drive, as Settings shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdromRow {
+    pub id: String,
+    /// The disc image's path on this computer, when the drive holds one.
+    pub image: Option<String>,
+}
+
+fn cdroms(spec: &Value) -> Vec<CdromRow> {
+    spec.get("cdroms")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(16)
+        .map(|cdrom| CdromRow {
+            id: text(cdrom, "id"),
+            image: Some(text(cdrom, "image")).filter(|image| !image.is_empty()),
+        })
+        .collect()
+}
+
 fn usb_rules(spec: &Value) -> Vec<UsbRuleRow> {
     let optional = |rule: &Value, key: &str| Some(text(rule, key)).filter(|t| !t.is_empty());
     spec.get("usb")
@@ -544,7 +571,9 @@ impl NetworkSettings {
             devices,
             entry: 0,
             can_browse: false,
-            browse: false,
+            browse: None,
+            cdroms: cdroms(&spec),
+            cdrom_path: String::new(),
             page: HARDWARE,
             autostart_on: autostart.on,
             autostart_order: autostart.order.to_string(),
@@ -624,6 +653,7 @@ impl NetworkSettings {
             return panes;
         }
         let mut adapter = 0;
+        let mut cdrom = 0;
         self.devices
             .iter()
             .enumerate()
@@ -634,6 +664,10 @@ impl NetworkSettings {
                         Pane::Adapter(adapter - 1)
                     }
                     "link" => Pane::Usb,
+                    "file" => {
+                        cdrom += 1;
+                        Pane::Cdrom(cdrom - 1)
+                    }
                     "volume" => Pane::Sound,
                     "monitor" => Pane::Display,
                     _ => Pane::Readout(at),
@@ -668,9 +702,132 @@ impl NetworkSettings {
         self
     }
 
-    /// Whether Browse was pressed for a folder to share, once.
-    pub fn take_browse(&mut self) -> bool {
-        std::mem::take(&mut self.browse)
+    /// What Browse was pressed for, once: a folder to share or a disc image.
+    pub fn take_browse(&mut self) -> Option<crate::backend::PickFor> {
+        self.browse.take()
+    }
+
+    /// The disc image a file dialog picked.
+    pub fn picked_cdrom_image(&mut self, path: &str) {
+        self.cdrom_path = crate::new_vm::clean_path(path);
+    }
+
+    /// The drive shown, if a CD/DVD drive is.
+    fn cdrom(&self) -> Option<&CdromRow> {
+        match self.pane() {
+            Some(Pane::Cdrom(at)) => self.cdroms.get(at),
+            _ => None,
+        }
+    }
+
+    /// Why the drive's disc can't change: a template's stays. A running VM's can.
+    fn cdrom_locked(&self) -> Result<(), String> {
+        if self.target.template {
+            return Err(
+                "A template's drives stay as they are: convert it back to a VM to change them."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Puts the typed or picked image in the drive shown.
+    pub fn put_in_cdrom(&self) -> Result<Outcome, String> {
+        self.cdrom_locked()?;
+        let drive = self.cdrom().ok_or("Pick a CD/DVD drive first.")?;
+        let image = crate::new_vm::clean_path(&self.cdrom_path);
+        if image.is_empty() {
+            return Err("Type or browse to a disc image first.".into());
+        }
+        if !image.starts_with('/') {
+            return Err(
+                "The image's path must start at /, such as /home/me/Downloads/disc.iso.".into(),
+            );
+        }
+        Ok(run(
+            "vm.cdrom",
+            json!({"bundle": self.target.bundle, "drive": drive.id, "image": image}),
+        ))
+    }
+
+    /// Ejects the disc in the drive shown.
+    pub fn eject_cdrom(&self) -> Result<Outcome, String> {
+        self.cdrom_locked()?;
+        let drive = self.cdrom().ok_or("Pick a CD/DVD drive first.")?;
+        if drive.image.is_none() {
+            return Err("The drive is empty already.".into());
+        }
+        Ok(run(
+            "vm.cdrom",
+            json!({"bundle": self.target.bundle, "drive": drive.id}),
+        ))
+    }
+
+    /// Removes the drive shown, while the VM is shut down.
+    pub fn remove_cdrom(&self) -> Result<Outcome, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        let drive = self.cdrom().ok_or("Pick a CD/DVD drive first.")?;
+        Ok(run(
+            "vm.cdrom-remove",
+            json!({"bundle": self.target.bundle, "drive": drive.id}),
+        ))
+    }
+
+    /// The CD/DVD drive shown: its disc, Browse, Put In, Eject and Remove Drive.
+    fn cdrom_section(&mut self, ui: &mut Ui, at: usize) -> Option<Result<Outcome, String>> {
+        let mut answer = None;
+        let drive = self.cdroms.get(at)?.clone();
+        look::section(ui, &format!("CD/DVD drive {}", drive.id));
+        let holds = drive.image.clone().unwrap_or_else(|| "Empty".to_owned());
+        Field::new("Disc").show(ui, |ui, _| Text::new(holds.clone()).show(ui));
+        let can_browse = self.can_browse;
+        let shown = Field::new("Disc image on this computer").show(ui, |ui, _| {
+            let mut row = PathRow::new(
+                "Disc image on this computer",
+                Bind::bound(&mut self.cdrom_path),
+            )
+            .placeholder("/home/me/Downloads/disc.iso");
+            if !can_browse {
+                row = row.browse_reason("This window can't show file dialogs: type the path.");
+            }
+            row.show(ui)
+        });
+        if shown.inner.is_some_and(|row| row.browse) {
+            self.browse = Some(crate::backend::PickFor::CdromImage);
+        }
+        let changeable = self.cdrom_locked().is_ok();
+        Row::new().wrap(true).show(ui, |ui, _| {
+            if Button::new("Put In")
+                .enabled(changeable && !self.cdrom_path.trim().is_empty())
+                .show(ui)
+                .clicked()
+            {
+                answer = Some(self.put_in_cdrom());
+            }
+            if Button::new("Eject")
+                .enabled(changeable && drive.image.is_some())
+                .show(ui)
+                .clicked()
+            {
+                answer = Some(self.eject_cdrom());
+            }
+            if Button::new("Remove Drive")
+                .enabled(self.locked.is_none())
+                .show(ui)
+                .clicked()
+            {
+                answer = Some(self.remove_cdrom());
+            }
+        });
+        let note = if self.target.running {
+            "The running guest sees the disc change at once, even if it locked the drive. The choice is kept for the next start."
+        } else {
+            "The VM boots from the disc when its disk has no system."
+        };
+        Text::new(note).shade(Shade::Faint).show(ui);
+        answer
     }
 
     /// The folder a file dialog picked to share.
@@ -1017,7 +1174,7 @@ impl NetworkSettings {
             row.show(ui)
         });
         if shown.inner.is_some_and(|row| row.browse) {
-            self.browse = true;
+            self.browse = Some(crate::backend::PickFor::ShareFolder);
         }
         Field::new("Name in the guest")
             .help(Help::Text("Blank: the folder's own name.".into()))
@@ -1178,6 +1335,7 @@ impl NetworkSettings {
                 None
             }
             Pane::Adapter(_) => self.network_pane(ui, changeable, saved, current),
+            Pane::Cdrom(at) => self.cdrom_section(ui, at),
             Pane::Usb => self.usb_section(ui),
             Pane::Sound => self.sound_section(ui, changeable),
             Pane::Display => {
