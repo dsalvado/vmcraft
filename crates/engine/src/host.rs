@@ -50,6 +50,9 @@ pub struct Host {
     pub image_cache_chosen: bool,
     /// The image cache folder when the user chose none.
     pub image_cache_default: PathBuf,
+    /// The programs' logs folder ([`logging::folder`]): `~/.local/state/vmcraft/logs`.
+    /// Tests use a folder of their own.
+    pub logs: PathBuf,
     /// The host's network registry ([`net::Networks`]).
     pub networks: PathBuf,
     /// The network helper's socket, while its service runs.
@@ -146,6 +149,7 @@ impl Host {
             image_cache: default_image_cache(),
             image_cache_chosen: false,
             image_cache_default: default_image_cache(),
+            logs: logging::folder().unwrap_or_else(|| default_runtime_root().join("logs")),
             networks: net::default_path(vm_core::branding::DIR_NAME)
                 .unwrap_or_else(|| default_runtime_root().join(net::NETWORKS_FILE)),
             netd_socket: default_netd_socket(),
@@ -208,6 +212,7 @@ impl Host {
             image_cache: runtime_root.join("images"),
             image_cache_chosen: false,
             image_cache_default: runtime_root.join("images"),
+            logs: runtime_root.join("logs"),
             networks: runtime_root.join(net::NETWORKS_FILE),
             netd_socket: runtime_root.join("no-netd.sock"),
             netd_program: None,

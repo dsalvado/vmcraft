@@ -206,3 +206,10 @@ fn the_logs_folder_is_private() {
         0o700
     );
 }
+
+#[test]
+fn run_files_are_named_as_crafts_logger_names_them() {
+    assert_eq!(file_name("vmcraft-agent", 0), "vmcraft-agent.log");
+    assert_eq!(file_name("vmcraft-agent", 2), "vmcraft-agent.2.log");
+    assert_eq!(EARLIER_RUNS, 2);
+}

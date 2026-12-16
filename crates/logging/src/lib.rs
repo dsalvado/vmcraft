@@ -26,6 +26,7 @@ use std::time::Instant;
 use craft_platform::logs::{AppLogger, Filter, LogNames, crash};
 
 pub mod host;
+pub mod read;
 
 /// The line format every vmcraft log uses (`<time> <LEVEL> [<thread>] <target>: <message>`)
 /// and its UTC timestamp, so one reader reads the programs' logs and the VMs'.
@@ -62,6 +63,19 @@ pub const CRATES: &[&str] = &[
 /// The published programs' records: their binaries all start with the product's folder name
 /// (`vmcraft`, `vmcraft-agent`, `vmcraft-cli`), so one prefix directive covers them.
 const PROGRAMS: &str = vm_core::branding::DIR_NAME;
+
+/// How many earlier runs' logs each program keeps (`<program>.1.log` ...).
+pub const EARLIER_RUNS: usize = craft_platform::logs::KEEP;
+
+/// The log file of `program`'s run `run`: `<program>.log` for the latest,
+/// `<program>.<run>.log` for earlier ones (as craft's logger names them).
+pub fn file_name(program: &str, run: usize) -> String {
+    if run == 0 {
+        format!("{program}.log")
+    } else {
+        format!("{program}.{run}.log")
+    }
+}
 
 /// The first line of each run's log, after which the host's details follow.
 pub const OPENED: &str = "log opened";

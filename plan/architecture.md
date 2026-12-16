@@ -1166,7 +1166,7 @@ they report that instead of "stopped" and refuse to control it (QMP serves one c
 They never probe the QMP socket: QEMU accepts nothing while its client is connected, so
 probes fill the listen queue and a later `connect` blocks.
 
-## Logs (LOG.1, LOG.2)
+## Logs (LOG.1 to LOG.3)
 
 The engine and programs write records through the `log` facade; only the programs
 install a logger, through `logging::start` (craft-libs' `craft_platform::logs`, as the
@@ -1208,6 +1208,17 @@ the runtime folder's `qemu.log`, `swtpm.log` and `virtiofs-*.log` (each line at 
 read from its words), QEMU's exit (`vm_log::ending`) and the running time. A run's log
 stops at 8 MiB. `Logs/` is not bundle content: `verify_files` lists only known files, so
 verify, clone and move leave it out.
+
+Logs are read back by `logging::read` (one parser for both, since both use
+`format_line`): `read` takes only a regular file (`symlink_metadata`, so a link planted
+in a VM's `Logs/` is refused), its last 32 MiB, lossily decoded; `parse` makes an entry of
+each line in the format and adds other lines to the entry before (a message's further
+lines, a backtrace), or makes them an entry with no level at the top; `select` filters by
+least level and search words and cuts a page. The commands are `engine::commands::logs`:
+`log.read` (`program` desktop, agent or cli, `run` 0 to 2, the folder `Host::logs`),
+`vm.log` (`run` 0 to 3, `vm_log::file_name`), `log.folder` and `vm.log-folder`. They are
+polled reads (trace level), and `vm.log` is in `READS_ONLY`, so it runs during a job and
+is not written into the VM's log.
 
 ## Command line
 

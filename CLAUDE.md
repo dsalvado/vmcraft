@@ -2,7 +2,7 @@
 
 vmcraft is a planned virtual machine manager written in Rust, built on QEMU (KVM on Linux). The goal is to propose it to the ArtCraft team as `storytold/vmcraft`, a "Craft" suite app alongside [wordcraft](https://github.com/storytold/wordcraft) and [gridcraft](https://github.com/storytold/gridcraft), installed through [craft-launcher](https://github.com/storytold/craft-launcher).
 
-**Status (12 Dec 2026): step 0, M0, M1, M2, M3, M4, M5 (unattended installs) and M6 (host integration: autostart, shared folders, USB; M6.10 UI polish) are done; M7 (moves and interchange, M7.1 to M7.8) is in progress: M7.1 (package format) and M7.2 (jobs) done. Before M7.3 (decided 15 Dec 2026): logging and the console's device bar (LOG.1 to LOG.6, with HW.1 moved in); LOG.1 (the app's log) and LOG.2 (each VM's log) done, LOG.3 (log commands) next** Progress is tracked in `plan/status.md`, tasks in `plan/execution-plan.md`, layout in `plan/architecture.md`.
+**Status (12 Dec 2026): step 0, M0, M1, M2, M3, M4, M5 (unattended installs) and M6 (host integration: autostart, shared folders, USB; M6.10 UI polish) are done; M7 (moves and interchange, M7.1 to M7.8) is in progress: M7.1 (package format) and M7.2 (jobs) done. Before M7.3 (decided 15 Dec 2026): logging and the console's device bar (LOG.1 to LOG.6, with HW.1 moved in); LOG.1 (the app's log), LOG.2 (each VM's log) and LOG.3 (log commands) done, LOG.4 (log viewer) next** Progress is tracked in `plan/status.md`, tasks in `plan/execution-plan.md`, layout in `plan/architecture.md`.
 
 ## Reference files
 

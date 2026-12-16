@@ -19,6 +19,7 @@ mod clone;
 mod host;
 mod jobs;
 mod library;
+mod logs;
 mod network;
 mod params;
 mod release;
@@ -127,6 +128,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(jobs::commands());
     commands.extend(library::commands());
     commands.extend(host::commands());
+    commands.extend(logs::commands());
     commands.extend(catalog::commands());
     commands.extend(release::commands());
     commands
@@ -144,6 +146,8 @@ pub const READS_ONLY: &[&str] = &[
     "vm.transfers",
     "vm.install-status",
     "snapshot.list",
+    "vm.log",
+    "vm.log-folder",
 ];
 
 /// Refuses command `id` when it would change the VM a job is working on.
@@ -303,6 +307,7 @@ impl Registry {
 /// they succeed. Their failures are logged like any other.
 pub fn polled(id: &str) -> bool {
     READS_ONLY.contains(&id)
+        || id.starts_with("log.")
         || id.ends_with(".list")
         || id.ends_with("-status")
         || id.ends_with(".status")

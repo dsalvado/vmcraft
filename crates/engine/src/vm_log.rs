@@ -171,6 +171,15 @@ fn clean(line: &str) -> String {
     out
 }
 
+/// The log of run `run`: `vm.log` for the latest, `vm.<run>.log` for earlier ones.
+pub fn file_name(run: usize) -> String {
+    if run == 0 {
+        FILE.to_owned()
+    } else {
+        format!("vm.{run}.log")
+    }
+}
+
 /// Makes `dir` (private to the user), moves the earlier runs up and opens a new
 /// [`FILE`], also private.
 pub fn rotate(dir: &Path) -> std::io::Result<(File, PathBuf)> {
@@ -180,13 +189,7 @@ pub fn rotate(dir: &Path) -> std::io::Result<(File, PathBuf)> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let numbered = |n: usize| {
-        if n == 0 {
-            dir.join(FILE)
-        } else {
-            dir.join(format!("vm.{n}.log"))
-        }
-    };
+    let numbered = |n: usize| dir.join(file_name(n));
     for n in (0..KEEP).rev() {
         match std::fs::rename(numbered(n), numbered(n + 1)) {
             Ok(()) => {}
