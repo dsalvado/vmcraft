@@ -17,6 +17,7 @@ log.workspace = true
 # Each VM's own log (LOG.2): the shared line format and the host's facts.
 logging.workspace = true
 bundle.workspace = true
+package.workspace = true
 release-verify.workspace = true
 qmp.workspace = true
 net.workspace = true

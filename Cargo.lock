@@ -2519,6 +2519,7 @@ dependencies = [
  "netd",
  "nix",
  "openpgp-verify",
+ "package",
  "qmp",
  "release-verify",
  "rfb",

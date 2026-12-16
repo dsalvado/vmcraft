@@ -90,6 +90,8 @@ pub enum PickFor {
     CdromImage,
     /// The console's device bar: a disc image for a CD/DVD drive.
     BarImage,
+    /// Move to Another Host: the folder the package goes to.
+    MoveFolder,
 }
 
 /// What kind of path a dialog picks.

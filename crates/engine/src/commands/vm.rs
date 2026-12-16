@@ -549,12 +549,6 @@ pub fn commands() -> Vec<Command> {
             enabled: when_running,
             implementation: Implementation::Ready(console),
         },
-        planned(
-            "vm.move",
-            "Move to Another Host",
-            "Moves the shut-down VM to another host.",
-            "M7",
-        ),
         Command {
             id: "vm.install-tools",
             label: "Install Guest Tools",
@@ -2288,6 +2282,12 @@ fn status(engine: &mut Engine, params: &Params) -> Output {
     engine.reap_exited();
     if engine.is_running_elsewhere(&id) {
         return Ok(json!({"state": "elsewhere", "running": true}));
+    }
+    if let Some(moved) = bundle.moved_away().map_err(CommandError::failed)? {
+        return Ok(
+            json!({"state": "moved", "running": false, "package": moved.package,
+                         "moved": moved.moved}),
+        );
     }
     match engine.running_mut(&id) {
         None if bundle.suspended().map_err(CommandError::failed)?.is_some() => {

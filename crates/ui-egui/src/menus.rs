@@ -76,6 +76,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.make-template",
             "template.to-vm",
             "vm.move",
+            "vm.move-back",
             "vm.install-tools",
             SEPARATOR,
             "vm.removable-devices",
@@ -158,6 +159,9 @@ pub const SUMMARY_SUSPENDED: &[&str] = &[
     "vm.settings",
 ];
 
+/// The summary page's buttons for a VM that moved to another host.
+pub const SUMMARY_MOVED: &[&str] = &["vm.move-back", "vm.log"];
+
 /// The summary page's buttons for a template.
 pub const SUMMARY_TEMPLATE: &[&str] = &["vm.clone", "template.to-vm", "vm.snapshot-manager"];
 
@@ -174,6 +178,7 @@ pub fn bound_ids() -> impl Iterator<Item = &'static str> {
         .chain(SUMMARY.iter().copied())
         .chain(SUMMARY_SUSPENDED.iter().copied())
         .chain(SUMMARY_TEMPLATE.iter().copied())
+        .chain(SUMMARY_MOVED.iter().copied())
         .chain(CONSOLE.iter().copied())
         .chain(FULL_SCREEN.iter().copied())
         .chain(SERIAL.iter().copied())

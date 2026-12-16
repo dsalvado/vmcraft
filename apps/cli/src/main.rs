@@ -155,6 +155,11 @@ mod app {
                 if id == "vm.power-on" {
                     eprintln!("The VM runs in the background; `{PROGRAM} vm shut-down` stops it.");
                 }
+                if let Some(job) = value.get("job").and_then(Value::as_u64) {
+                    eprintln!(
+                        "Job {job} runs in the host agent; `{PROGRAM} job list` follows it and `{PROGRAM} job cancel --id {job}` stops it."
+                    );
+                }
                 ExitCode::SUCCESS
             }
             Err(error) => {
@@ -178,6 +183,10 @@ mod app {
         match registry.run(&mut engine, id, arguments) {
             Ok(value) => {
                 print_result(&value, json);
+                if let Some(job) = value.get("job").and_then(Value::as_u64) {
+                    // A job lives as long as this process: wait for it.
+                    return wait_for_job(&mut engine, job, json);
+                }
                 match signals {
                     Some(signals) => foreground(registry, &mut engine, arguments, &signals),
                     None => ExitCode::SUCCESS,
@@ -187,6 +196,48 @@ mod app {
                 eprintln!("{PROGRAM}: {error}");
                 exit_code(&error)
             }
+        }
+    }
+
+    /// Waits for job `id`, run in this process, showing its phase; Ctrl+C cancels it.
+    fn wait_for_job(engine: &mut Engine, id: u64, json: bool) -> ExitCode {
+        use engine::jobs::State;
+        let Some(job) = engine.jobs().get(id) else {
+            return ExitCode::SUCCESS;
+        };
+        let signals = watch_signals();
+        let mut said = String::new();
+        loop {
+            if signals.load(Ordering::SeqCst) > 0 {
+                job.cancel();
+            }
+            engine.settle_jobs();
+            match job.state() {
+                State::Running { phase, done, total } => {
+                    let line = match total.filter(|&t| t > 0) {
+                        Some(total) => format!("{phase}: {}%", done.saturating_mul(100) / total),
+                        None => phase,
+                    };
+                    if line != said {
+                        eprintln!("{line}");
+                        said = line;
+                    }
+                }
+                State::Finishing => {}
+                State::Done(result) => {
+                    print_result(&result, json);
+                    return ExitCode::SUCCESS;
+                }
+                State::Failed(why) => {
+                    eprintln!("{PROGRAM}: {why}");
+                    return ExitCode::from(FAILED);
+                }
+                State::Cancelled => {
+                    eprintln!("{PROGRAM}: cancelled");
+                    return ExitCode::from(FAILED);
+                }
+            }
+            std::thread::sleep(POLL);
         }
     }
 

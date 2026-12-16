@@ -99,7 +99,7 @@ fn exit_codes_tell_mistakes_from_failures() {
     assert_eq!(stopped.status.code(), Some(3));
     assert!(stderr(&stopped).contains("The VM is not running."));
 
-    let planned = vmcraft(dir.path(), &["vm", "move", &bundle]);
+    let planned = vmcraft(dir.path(), &["vm", "export-ovf", &bundle]);
     assert_eq!(planned.status.code(), Some(3));
     assert!(stderr(&planned).contains("planned for M7"));
 
@@ -120,6 +120,29 @@ fn results_print_for_people_or_as_json() {
     let info: Value = serde_json::from_str(&stdout(&info)).unwrap();
     assert_eq!(info["spec"]["name"], "Test VM");
     assert_eq!(info["running"], false);
+}
+
+#[test]
+fn a_move_without_the_host_agent_waits_for_its_job() {
+    let dir = TempDir::new().unwrap();
+    let bundle = bundle(dir.path());
+    let away = dir.path().join("usb-drive");
+    std::fs::create_dir(&away).unwrap();
+    let moved = vmcraft(
+        dir.path(),
+        &["vm", "move", &bundle, away.to_str().unwrap(), "--json"],
+    );
+    assert!(moved.status.success(), "{}", stderr(&moved));
+    assert!(
+        stderr(&moved).contains("Writing the package"),
+        "{}",
+        stderr(&moved)
+    );
+    assert!(away.join("Test VM.vmcraftpkg").is_file());
+    assert_eq!(status(dir.path(), &bundle)["state"], "moved");
+    let again = vmcraft(dir.path(), &["vm", "power-on", &bundle]);
+    assert_eq!(again.status.code(), Some(3));
+    assert!(stderr(&again).contains("moved to another host"));
 }
 
 #[test]
@@ -264,9 +287,22 @@ fn commands_go_to_the_host_agent_when_it_runs() {
     let info: Value = serde_json::from_str(&stdout(&info)).unwrap();
     assert_eq!(info["spec"]["machine"]["version"], "9.0");
 
-    let planned = vmcraft(dir.path(), &["vm", "move", "Remote.vmcraft"]);
+    let planned = vmcraft(dir.path(), &["vm", "export-ovf", "Remote.vmcraft"]);
     assert_eq!(planned.status.code(), Some(3));
     assert!(stderr(&planned).contains("planned for M7"));
+    // A job runs in the agent, which outlives this command.
+    let away = dir.path().join("usb-drive");
+    std::fs::create_dir(&away).unwrap();
+    let moving = vmcraft(
+        dir.path(),
+        &["vm", "move", "Remote.vmcraft", away.to_str().unwrap()],
+    );
+    assert!(moving.status.success(), "{}", stderr(&moving));
+    assert!(
+        stderr(&moving).contains("runs in the host agent"),
+        "{}",
+        stderr(&moving)
+    );
     let bad = vmcraft(dir.path(), &["vm", "create", ".", "X", "--memory-mib", "1"]);
     assert_eq!(bad.status.code(), Some(2));
 

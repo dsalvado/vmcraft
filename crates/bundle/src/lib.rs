@@ -70,6 +70,13 @@ pub const SUSPEND_INFO_FILE: &str = "suspend/info.json";
 const SUSPEND_INFO_TEMP_FILE: &str = "suspend/info.json.tmp";
 const MAX_SUSPEND_INFO: u64 = 64 * 1024;
 
+/// The record of a VM moved to another host (M7.3): while it is there, the VM can't
+/// start or change here, so two copies never run with one MAC address. Not bundle
+/// content: a move or clone leaves it behind.
+pub const MOVED_FILE: &str = "moved.json";
+const MOVED_TEMP_FILE: &str = "moved.json.tmp";
+const MAX_MOVED: u64 = 64 * 1024;
+
 const SPEC_TEMP_FILE: &str = "vm.json.tmp";
 const SNAPSHOTS_TEMP_FILE: &str = "snapshots.json.tmp";
 const MAX_TPM_FILES: usize = 64;
@@ -127,6 +134,31 @@ pub enum BundleError {
     BadFolderName(String),
     #[error("a bundle's VM id can't change")]
     IdChanged,
+    #[error("{MOVED_FILE}: {0}")]
+    MovedAway(String),
+}
+
+/// Where a VM moved away to ([`MOVED_FILE`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MovedAway {
+    /// The format; this code writes and reads 1.
+    pub version: u32,
+    /// When it moved, in seconds since 1970-01-01 UTC.
+    pub moved: u64,
+    /// The package it was written to, as this host saw it.
+    pub package: String,
+}
+
+impl MovedAway {
+    pub const VERSION: u32 = 1;
+}
+
+/// Whether the bundle at `root` holds a VM moved to another host. Only looks for the
+/// record (one `stat`), so it is cheap enough for every command's checks; a link is not
+/// taken for one.
+pub fn is_moved_away(root: &Path) -> bool {
+    fs::symlink_metadata(root.join(MOVED_FILE)).is_ok_and(|m| m.is_file())
 }
 
 /// The record of a suspended VM's saved state ([`SUSPEND_MEMORY_FILE`]).
@@ -553,6 +585,43 @@ impl Bundle {
             }
         }
         Ok(())
+    }
+
+    /// Where the VM moved to, when it was moved to another host.
+    pub fn moved_away(&self) -> Result<Option<MovedAway>, BundleError> {
+        let path = fixed(MOVED_FILE)?;
+        let Some(text) = self.read_text(&path, MAX_MOVED)? else {
+            return Ok(None);
+        };
+        if text.len() as u64 > MAX_MOVED {
+            return Err(BundleError::MovedAway("too large".into()));
+        }
+        let moved: MovedAway =
+            serde_json::from_str(&text).map_err(|e| BundleError::MovedAway(e.to_string()))?;
+        if moved.version != MovedAway::VERSION {
+            return Err(BundleError::MovedAway(format!(
+                "version {} is not one this vmcraft reads",
+                moved.version
+            )));
+        }
+        Ok(Some(moved))
+    }
+
+    /// Records that the VM moved to another host: from now on it can't start here.
+    pub fn mark_moved_away(&self, moved: &MovedAway) -> Result<(), BundleError> {
+        let text = serde_json::to_string_pretty(moved)
+            .map_err(|e| BundleError::MovedAway(e.to_string()))?;
+        self.write_atomic(MOVED_FILE, MOVED_TEMP_FILE, &text)
+    }
+
+    /// Takes the move back: the VM is this host's again.
+    pub fn clear_moved_away(&self) -> Result<(), BundleError> {
+        let path = self.path_of(&fixed(MOVED_FILE)?);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_error(&path, &e)),
+        }
     }
 
     /// Each disk's chain of images, in spec order: the VM's own image first, then the

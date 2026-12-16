@@ -1607,3 +1607,39 @@ zeros are skipped rather than written, so sparse disks stay sparse. Any failure,
 cancel from the progress callback, removes the staging folder. The manifest catches
 damage, not tampering: anyone can write a matching one, so everything in a package is
 still checked as it is used (M7.4).
+
+### Move out (M7.3)
+
+`vm.move` (`commands::moves`) runs `move_out::plan` under the engine: it only reads,
+except that a suspended VM's saved state is dropped when `discard-state` says so (another
+host's QEMU can't load it). It refuses a VM marked moved, a folder that isn't one or is
+inside the bundle, and a template with live linked clones; it lists the bundle's files
+(`verify_files`, so logs, the lock and the moved mark stay behind), the network
+definitions the adapters name (now or in a snapshot) from this host's registry, and the
+package's name (`move_out::free_name`: `<name>.vmcraftpkg`, then `<name> 2` and so on).
+For a linked clone, `linked: flatten` (the default) finds each spec's lowest image of a
+template-backed disk (the VM's own when its snapshot has no image of the disk, else the
+snapshot's) and plans `disk::convert` of it with the template's chain, plus every spec
+(the VM's and each snapshot's) written again without `base`; the images above keep their
+backing names, which already name the lowest image. `linked: template` adds the template's
+files under `template/` and names it in the header (one template only).
+
+`Plan::run` is the job's work: conversions and rewritten specs go to a hidden
+`.moving-<uuid>` folder in the bundle (removed however it ends), staged files replace the
+originals in the source list, and `package::write` reports its bytes through the ticket.
+The work returns `Outcome::Finish(Written::finish())`: under the engine, that step refuses
+if the VM was started meanwhile, writes `moved.json` (`Bundle::mark_moved_away`) and
+reports the package, files, bytes, how many images were flattened and the template. The
+closure holds a guard that removes the package when it is dropped unrun, so a cancel at
+any point leaves no package for a VM not marked moved.
+
+`commands::moves::moved_away` runs beside the job check in `Registry::run` and
+`availability`: a command naming a bundle that has `moved.json` (`bundle::is_moved_away`,
+one `stat`) is disabled unless it is a read (`READS_ONLY`), a `job.` command or in
+`ON_MOVED` (`vm.move-back`, `library.remove`, `vm.open`). `vm.status` reports
+`{"state": "moved", "package", "moved"}`. `vm.move-back` removes the mark and keeps the
+package. The CLI waits for a job it ran in its own process (no host agent), printing each
+phase and cancelling on Ctrl+C; with the agent it prints how to follow the job. The
+window's Move to Another Host asks for a folder (`PickFor::MoveFolder`) and runs
+`vm.move` with the defaults; a moved VM's summary shows its state and `SUMMARY_MOVED`
+(Take Move Back, View VM Log).

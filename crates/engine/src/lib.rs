@@ -39,6 +39,7 @@ pub mod jobs;
 pub mod launcher;
 pub mod library;
 pub mod linked;
+pub mod move_out;
 pub mod shares;
 pub mod snapshot;
 #[cfg(unix)]

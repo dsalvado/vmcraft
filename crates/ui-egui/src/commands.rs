@@ -365,6 +365,19 @@ impl Commands {
             // The app asks for its parameters in the New Virtual Machine form.
             return Ok(());
         }
+        if id == "vm.move" {
+            // The app asks for the folder itself; the engine checks the VM.
+            if context.bundle.is_none() {
+                return Err("Select a VM first.".into());
+            }
+            if context.sample {
+                return Err("This is the preview's sample VM, not a real one.".into());
+            }
+            if !context.can_pick {
+                return Err("Not in this app yet; use `vmcraft-cli vm move`.".into());
+            }
+            return Ok(());
+        }
         if info.local {
             return match id {
                 "file.close-tab" if context.bundle.is_none() => Err("No VM tab is open.".into()),

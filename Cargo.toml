@@ -21,6 +21,7 @@ openpgp-verify = { path = "crates/openpgp-verify" }
 unattend = { path = "crates/unattend" }
 spec = { path = "crates/spec" }
 bundle = { path = "crates/bundle" }
+package = { path = "crates/package" }
 qmp = { path = "crates/qmp" }
 net = { path = "crates/net" }
 dhcp = { path = "crates/dhcp" }

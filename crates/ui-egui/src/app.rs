@@ -112,6 +112,8 @@ pub struct VmTab {
     pub template: bool,
     /// Suspended, as far as known.
     pub suspended: bool,
+    /// Moved to another host (M7.3), as far as known.
+    pub moved: bool,
 }
 
 impl VmTab {
@@ -124,6 +126,7 @@ impl VmTab {
             sample: true,
             template: false,
             suspended: false,
+            moved: false,
         }
     }
 
@@ -149,6 +152,7 @@ impl VmTab {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             suspended: false,
+            moved: false,
         })
     }
 }
@@ -195,6 +199,8 @@ pub struct Vmcraft {
     device_bar: Option<DeviceBar>,
     /// The VM and CD/DVD drive the device bar asked a disc image for.
     bar_drive: Option<(String, String)>,
+    /// The VM Move to Another Host asked a folder for.
+    move_target: Option<String>,
     /// The dialog open over the window, if any.
     dialog: Option<Open>,
     /// The Snapshot Manager comes back when the dialog opened from it finishes.
@@ -294,6 +300,7 @@ impl Vmcraft {
             log_views: Vec::new(),
             device_bar: None,
             bar_drive: None,
+            move_target: None,
             dialog: None,
             back_to_manager: false,
             back_to_editor: false,
@@ -1072,6 +1079,17 @@ impl Vmcraft {
                     });
                 }
             }
+            "vm.move" => {
+                let target = self.target();
+                if let (Some(picker), Some(target)) = (&mut self.picker, target) {
+                    self.move_target = Some(target.bundle);
+                    picker.ask(
+                        PickFor::MoveFolder,
+                        "Folder for the Package (a USB drive, a share)",
+                        Pick::Folder,
+                    );
+                }
+            }
             "vm.open" => {
                 if let Some(picker) = &mut self.picker {
                     picker.ask(PickFor::OpenBundle, "Open VM Bundle", Pick::Folder);
@@ -1268,6 +1286,7 @@ impl Vmcraft {
                         settings.picked_cdrom_image(&path);
                     }
                     (PickFor::BarImage, _) => self.bar_picked(&path),
+                    (PickFor::MoveFolder, _) => self.move_to(&path),
                     // The dialog that asked was closed meanwhile.
                     _ => {}
                 },
@@ -1297,9 +1316,14 @@ impl Vmcraft {
             .as_ref()
             .and_then(|status| status.get("state").and_then(Value::as_str))
             == Some("suspended");
+        let moved = status
+            .as_ref()
+            .and_then(|status| status.get("state").and_then(Value::as_str))
+            == Some("moved");
         if let Some(tab) = self.tabs.get_mut(at) {
             tab.running = running;
             tab.suspended = suspended;
+            tab.moved = moved;
         }
         self.refresh_network();
         self.refresh_tools();
@@ -1969,6 +1993,30 @@ impl Vmcraft {
         }
     }
 
+    /// Starts moving the VM Move to Another Host was chosen for into a package in
+    /// `folder`. The job shows in the status bar; a linked clone is flattened.
+    fn move_to(&mut self, folder: &str) {
+        let Some(bundle) = self.move_target.take() else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle));
+        arguments.insert("folder".into(), Value::String(folder.to_owned()));
+        match self.backend.run("vm.move", &arguments) {
+            Ok(started) => {
+                let package = started
+                    .get("package")
+                    .and_then(Value::as_str)
+                    .unwrap_or(folder);
+                self.notes.push(format!(
+                    "Moving to {package}. The status bar shows how far it got; when it is done, import the package on the other host."
+                ));
+                self.jobs.look_soon();
+            }
+            Err(error) => self.notes.push(error),
+        }
+    }
+
     /// The device bar under the console, once the console has shown.
     pub fn device_bar_state(&mut self) -> Option<&mut DeviceBar> {
         self.device_bar.as_mut()
@@ -1999,7 +2047,9 @@ impl Vmcraft {
     }
 
     fn summary(&mut self, ui: &mut Ui, tab: &VmTab) {
-        let buttons = if tab.template {
+        let buttons = if tab.moved {
+            menus::SUMMARY_MOVED
+        } else if tab.template {
             menus::SUMMARY_TEMPLATE
         } else if tab.suspended {
             menus::SUMMARY_SUSPENDED
@@ -2012,6 +2062,7 @@ impl Vmcraft {
             .filter(|id| menus::shown(&self.commands, id, self.preview))
             .collect();
         let state = match (tab.template, tab.suspended, tab.running) {
+            _ if tab.moved => "Moved to another host: take the move back to use it here",
             (true, _, _) => "Template: clone it to make VMs from it",
             (_, true, _) => "Suspended",
             (_, _, Some(true)) => "Running",

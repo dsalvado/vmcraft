@@ -23,6 +23,7 @@ mod host;
 mod jobs;
 mod library;
 mod logs;
+mod moves;
 mod network;
 mod params;
 mod release;
@@ -124,6 +125,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(cdrom::commands());
     commands.extend(devices::commands());
     commands.extend(hardware::commands());
+    commands.extend(moves::commands());
     commands.extend(snapshot::commands());
     commands.extend(template::commands());
     commands.extend(clone::commands());
@@ -212,6 +214,7 @@ impl Registry {
                 planned: (*planned).into(),
             },
             Some(command) => match busy(engine, command.id, arguments)
+                .and_then(|()| moves::moved_away(command.id, arguments))
                 .and_then(|()| (command.enabled)(engine, arguments))
             {
                 Ok(()) => Availability::Enabled,
@@ -283,6 +286,7 @@ impl Registry {
         let params =
             Params::check(command.params, arguments).map_err(CommandError::BadArguments)?;
         busy(engine, command.id, arguments).map_err(CommandError::Disabled)?;
+        moves::moved_away(command.id, arguments).map_err(CommandError::Disabled)?;
         (command.enabled)(engine, arguments).map_err(CommandError::Disabled)?;
         run(engine, &params)
     }
