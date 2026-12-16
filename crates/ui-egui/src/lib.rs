@@ -15,6 +15,7 @@ pub mod guest_input;
 pub mod hardware;
 pub mod jobs;
 pub mod keys;
+pub mod log_view;
 pub mod look;
 pub mod menus;
 pub mod network;

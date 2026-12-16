@@ -1166,7 +1166,7 @@ they report that instead of "stopped" and refuse to control it (QMP serves one c
 They never probe the QMP socket: QEMU accepts nothing while its client is connected, so
 probes fill the listen queue and a later `connect` blocks.
 
-## Logs (LOG.1 to LOG.3)
+## Logs (LOG.1 to LOG.4)
 
 The engine and programs write records through the `log` facade; only the programs
 install a logger, through `logging::start` (craft-libs' `craft_platform::logs`, as the
@@ -1219,6 +1219,16 @@ least level and search words and cuts a page. The commands are `engine::commands
 `vm.log` (`run` 0 to 3, `vm_log::file_name`), `log.folder` and `vm.log-folder`. They are
 polled reads (trace level), and `vm.log` is in `READS_ONLY`, so it runs during a job and
 is not written into the VM's log.
+
+The viewer is `ui_egui::log_view::LogViewer`, one modeless craft `Dialog` per log
+(`Source::App` or `Source::Vm`), held by the app in `log_views`. The app fires `log.read`
+and `vm.log` (backend commands, so the bindings test knows them) to open one; each frame
+a viewer whose view changed (`stale`) gives its `request()`, the app runs it on the
+backend and hands back the answer (`load`). The table is a craft `List<u64>` keyed by the
+entry's line, with columns: levels are craft `CellStatus` cells in `Tone::Bad` and
+`Tone::Warn`, debug rows `RowInk::Dimmed`. The viewer answers with an `Action`: Copy
+(through craft's clipboard), Reveal (`OpenRequest::Reveal`, which craft runs off the UI
+thread), a note, or closed.
 
 ## Command line
 

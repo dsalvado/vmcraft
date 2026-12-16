@@ -92,7 +92,7 @@ pub fn commands() -> Vec<Command> {
     vec![
         Command {
             id: "log.read",
-            label: "View Log",
+            label: "View vmcraft Log",
             description: "Reads vmcraft's own log (the app's, the host agent's or the command line's), latest run or an earlier one: entries with time, level, thread, source and message, filtered by level and search words, a page at a time, with how many of each level the log has.",
             shortcut: None,
             params: READ_PARAMS,
@@ -110,7 +110,7 @@ pub fn commands() -> Vec<Command> {
         },
         Command {
             id: "vm.log",
-            label: "View Log",
+            label: "View VM Log",
             description: "Reads the VM's log, of its latest start or an earlier one: the host and devices it started with, QEMU's events, the commands run on it, its programs' error output and how it ended, as entries filtered by level and search words, a page at a time.",
             shortcut: None,
             params: VM_READ_PARAMS,

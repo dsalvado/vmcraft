@@ -80,11 +80,12 @@ pub const MENUS: &[(&str, &[&str])] = &[
             SEPARATOR,
             "vm.removable-devices",
             "vm.settings",
+            "vm.log",
             SEPARATOR,
             "library.remove",
         ],
     ),
-    ("Help", &["help.contents", "help.about"]),
+    ("Help", &["help.contents", "log.read", "help.about"]),
 ];
 
 /// The toolbar's commands by group.
@@ -95,7 +96,13 @@ pub const TOOLBAR: &[&[&str]] = &[
 ];
 
 /// The Home tab's buttons.
-pub const HOME: &[&str] = &["vm.create", "vm.open", "host.add", "edit.network-editor"];
+pub const HOME: &[&str] = &[
+    "vm.create",
+    "vm.open",
+    "host.add",
+    "edit.network-editor",
+    "log.read",
+];
 
 /// The summary page's buttons.
 pub const SUMMARY: &[&str] = &[
@@ -106,6 +113,7 @@ pub const SUMMARY: &[&str] = &[
     "vm.snapshot",
     "vm.snapshot-manager",
     "vm.settings",
+    "vm.log",
 ];
 
 /// The buttons above a VM's console.
@@ -120,6 +128,7 @@ pub const CONSOLE: &[&str] = &[
     "vm.shut-down",
     "vm.restart",
     "vm.power-off",
+    "vm.log",
 ];
 
 /// The buttons above a VM's serial console.
@@ -129,6 +138,7 @@ pub const SERIAL: &[&str] = &[
     "vm.shut-down",
     "vm.restart",
     "vm.power-off",
+    "vm.log",
 ];
 
 /// The slim toolbar over a full-screen console.

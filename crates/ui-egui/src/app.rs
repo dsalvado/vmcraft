@@ -185,6 +185,8 @@ pub struct Vmcraft {
     backend_error: Option<String>,
     about: About,
     about_open: bool,
+    /// The open log viewers: vmcraft's own and VMs' ([`crate::log_view`]).
+    log_views: Vec<crate::log_view::LogViewer>,
     /// The dialog open over the window, if any.
     dialog: Option<Open>,
     /// The Snapshot Manager comes back when the dialog opened from it finishes.
@@ -281,6 +283,7 @@ impl Vmcraft {
             backend_error,
             about: About::new(build),
             about_open: false,
+            log_views: Vec::new(),
             dialog: None,
             back_to_manager: false,
             back_to_editor: false,
@@ -432,6 +435,66 @@ impl Vmcraft {
             running: tab.running == Some(true),
             template: tab.template,
         })
+    }
+
+    /// Opens the log viewer of `source`, or brings it back to the log's end when it is
+    /// open already.
+    fn open_log(&mut self, source: crate::log_view::Source) {
+        match self
+            .log_views
+            .iter_mut()
+            .find(|view| view.source.same_log(&source))
+        {
+            Some(view) => {
+                view.run = 0;
+                view.offset = None;
+                view.stale = true;
+            }
+            None => self.log_views.push(crate::log_view::LogViewer::new(source)),
+        }
+    }
+
+    /// The open log viewers: each reads its log when it must, then shows.
+    fn log_views(&mut self, ui: &mut Ui) {
+        use crate::log_view::Action;
+        let mut closed = Vec::new();
+        for (at, view) in self.log_views.iter_mut().enumerate() {
+            if view.stale {
+                let (id, arguments) = view.request();
+                view.load(self.backend.run(id, &arguments));
+            }
+            match view.show(ui) {
+                Some(Action::Copy(text)) => {
+                    let entries = text.lines().count();
+                    let clipboard = ClipboardHandle::of(ui.ctx());
+                    match clipboard.offer(&[ClipItem::Text(text.as_str().into())]) {
+                        Ok(_) => self.notes.push(if entries == 1 {
+                            "Copied the log entry.".to_owned()
+                        } else {
+                            format!("Copied {entries} lines of the log.")
+                        }),
+                        Err(error) => self.notes.push(format!("Couldn't copy: {error}")),
+                    }
+                }
+                Some(Action::Reveal(file)) => {
+                    craft::ui::runtime::open::request_open(
+                        ui.ctx(),
+                        craft::ui::runtime::open::OpenRequest::Reveal(file.into()),
+                    );
+                }
+                Some(Action::Note(note)) => self.notes.push(note),
+                Some(Action::Closed) => closed.push(at),
+                None => {}
+            }
+        }
+        for at in closed.into_iter().rev() {
+            self.log_views.remove(at);
+        }
+    }
+
+    /// The open log viewers, for tests.
+    pub fn log_viewers(&self) -> &[crate::log_view::LogViewer] {
+        &self.log_views
     }
 
     /// Copies `files` (dropped on the console of the VM in front) into its guest's drop
@@ -972,6 +1035,17 @@ impl Vmcraft {
             }
             "file.close-tab" => self.close_tab(self.selected),
             "help.about" => self.about_open = true,
+            "log.read" => self.open_log(crate::log_view::Source::App {
+                program: "desktop".into(),
+            }),
+            "vm.log" => {
+                if let Some(target) = self.target() {
+                    self.open_log(crate::log_view::Source::Vm {
+                        bundle: target.bundle,
+                        name: target.name,
+                    });
+                }
+            }
             "vm.open" => {
                 if let Some(picker) = &mut self.picker {
                     picker.ask(PickFor::OpenBundle, "Open VM Bundle", Pick::Folder);
@@ -1276,6 +1350,7 @@ impl Vmcraft {
             self.about.show(ui, &mut open);
             self.about_open = open;
         }
+        self.log_views(ui);
         self.dialogs(ui);
     }
 
