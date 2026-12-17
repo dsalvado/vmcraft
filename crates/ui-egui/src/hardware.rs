@@ -70,7 +70,7 @@ pub fn memory_words(mib: u64) -> String {
     bytes_words(mib.saturating_mul(1024 * 1024))
 }
 
-/// A disk bus as Workstation-style labels name it.
+/// A disk bus as the device list names it.
 fn bus_words(bus: &str) -> &'static str {
     match bus {
         "virtio-scsi" => "SCSI",
@@ -106,7 +106,7 @@ fn file_name(path: &str) -> String {
         .to_owned()
 }
 
-/// The VM's devices in the order Workstation lists them: memory, processors, disks,
+/// The VM's devices in the device list's order: memory, processors, disks,
 /// CD/DVD drives, network adapters, USB, sound, display, then firmware and TPM.
 pub fn devices(info: &Value) -> Vec<Device> {
     let mut devices = Vec::new();

@@ -467,6 +467,55 @@ The terminal or RDP client is a user setting, so power users can pick their own.
 | Ready | Enabled, labelled "SSH" or "Remote desktop" |
 | Private network only | Replaced by an explanation, as above |
 
+### Performance: matching VMware's speed
+
+Guest speed on a Linux host is set by how vmcraft configures QEMU and KVM, not by how fast vmcraft's own Rust code runs. KVM is as capable a hypervisor as VMware's; QEMU-based tools fall behind mainly because their defaults are conservative. vmcraft closes the gap by shipping tuned defaults in every OS profile and checking them against VMware on every release.
+
+vmcraft's own code matters for three things only: time from clicking Start to QEMU running, UI and console latency, and the frame path from QEMU's D-Bus display into the egui window. Those get their own budgets below.
+
+| Area | vmcraft default | What it gains |
+| --- | --- | --- |
+| CPU model | Host CPU model (`-cpu host`) for VMs that stay on one host; a named baseline only for VMs marked as movable. Guest topology (sockets, cores, threads) matches the host | Guest uses every instruction the host has (AVX-512, AES and so on) |
+| Windows enlightenments | All [recommended Hyper-V enlightenments](https://qemu.readthedocs.io/en/master/system/i386/hyperv.html): `hv-relaxed`, `hv-vapic`, `hv-spinlocks`, `hv-vpindex`, `hv-runtime`, `hv-time`, `hv-synic`, `hv-stimer`, `hv-frequencies`, `hv-tlbflush`, `hv-ipi`, plus `hv-evmcs` on Intel. Never `hv-passthrough` (development only, blocks migration) | The largest single win for Windows guests: faster timers, fewer cross-CPU interrupts, low idle CPU use, faster WSL2 and Hyper-V inside the guest |
+| Disk | virtio-scsi (or virtio-blk), `cache=none`, `aio=io_uring`, one I/O thread per disk; fast NVMe disks spread their queues across several I/O threads ([virtqueue mapping](https://developers.redhat.com/articles/2024/07/09/scaling-virtio-blk-disk-io-iothread-virtqueue-mapping)); qcow2 with metadata preallocation, a larger L2 cache, `discard=unmap` and zero detection | Disk I/O stops sharing QEMU's main thread and scales with queue depth |
+| Network | virtio-net with vhost-net in the kernel, one queue per vCPU up to 8 | Packets skip QEMU's user space on bridged and shared NAT networks |
+| Memory | Transparent huge pages on by default; reserved huge pages in Isolated VMs; balloon free-page reporting returns unused guest memory to the host | Fewer memory-translation misses; more VMs fit on one host |
+| Display | D-Bus display with zero-copy DMABUF into wgpu; virtio-gpu with blob resources for Linux guests | No frame copies between QEMU and the window |
+| Guest tools | Latest signed virtio-win drivers and guest agent installed during unattended setup | Windows never falls back to slow emulated devices |
+
+**Where VMware keeps its lead.** Windows guest 3D: VMware ships its own DirectX 11 guest driver, and QEMU has no mature equivalent. That gap closes only with GPU passthrough, a future Triton driver, or GPU-PV on Windows hosts (next section).
+
+**Speed checks added to the v1.0 bar** (same host, same guests, against VMware Workstation):
+
+| Check | Target |
+| --- | --- |
+| CPU, multi-core benchmark (for example Cinebench or Geekbench), Windows 11 and Ubuntu | At least 97% of VMware |
+| Disk, `fio` 4K random read and write at queue depth 32, and sequential 1 MB | At least 95% of VMware |
+| Network, `iperf3` guest to host and guest to LAN | At least 95% of VMware |
+| Idle Windows 11 guest | Host CPU use no higher than VMware's |
+| Start clicked to QEMU process running | Under 300 ms |
+| Console input to frame on screen | No worse than VMware in a 60 fps test |
+
+A nightly performance rig runs these checks. A drop of more than 3% never fails the build. Instead it opens a tracked performance issue with the before and after numbers and the changes in between (vmcraft, QEMU, kernel, guest drivers), so the cause can be found and fixed in vmcraft's defaults, upstream, or with a documented workaround.
+
+### Windows-host GPU-PV (option for v1.1 and later)
+
+On a Windows host, GPU paravirtualization (GPU-PV) can give Windows guests DirectX 9 to 12, OpenGL, Vulkan, CUDA and hardware video encoding on the host's single GPU. It is the WSL2 mechanism, not passthrough: the host GPU is shared, and no second GPU or IOMMU setup is needed. It works only inside a VM run by the Windows Host Compute System (HCS), so QEMU with WHPX cannot use it, and there is no Linux-host equivalent.
+
+[App Sandbox](https://github.com/jamesstringer90/appsandbox) (MIT licence) is a working open-source example. It runs on Windows 11 Home with only the Virtual Machine Platform feature turned on:
+
+- Build the VM from a JSON document passed to `computecore.dll`, without QEMU or Hyper-V Manager.
+- After the VM starts, attach the GPU with `HcsModifyComputeSystem` on `VirtualMachine/ComputeTopology/Gpu` (one chosen adapter, or the default).
+- Copy the host's GPU driver folder from the DriverStore into the guest's `HostDriverStore` over a Plan9 share, so guest and host drivers match.
+- Create a self-signed certificate with the VMMS identifier so the guest's integration services work without the Hyper-V management service.
+- Show the screen through a custom indirect display driver (IddCx) in the guest, which hands frames to the host as shared D3D12 textures.
+
+**Fit with vmcraft.** GPU-PV would be a second engine on Windows hosts, beside QEMU, for an optional “GPU VM” type. That conflicts with three decisions: QEMU everywhere, VMs that move between hosts unchanged (a GPU-PV VM uses Hyper-V devices, not virtio), and no `unsafe` (calling HCS from Rust needs it, so it belongs in a separate crate, like the Windows drivers). Recommended: not in v1.0; evaluate for v1.1 as a Windows-only GPU VM type that cannot be moved to other hosts.
+
+**Licence.** App Sandbox's own code is MIT, compatible with MIT OR Apache-2.0, so porting it is allowed if its copyright notice goes into `ATTRIBUTION.md`. It is written in C, so in practice it is a reference for a Rust rewrite. Its Linux guest GPU driver (`asb-dxgkrnl`) and its QEMU fork are GPL-2.0 and must not be copied.
+
+On Mac hosts, App Sandbox runs Windows on Arm guests under QEMU with its own Direct3D 12 guest driver, which sends GPU work over shared memory (ivshmem) to a Metal process on the host. That is the closest match to vmcraft's QEMU design and worth watching for v1.2, but it targets Metal only and is a very large piece of work.
+
 ### Optional advanced isolation
 
 The product offers opt-in isolation features that cut noisy-neighbour effects on x86 hosts. Mainframes (IBM Z with PR/SM and z/VM) get strong separation from firmware and hardware by default; on x86 the hypervisor gives memory and CPU-state isolation, but shared cores, caches, memory bandwidth and I/O must be partitioned by configuration. Every feature below is off by default, and the interface explains each one in plain terms: what it does, what it costs, what the host needs, and whether this host supports it, with a check before it is turned on.

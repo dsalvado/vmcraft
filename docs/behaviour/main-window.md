@@ -1,0 +1,91 @@
+# The main window
+
+## Layout
+
+- **Menu bar:** File, Edit, View, VM, Tabs, Help. *vmcraft: File, Edit, View, VM and Help
+  are done; Tabs is not planned yet (see menus.md).*
+- **Toolbar,** on the same row as the menus, in groups divided by thin separators:
+  1. A power button with a drop-down arrow. When the VM is off it shows a green "start"
+     triangle; when the VM runs it shows an orange "pause" bars icon. The arrow opens the
+     power menu (see menus.md).
+  2. Send Ctrl+Alt+Del to the VM.
+  3. Take a snapshot, revert to the current snapshot, and open the snapshot manager.
+  4. Show or hide the library; show or hide the thumbnail bar; enter full screen.
+  5. Show the console view.
+  6. A stretch button with a drop-down: keep the aspect ratio while stretching, or
+     stretch freely to fill.
+
+  Every button has a tooltip naming what it does ("Take a snapshot of this virtual
+  machine"). Buttons that can't act are greyed out.
+  *vmcraft: power, snapshot, snapshot manager, Connect now, console and settings
+  buttons are done. Not planned yet: Revert to the current snapshot as one click, the
+  thumbnail bar, and the stretch drop-down (vmcraft fits the console to the window, or
+  resizes the guest to fit).*
+- **Library** on the left: a "Library" title with a close button, a search box ("Type
+  here to search") with a drop-down for filters, and a tree. The tree's root is "My
+  Computer" with the VMs beneath it. *vmcraft: the library is done; the search box and
+  its filters are not planned yet.*
+- **Tabs** across the top of the work area: Home, then one tab per open VM. Each tab
+  has a close button. A VM tab's icon shows when the VM is running.
+  *vmcraft: done.*
+- **Status bar** along the bottom: hints ("To direct input to this VM, click inside or
+  press Ctrl+G") on the left, and small device icons on the right while a VM runs.
+  *vmcraft: the status bar shows jobs and notes, and the console's device bar shows the
+  devices (LOG.5). The input hint is not planned yet.*
+
+## Home tab
+
+A product title, then three large square tiles in a row, each a line icon above a
+two-line label: Create a New Virtual Machine, Open a Virtual Machine, and Connect to a
+Remote Server. A decorative graphic sits in one corner.
+*vmcraft: the home page has New VM, Open VM, the network editor and the log, plus a
+live dashboard of running VMs (a vmcraft extra). Connecting to a remote host is
+`host.add`, which waits on a decision ("keep API local for now").*
+
+## A VM's tab, while the VM is off (the summary page)
+
+- **Header:** the VM's icon and name in large type.
+- **Left column:**
+  - Two action links: "Power on this virtual machine" (with the green start icon) and
+    "Edit virtual machine settings".
+  - **Devices**, a collapsible section: one line per device, icon and name on the left,
+    a short summary on the right: Memory (768 MB), Processors (2), Hard Disk (SCSI)
+    (8 GB), CD/DVD (SATA) ("Using file C:\…", cut with an ellipsis), Network Adapter
+    (NAT), USB Controller (Present), Sound Card (Auto detect), Display (Auto detect).
+    Clicking a line opens that device in the settings dialog.
+  - **Description**, a collapsible section: "Type here to enter a description of this
+    virtual machine." Clicking it edits the text in place.
+- **Right side:** a large preview of the VM's screen. While the VM is off it shows the
+  last screen it had, or a dark placeholder.
+- **Virtual Machine Details**, a collapsible section below the preview: State (Powered
+  off), Configuration file (the VM's full path), Hardware compatibility (which product
+  version's virtual hardware it uses), Created on (date and time), Last requested
+  power-on (date and time).
+
+*vmcraft: the summary page, its power buttons, its device list and its console preview
+are done. Not planned yet: the Description field, opening a device from its line, and
+the details block (created on, last powered on, where the files are, machine version).*
+
+## A VM's tab, while the VM runs (the console)
+
+- The guest's screen fills the tab. Scroll bars appear when the guest's screen is
+  bigger than the tab.
+- A yellow banner along the bottom suggests installing the guest tools, with three
+  buttons: Install Tools, Remind Me Later, Never Remind Me. A note at its left says
+  "Click in the virtual screen to send keystrokes".
+- The status bar shows the input hint and the device icons.
+
+*vmcraft: the console, its device bar and Install Guest Tools are done. Not planned
+yet: the tools banner with "remind me later" and "never".*
+
+## Thumbnail bar
+
+When turned on, a strip under the work area shows a small live picture of each open
+VM's screen with its name; clicking one opens its tab. It has its own close button.
+*vmcraft: not planned yet.*
+
+## Full screen
+
+Full screen hides the window's frame, menus and library and shows only the guest,
+with a small bar at the top edge for leaving full screen and the main VM actions.
+*vmcraft: done (`view.full-screen-console`).*

@@ -1,0 +1,121 @@
+# Menus
+
+Items that can't act now are greyed out rather than hidden. Submenus open to the
+right. Most items have an icon on the left and a shortcut on the right.
+
+## File
+
+| Item | Shortcut | vmcraft |
+| --- | --- | --- |
+| New Virtual Machine… | Ctrl+N | Done (Ctrl+N) |
+| New Window | | Not planned yet |
+| Open… | Ctrl+O | Done (Ctrl+O) |
+| Scan for Virtual Machines… (find VMs in a folder and add them) | | Not planned yet |
+| Configure Auto Start VMs (which VMs start with the computer, in what order) | | The commands are done (`vm.autostart`, `host.autostart`); the window for the order waits for Preferences (M9) |
+| Close Tab | Ctrl+W | Done (Ctrl+W) |
+| Connect to Server… | Ctrl+L | Waits on a decision (`host.add`; the API stays local for now) |
+| Export to OVF… | | Planned (M7.6) |
+| Exit | | Done (the window's close) |
+
+vmcraft also has Import VM Folder and Import OVA or OVF (M7.5) in File.
+
+## Edit
+
+Cut, Copy, Paste, Virtual Network Editor and Preferences. *vmcraft: Copy IP Address,
+Virtual Network Editor (done) and Preferences (planned, M9).*
+
+## View
+
+| Item | Shortcut | vmcraft |
+| --- | --- | --- |
+| Full Screen | Ctrl+Alt+Enter | Done (Ctrl+Alt+Enter) |
+| Console View (the guest's screen without the summary) | | Done (Open Console) |
+| Stretch Guest ▸ keep aspect ratio, or free | | Not planned yet |
+| Fit Guest Now (resize the guest's screen to the window) | | Done as a setting (Autofit Guest) |
+| Fit Window Now (resize the window to the guest's screen) | | Done (Fit Console) |
+| Autosize ▸ (when to fit automatically) | | Done as Autofit Guest |
+| Customize ▸ (show or hide the library, thumbnail bar, toolbar, status bar) | | The library is done (Show Library); the rest is not planned yet |
+
+## VM
+
+| Item | Shortcut | vmcraft |
+| --- | --- | --- |
+| Power ▸ | | See "Power" below |
+| Removable Devices ▸ (each CD/DVD, USB device, network adapter, sound card: connect, disconnect, settings) | | Done (Removable Devices, and the console's device bar) |
+| Pause (freeze the VM in memory, without saving it to disk) | Ctrl+Shift+P | Not planned yet |
+| Send Ctrl+Alt+Del | | Done |
+| Grab Input (send the keyboard and mouse to the guest) | Ctrl+G | Not planned yet as a menu item; the console takes input when clicked |
+| SSH ▸ (connect to the guest by SSH) | | Done as Connect now (SSH or RDP) |
+| Snapshot ▸ Take Snapshot…, Revert to Snapshot, Snapshot Manager | Snapshot Manager: Ctrl+M | Take Snapshot (Ctrl+M) and Snapshot Manager (Ctrl+Shift+M) are done; Revert to the current snapshot in one step is not planned yet |
+| Capture Screen (save a picture of the guest's screen) | Ctrl+Alt+PrtScn | Not planned yet |
+| Manage ▸ | | See "Manage" below |
+| Install (guest tools)… | | Done (Install Guest Tools) |
+| Settings… | Ctrl+D | Done (Ctrl+D) |
+
+### Power
+
+The same list opens from the VM menu, the library's right-click menu and the toolbar's
+power drop-down. The first group asks the guest; the second acts on the virtual
+hardware.
+
+| Item | Shortcut | vmcraft |
+| --- | --- | --- |
+| Start Up Guest | Ctrl+B | Done as Power On (Ctrl+B) |
+| Shut Down Guest | Ctrl+E | Done (Ctrl+E) |
+| Suspend Guest | Ctrl+J | Done as Suspend (Ctrl+Z) |
+| Restart Guest | Ctrl+R | Done as Restart (no shortcut) |
+| Power On | | Done |
+| Power Off | | Done |
+| Suspend | | Done (vmcraft has one Suspend) |
+| Reset (a hard reset, without asking the guest) | | Not planned yet |
+| Power On to Firmware (start in the UEFI or BIOS setup screen) | | Not planned yet |
+
+vmcraft also has Power On and Connect, Resume and Discard Saved State.
+
+### Manage
+
+| Item | vmcraft |
+| --- | --- |
+| Change Hardware Compatibility… (move the VM to a newer virtual hardware version) | Not planned yet; for vmcraft it is the QEMU machine version, which matters (clipboard state is saved only on 10.1 and later) |
+| Clone… | Done |
+| Upload… / Download… / Permissions… (to and from a remote server) | Left out for now: the API stays local |
+| Delete from Disk | Not planned yet; vmcraft has no Delete VM (found in M7.3) |
+| VNC Connections (who is connected) | Left out: vmcraft's VNC is a private socket, never on the network |
+| Message Log | Done (View VM Log, Open VM Log Folder) |
+
+vmcraft also has Make Template, Generalize Windows, Move to Another Host, Take Move
+Back, Check Files and Remove from Library.
+
+## Tabs
+
+A numbered list of the open tabs with a dot by the current one, then Go to Home Tab,
+Next Tab (Ctrl+Tab) and Previous Tab (Ctrl+Shift+Tab). *vmcraft: Go to Home is done
+(View › Home); the Tabs menu, the tab list and Ctrl+Tab are not planned yet.*
+
+## Help
+
+Help Topics (F1), Support ▸, Hints ▸, Software Updates, and About. *vmcraft: View vmcraft
+Log, Open Log Folder and About are done; Help Contents (F1) is planned (M9). Software Updates
+is left out: craft-launcher does all updates.*
+
+## The library's right-click menu
+
+Right-clicking a VM in the library opens: Close Tab; Mark as Favorite, Rename…, Open
+VM directory, Remove; the Power ▸, Removable Devices ▸ and Pause items; Send
+Ctrl+Alt+Del and Grab Input; SSH ▸, Snapshot ▸ and Capture Screen; Manage ▸ and the
+guest tools item; Settings…. *vmcraft: not planned yet (no right-click menu on the
+library); Mark as Favorite, Rename and Open VM directory are not planned yet either.*
+
+## Keyboard shortcuts that differ
+
+| Action | Reference | vmcraft today |
+| --- | --- | --- |
+| Suspend | Ctrl+J | Ctrl+Z |
+| Restart | Ctrl+R | none |
+| Take Snapshot | none | Ctrl+M |
+| Snapshot Manager | Ctrl+M | Ctrl+Shift+M |
+| Pause | Ctrl+Shift+P | (no Pause) |
+| Grab Input | Ctrl+G | (no item) |
+
+Matching them is a choice to make; shortcuts are behaviour, not artwork, so either
+way is allowed.

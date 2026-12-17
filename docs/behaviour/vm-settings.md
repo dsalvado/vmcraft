@@ -1,0 +1,173 @@
+# VM settings dialog
+
+A dialog titled "Virtual Machine Settings" with two tabs, Hardware and Options. Each
+tab has a list on the left with two columns (name and summary) and the selected item's
+pane on the right, in boxed groups with titles. Along the bottom: OK, Cancel and Help.
+Under the Hardware list: Add… and Remove (Remove is greyed out for devices that can't
+be removed, such as memory and processors).
+*vmcraft: the dialog, both pages and the two-column list are done. Add and Remove are
+planned (HW.5).*
+
+## Hardware
+
+### Memory
+
+A number box in MB with up and down arrows ("must be a multiple of 4 MB"), and a
+vertical slider from 4 MB to 128 GB on a doubling scale. Markers beside the slider
+show three values with coloured squares in a legend: the maximum recommended memory
+(beyond it the host may swap), the recommended memory for the guest OS, and the guest
+OS's recommended minimum.
+*vmcraft: Memory is done (HW.4). The slider with its three markers is not planned yet.*
+
+### Processors
+
+Number of processors and number of cores per processor (drop-downs), and the total
+cores. Under "Virtualization engine": virtualize the CPU's virtualization extensions
+(nested virtualization), and virtualize CPU performance counters.
+*vmcraft: processors and CPU model are done (HW.4). Sockets and cores separately,
+nested virtualization and performance counters are not planned yet (PERF.5 sets the
+layout to follow the host's).*
+
+### Hard disk
+
+The disk's file (read only), its current size, the host's free space and its maximum
+size, whether space is preallocated and whether it is split into several files.
+Utilities: Defragment, Expand… (grow the disk), Compact (give unused space back).
+Advanced… (the bus and the disk mode).
+*vmcraft: planned (HW.2: add, remove and grow disks); Report as SSD and discard are
+vmcraft extras. Compact is not planned yet; Defragment has no QEMU counterpart.*
+
+### CD/DVD
+
+"Device status": Connected, and Connect at power on. "Connection": use a physical
+drive (a drop-down, "Auto detect") or use an ISO image file (a path with Browse…).
+Advanced… (the bus).
+*vmcraft: changing and ejecting the image is done (HW.1), also while the VM runs.
+Connect at power on and the host's physical drive are not planned yet.*
+
+### Network adapter
+
+"Device status": Connected, Connect at power on. "Network connection": Bridged
+(connected directly to the physical network, with "replicate physical network
+connection state"), NAT (share the host's IP address), Host-only (a private network
+shared with the host), Custom (a specific virtual network from a list), or a LAN
+segment (from a list). Buttons: LAN Segments… and Advanced… (MAC address, bandwidth).
+*vmcraft: done, with vmcraft's own modes (the VM's own NAT, shared NAT, host-only,
+bridged, private networks) and port forwards; adding and removing adapters is planned
+(HW.3). Connect at power on is not planned yet (vmcraft plugs every adapter in at
+start; the device bar pulls cables).*
+
+### USB controller
+
+USB compatibility (a drop-down: USB 2.0, 3.x), and "Show all USB input devices".
+*vmcraft: USB devices and rules are done (M6). The USB version choice is not planned
+yet.*
+
+### Sound card
+
+Device status (Connected, Connect at power on), the host's sound card (default or a
+chosen one), and echo cancellation.
+*vmcraft: sound on or off and the microphone are done. Choosing the host's device is
+not planned yet.*
+
+### Display
+
+3D graphics (accelerate 3D), monitors (use the host's setting, or a number of
+monitors and a maximum resolution), and stretch mode (keep aspect ratio, or free).
+*vmcraft: displays (number of monitors) are done. 3D waits on the GL decision (see
+CLAUDE.md, open question 6). Stretch is not planned yet.*
+
+### Add Hardware
+
+A small wizard: "What type of hardware do you want to install?" A list of types with
+icons on the left and an explanation on the right ("Add a hard disk."): hard disk,
+CD/DVD drive, floppy drive, network adapter, USB controller, sound card, parallel port,
+serial port, generic SCSI device, trusted platform module. Back, Next and Cancel.
+*vmcraft: planned (HW.5) for disks, CD/DVD drives and network adapters. Floppy,
+parallel and generic SCSI are left out; vmcraft's serial port and TPM are set at
+creation.*
+
+## Options
+
+### General
+
+The VM's name; the guest OS (a family by radio buttons, and a version from a list);
+the working folder, where suspend and snapshot files go, with Browse….
+*vmcraft: not planned yet (renaming, changing the guest OS after creation, and a
+separate folder for suspend and snapshot files).*
+
+### Power
+
+Enter full screen after powering on; close after powering off or suspending; report
+battery information to the guest. "Power controls": what each toolbar power button
+does (shut down or power off the guest, suspend, start up, restart), one drop-down
+each.
+*vmcraft: not planned yet.*
+
+### Shared folders
+
+A warning that shared folders expose the host's files to programs in the VM; Disabled,
+Always enabled, or Enabled until the next power off or suspend; a list of folders
+(name, host path) with Add…, Remove and Properties.
+*vmcraft: done (M6), on virtiofs.*
+
+### Snapshots
+
+"When powering off": just power off, revert to the snapshot, take a new snapshot, or
+ask.
+*vmcraft: not planned yet.*
+
+### Automatic snapshots
+
+Turn on automatic snapshots, with an interval (daily and so on) and the most automatic
+snapshots to keep.
+*vmcraft: not planned yet.*
+
+### Guest isolation
+
+Enable drag and drop; enable copy and paste.
+*vmcraft: Share Clipboard is done, and files can be dropped on the console. A switch to
+turn drag and drop off is not planned yet.*
+
+### Encryption
+
+"This virtual machine is not encrypted. You can protect this virtual machine's data
+and configuration with a password." An Encrypt… button.
+*vmcraft: not planned yet. QEMU's own LUKS disk encryption, with the key in the OS
+keyring, would fit.*
+
+### Guest tools
+
+Synchronize the guest's time with the host; how the guest tools update (by hand,
+automatically, or the application's default).
+*vmcraft: the guest tools are done (M4). A time-sync switch is not planned yet. Tools
+updates by themselves are left out: vmcraft never updates software by itself.*
+
+### VNC connections
+
+Let any VNC client reach the VM on a port of the host, with an optional password; a
+warning that VNC is not encrypted.
+*vmcraft: left out. vmcraft's VNC runs only on a private socket, never on the
+network.*
+
+### Metadata
+
+Notes (free text); version, author, an appliance's web port, and the creation date.
+*vmcraft: not planned yet (the summary page's Description would hold the notes).*
+
+### Autologin
+
+Log on to a Windows guest automatically. Not available for other guests ("you must be
+running Windows 2000 or later").
+*vmcraft: not planned yet; the password would stay in the OS keyring.*
+
+### Advanced
+
+Process priorities (with input grabbed and not); debugging information to gather;
+allow memory page trimming; log the VM's progress periodically; use this VM as a
+linked clone template; side-channel mitigations for one kind of host; firmware type
+(BIOS or UEFI, and Secure Boot, with a warning that changing it may stop the guest
+booting); where the VM's settings file and log are.
+*vmcraft: templates are done (Make Template); the VM's logs are done (LOG.2).
+Changing the firmware and Secure Boot after creation, and showing where the files are,
+are not planned yet. The rest has no counterpart.*
