@@ -133,11 +133,9 @@ fn a_move_without_the_host_agent_waits_for_its_job() {
         &["vm", "move", &bundle, away.to_str().unwrap(), "--json"],
     );
     assert!(moved.status.success(), "{}", stderr(&moved));
-    assert!(
-        stderr(&moved).contains("Writing the package"),
-        "{}",
-        stderr(&moved)
-    );
+    // The command waited for the job: the package is there and the VM is marked when it
+    // returns. (Its progress lines are not checked: a quick move can end before the
+    // command first looks.)
     assert!(away.join("Test VM.vmcraftpkg").is_file());
     assert_eq!(status(dir.path(), &bundle)["state"], "moved");
     let again = vmcraft(dir.path(), &["vm", "power-on", &bundle]);
