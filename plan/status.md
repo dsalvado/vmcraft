@@ -8,7 +8,7 @@ accepted 10 Dec 2026). M6 (host integration) is broken into M6.1 to M6.9 in
 execution-plan.md; M6.1 to M6.10 are done, so M6 is done. M7 (moves and interchange)
 is broken into M7.1 to M7.8 (decided 12 Dec 2026); M7.1 to M7.3 are done; M7.4 to
 M7.6 (move in, OVA import and export) are next, in any order. Hardware editing
-(HW.1 to HW.5, decided 13 Dec 2026) comes after M7, then performance (PERF.1 to PERF.6, decided 17 Dec 2026: the design doc's tuned defaults and speed checks against VMware). UI.1 (17 Dec 2026) put the engine's coded commands in the menus; behaviour notes for the interface are in `docs/behaviour/`. Before M7.3 (decided 15 Dec 2026):
+(HW.1 to HW.5, decided 13 Dec 2026) comes after M7, then performance (PERF.1 to PERF.6, decided 17 Dec 2026: the design doc's tuned defaults and speed checks against VMware). UI.1 (17 Dec 2026) put the engine's coded commands in the menus; UI.2 to UI.9 (decided 17 Dec 2026) list what the behaviour notes ask for and vmcraft lacks, shown greyed out in the menus (and a new Tabs menu) until built; behaviour notes for the interface are in `docs/behaviour/`. Before M7.3 (decided 15 Dec 2026):
 logging and the console's device bar, LOG.1 to LOG.6 with HW.1; LOG.1 to LOG.6 and HW.1 are done, and so is M7.3; HW.4 is done too, ahead of M7.**
 
 | Task | State |

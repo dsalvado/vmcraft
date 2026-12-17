@@ -21,6 +21,7 @@ mod devices;
 mod hardware;
 mod host;
 mod jobs;
+mod later;
 mod library;
 mod logs;
 mod moves;
@@ -126,6 +127,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(devices::commands());
     commands.extend(hardware::commands());
     commands.extend(moves::commands());
+    commands.extend(later::commands());
     commands.extend(snapshot::commands());
     commands.extend(template::commands());
     commands.extend(clone::commands());
@@ -449,8 +451,13 @@ mod tests {
                 }
             }
             if let Implementation::Planned(milestone) = command.implementation {
+                // A milestone (M7), a release (v1.1) or a task of a group outside the
+                // milestones (UI.2, HW.3, PERF.1).
+                let task = milestone.split_once('.').is_some_and(|(group, n)| {
+                    ["UI", "HW", "PERF"].contains(&group) && n.parse::<u32>().is_ok()
+                });
                 assert!(
-                    milestone.starts_with('M') || milestone.starts_with('v'),
+                    milestone.starts_with('M') || milestone.starts_with('v') || task,
                     "{id} planned for {milestone}"
                 );
             }

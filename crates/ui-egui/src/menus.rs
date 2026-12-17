@@ -8,7 +8,7 @@ use craft::menu::{CommandRef, ItemRole, MenuBar, MenuRole, Row, from_items};
 use crate::commands::Commands;
 
 /// The menus' titles, in order.
-pub const TITLES: [&str; 5] = ["File", "Edit", "View", "VM", "Help"];
+pub const TITLES: [&str; 6] = ["File", "Edit", "View", "VM", "Tabs", "Help"];
 
 /// A separator in [`MENUS`].
 const SEPARATOR: &str = "-";
@@ -20,9 +20,12 @@ pub const MENUS: &[(&str, &[&str])] = &[
         "File",
         &[
             "vm.create",
+            "file.new-window",
             "vm.open",
+            "vm.scan",
             "vm.import",
             "vm.import-ovf",
+            "file.autostart",
             SEPARATOR,
             "host.add",
             "vm.export-ovf",
@@ -42,14 +45,18 @@ pub const MENUS: &[(&str, &[&str])] = &[
     (
         "View",
         &[
+            "view.full-screen-console",
+            SEPARATOR,
             "view.library",
-            "view.home",
+            "view.thumbnail-bar",
+            "view.toolbar",
+            "view.status-bar",
             SEPARATOR,
             "view.summary",
             "view.fit-console",
+            "view.stretch-free",
             "view.autofit-guest",
             "view.share-clipboard",
-            "view.full-screen-console",
         ],
     ),
     (
@@ -57,11 +64,14 @@ pub const MENUS: &[(&str, &[&str])] = &[
         &[
             "vm.power-on",
             "vm.power-on-connect",
+            "vm.power-on-firmware",
             "vm.suspend",
             "vm.resume",
+            "vm.pause",
             "vm.shut-down",
             "vm.power-off",
             "vm.restart",
+            "vm.reset",
             "vm.discard-state",
             SEPARATOR,
             "vm.connect",
@@ -69,26 +79,38 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.console",
             "vm.serial-console",
             "vm.send-ctrl-alt-del",
+            "vm.grab-input",
+            "vm.screenshot",
             SEPARATOR,
             "vm.snapshot",
+            "vm.revert-current",
             "vm.snapshot-manager",
             SEPARATOR,
+            "vm.rename",
             "vm.clone",
             "vm.make-template",
             "vm.generalize",
             "template.to-vm",
             "vm.move",
             "vm.move-back",
+            "vm.upgrade-machine",
             "vm.install-tools",
             SEPARATOR,
             "vm.removable-devices",
             "vm.settings",
             "vm.verify",
+            "vm.open-folder",
             "vm.log",
             "vm.log-folder",
             SEPARATOR,
+            "library.favorite",
             "library.remove",
+            "vm.delete",
         ],
+    ),
+    (
+        "Tabs",
+        &["view.home", SEPARATOR, "tabs.next", "tabs.previous"],
     ),
     (
         "Help",
@@ -279,5 +301,25 @@ mod tests {
         let commands = Commands::new(vec![later]);
         assert!(!shown(&commands, "vm.power-on", false));
         assert!(shown(&commands, "vm.power-on", true));
+    }
+
+    #[test]
+    fn task_groups_outside_the_milestones_show_greyed_out_in_releases() {
+        let ui = CommandInfo {
+            id: "vm.rename".into(),
+            label: "Rename".into(),
+            description: String::new(),
+            shortcut: None,
+            planned: Some("UI.2".into()),
+            required: Vec::new(),
+            local: false,
+        };
+        let commands = Commands::new(vec![ui]);
+        assert!(shown(&commands, "vm.rename", false));
+        let context = crate::commands::Context::default();
+        assert_eq!(
+            commands.state("vm.rename", &context),
+            Err("Not yet implemented (planned for UI.2).".into())
+        );
     }
 }

@@ -165,6 +165,70 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         None,
         None,
     ),
+    // Planned from the behaviour notes (docs/behaviour/, tasks UI.4 and UI.6).
+    (
+        "file.new-window",
+        "New Window",
+        "Opens a second vmcraft window on the same library.",
+        None,
+        Some("UI.6"),
+    ),
+    (
+        "file.autostart",
+        "Configure Auto Start VMs",
+        "Chooses which VMs start with this computer, and in what order.",
+        None,
+        Some("M9"),
+    ),
+    (
+        "view.stretch-free",
+        "Stretch Freely",
+        "Stretches the VM's screen to fill its tab, without keeping its shape.",
+        None,
+        Some("UI.4"),
+    ),
+    (
+        "view.thumbnail-bar",
+        "Thumbnail Bar",
+        "Shows a strip of small live pictures of the open VMs' screens.",
+        None,
+        Some("UI.4"),
+    ),
+    (
+        "view.toolbar",
+        "Toolbar",
+        "Shows or hides the toolbar.",
+        None,
+        Some("UI.6"),
+    ),
+    (
+        "view.status-bar",
+        "Status Bar",
+        "Shows or hides the status bar.",
+        None,
+        Some("UI.6"),
+    ),
+    (
+        "vm.grab-input",
+        "Grab Input",
+        "Sends the keyboard and mouse to the VM's console until the release keys are pressed.",
+        None,
+        Some("UI.4"),
+    ),
+    (
+        "tabs.next",
+        "Next Tab",
+        "Shows the next tab.",
+        None,
+        Some("UI.6"),
+    ),
+    (
+        "tabs.previous",
+        "Previous Tab",
+        "Shows the previous tab.",
+        None,
+        Some("UI.6"),
+    ),
 ];
 
 /// The craft framework's own quit command, which the File menu shows.
@@ -228,10 +292,13 @@ impl CommandInfo {
     pub fn in_this_release(&self) -> bool {
         match &self.planned {
             None => true,
-            Some(milestone) => milestone
-                .strip_prefix('M')
-                .and_then(|n| n.parse::<u32>().ok())
-                .is_some_and(|n| n <= LAST_MILESTONE_OF_THIS_RELEASE),
+            // Task groups outside the milestones (HW, PERF, UI) are v1.0 work too.
+            Some(milestone) => match milestone.strip_prefix('M') {
+                Some(n) => n
+                    .parse::<u32>()
+                    .is_ok_and(|n| n <= LAST_MILESTONE_OF_THIS_RELEASE),
+                None => true,
+            },
         }
     }
 }

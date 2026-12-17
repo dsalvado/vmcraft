@@ -345,6 +345,31 @@ change the ISO, add a disk and add adapters; done after M7, before M8.
 | HW.4 | Memory and processors: `vm.set-memory` and `vm.set-cpus` (and CPU model) while shut down, checked against the host. Done 16 Dec 2026, ahead of M7 (Settings' Memory and Processors panes too). | M0 |
 | HW.5 | Settings › Hardware: Add and Remove in the device list, a pane for each new device kind, the CD/DVD's Browse, and the summary's device list following. Real tests. | HW.1 to HW.4 |
 
+## Interface from the behaviour notes (decided 17 Dec 2026)
+
+`docs/behaviour/` describes, in vmcraft's own words, how the reference desktop VM
+manager's window, menus and VM settings behave. What vmcraft doesn't do yet is listed
+below; until each task is done its commands are in the menus greyed out, with the task
+as the reason (decided 17 Dec 2026: "stuff not built, keep as greyed out"). Release
+builds show these too, since they are v1.0 work. Shortcuts that differ from the
+reference (docs/behaviour/menus.md) are not changed until decided.
+
+| Task | What | Needs |
+| --- | --- | --- |
+| UI.1 | The engine's coded commands in the menus: Import VM Folder, Generalize Windows, Check Files, Open VM Log Folder, Open Log Folder. Done 17 Dec 2026. | M0 |
+| UI.2 | The library: a right-click menu on each VM (the VM menu's items), a search box with filters, Mark as Favorite (`library.favorite`), Rename (`vm.rename`), Open VM Folder (`vm.open-folder`) and Delete from Disk (`vm.delete`: the shut-down VM's bundle, after a confirmation naming what goes; refused for a template with clones or a VM with a running job). | M0 |
+| UI.3 | Power: Pause (`vm.pause`: QMP `stop` and `cont`, kept apart from Suspend), Reset (`vm.reset`: `system_reset`), Power On to Firmware (`vm.power-on-firmware`: starts in the UEFI setup screen). | M0 |
+| UI.4 | The console: Grab Input (`vm.grab-input`) with the hint in the status bar, Capture Screen (`vm.screenshot`: QMP `screendump` to a PNG the user chooses), Stretch Freely (`view.stretch-free`), the thumbnail bar (`view.thumbnail-bar`), and the guest tools banner (Install Tools, Remind Me Later, Never Remind Me). | M3 |
+| UI.5 | The summary page: a Description (`vm.describe`) edited in place, the details block (state, where the files are, machine version, created on, last powered on), each device line opening its settings pane, and Revert to Snapshot in one click (`vm.revert-current`) on the toolbar. Mocked up first. | M0 |
+| UI.6 | The window: a Tabs menu (Go to Home, Next Tab and Previous Tab with Ctrl+Tab and Ctrl+Shift+Tab, then the open tabs), New Window (`file.new-window`), and showing or hiding the toolbar and status bar. | M0 |
+| UI.7 | Finding and upgrading VMs: Scan for Virtual Machines (`vm.scan`: bundles under a folder, offered for the library) and Upgrade Machine Version (`vm.upgrade-machine`: to this QEMU's newest, refused with snapshots that saved memory). | M0 |
+| UI.8 | Settings › Options: General (rename, guest OS `vm.set-guest-os`, firmware and Secure Boot `vm.set-firmware`), Power (`vm.power-options`), When Powering Off (`vm.snapshot-on-power-off`), Automatic Snapshots (`vm.auto-snapshots`), Drag and Drop (`vm.drag-and-drop`), Synchronize Time (`vm.time-sync`), Autologin for Windows (`vm.autologin`, password in the keyring), Encrypt (`vm.encrypt`, QEMU's LUKS with the key in the keyring), and where the VM's files are. | M1, M4 |
+| UI.9 | Settings › Hardware extras: the memory slider's markers (recommended, maximum, guest minimum), sockets and cores, nested virtualization, CPU performance counters, Connect at Power On for CD/DVD drives and adapters, the host's own CD/DVD drive, the USB version, the host's sound device, and Compact Disk (`vm.disk-compact`). | HW.2 to HW.5 |
+
+Left out, with the reason in the notes: their updaters (craft-launcher updates), VNC on
+the network (vmcraft's VNC is a private socket), uploads to remote servers (the API is
+local), floppy, parallel and generic SCSI devices.
+
 ## Performance (after HW; decided 17 Dec 2026)
 
 The design doc's "Performance: matching VMware's speed" (added 17 Dec 2026) sets tuned

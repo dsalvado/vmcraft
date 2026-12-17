@@ -570,7 +570,7 @@ pub fn commands() -> Vec<Command> {
     ]
 }
 
-fn planned(
+pub(super) fn planned(
     id: &'static str,
     label: &'static str,
     description: &'static str,

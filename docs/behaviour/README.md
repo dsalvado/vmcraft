@@ -34,8 +34,9 @@ Each note ends its entries with vmcraft's status:
 - **Done**: vmcraft does this today.
 - **Planned (id)**: a task in `plan/execution-plan.md` covers it. Until then the
   control is shown greyed out, its tooltip saying which milestone brings it.
-- **Not planned yet**: nothing covers it. Decide whether it is wanted; if so, add a task
-  so the control appears greyed out until it is built.
+- **Not planned yet**: written before 17 Dec 2026, when every such item got a task
+  (UI.2 to UI.9 in `plan/execution-plan.md`) and a greyed-out control. Read it as
+  "planned, UI.2 to UI.9".
 - **Left out**: a decision rules it out, and the reason is given.
 
 Notes made 17 Dec 2026 from the reference product's current release on a Windows host,
