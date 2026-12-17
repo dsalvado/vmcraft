@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>vmcraft, Workstation-style layout</title>
+<title>vmcraft desktop app</title>
 <script src="./support.js"></script>
 </head>
 <body>
@@ -28,6 +28,8 @@ a{color:#1F5FBF}a:hover{color:#123E80}
 .dlg{background:#F7F7F7;border:1px solid #A9A9A9;border-radius:6px;box-shadow:0 14px 40px rgba(0,0,0,.28);width:100%;display:flex;flex-direction:column;max-height:calc(100vh - 48px)}
 .dlgbar{display:flex;align-items:center;height:32px;padding:0 6px 0 12px;border-bottom:1px solid #D0D0D0;font-weight:700;background:#ECECEC;border-radius:6px 6px 0 0}
 .ov{position:fixed;inset:0;background:rgba(0,0,0,.28);z-index:40;display:flex;align-items:flex-start;justify-content:center;padding:24px 12px;box-sizing:border-box;overflow-y:auto}
+.sec{display:flex;align-items:center;gap:6px;width:100%;border:0;border-bottom:1px solid #D4D4D4;background:transparent;padding:6px 0 4px;margin-bottom:4px;font:500 14px Ubuntu,sans-serif;color:#1F5FBF;cursor:pointer;text-align:left}.sec:hover{color:#123E80}.tri{display:inline-block;font-size:11px;transition:transform .12s}
+.desc{width:100%;box-sizing:border-box;border:1px solid transparent;border-radius:3px;padding:6px 8px;font:13px Ubuntu,sans-serif;color:#1C1C1C;background:transparent;resize:vertical}.desc:hover{border-color:#D0D0D0}.desc:focus{border-color:#2B59C3;background:#fff;outline:none}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 </style>
 </helmet>
@@ -61,6 +63,7 @@ a{color:#1F5FBF}a:hover{color:#123E80}
   <button class="tb" onClick="{{cur.restart}}" disabled="{{tbNoStop}}" aria-label="Restart"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2.2" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"></path></svg></button>
   <span style="width: 1px; height: 22px; background: #CFCFCF; margin: 0 6px"></span>
   <button class="tb" onClick="{{cur.snapNow}}" disabled="{{tbNoVm}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"></path><circle cx="12" cy="13" r="3.5"></circle></svg>Snapshot</button>
+  <button class="tb" onClick="{{cur.revertNow}}" disabled="{{tbNoRevert}}" aria-label="Revert to snapshot" title="Revert to the current snapshot"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#B26A00" stroke-width="2" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v5h5"></path><path d="M12 8v4l3 2"></path></svg></button>
   <button class="tb" onClick="{{openSnaps}}" disabled="{{tbNoVm}}" aria-label="Snapshot manager"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2" aria-hidden="true"><circle cx="6" cy="6" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="12" r="2.5"></circle><path d="M6 8.5v7M8 7l8 4"></path></svg></button>
   <span style="width: 1px; height: 22px; background: #CFCFCF; margin: 0 6px"></span>
   <sc-if value="{{cur.cReady}}" hint-placeholder-val="{{ true }}"><button class="tb" onClick="{{cur.connect}}" style="color: #123E80; font-weight: 500"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"></path></svg>Connect now: {{cur.cLabel}}</button></sc-if>
@@ -112,7 +115,7 @@ a{color:#1F5FBF}a:hover{color:#123E80}
     <!-- HOME TAB -->
     <sc-if value="{{onHome}}" hint-placeholder-val="{{ false }}">
       <div style="max-width: 980px; margin: 0 auto; padding: 32px 24px; display: flex; flex-direction: column; gap: 28px">
-        <div style="display: flex; align-items: center; gap: 14px"><svg width="44" height="44" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="6" fill="#2B59C3"></rect><rect x="7" y="7" width="14" height="5" rx="1.5" fill="#fff"></rect><rect x="7" y="15" width="14" height="5" rx="1.5" fill="#fff" opacity=".6"></rect></svg><div><div style="font: 700 26px Ubuntu, sans-serif">vmcraft</div><div style="color: #555">Virtual machines on QEMU · GPL-3.0-or-later · part of the Craft suite</div></div></div>
+        <div style="display: flex; align-items: center; gap: 14px"><svg width="44" height="44" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="6" fill="#2B59C3"></rect><rect x="7" y="7" width="14" height="5" rx="1.5" fill="#fff"></rect><rect x="7" y="15" width="14" height="5" rx="1.5" fill="#fff" opacity=".6"></rect></svg><div><div style="font: 700 26px Ubuntu, sans-serif">vmcraft</div><div style="color: #555">Virtual machines on QEMU · MIT OR Apache-2.0 · part of the Craft suite</div></div></div>
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 14px">
           <button onClick="{{wizOpen}}" style="display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 14px; border: 1px solid #D0D0D0; border-radius: 6px; background: #FAFAFA; cursor: pointer; font: 14px Ubuntu, sans-serif; color: #1C1C1C"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#2B59C3" stroke-width="1.6" aria-hidden="true"><path d="M3 5h18v11H3zM8 20h8M12 16v4M12 8v5M9.5 10.5h5"></path></svg>New virtual machine</button>
           <button onClick="{{importIt}}" style="display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 14px; border: 1px solid #D0D0D0; border-radius: 6px; background: #FAFAFA; cursor: pointer; font: 14px Ubuntu, sans-serif; color: #1C1C1C"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#2B59C3" stroke-width="1.6" aria-hidden="true"><path d="M4 4h10l6 6v10H4zM14 4v6h6M12 12v6M9 15l3 3 3-3"></path></svg>Import OVA or VM bundle</button>
@@ -136,16 +139,17 @@ a{color:#1F5FBF}a:hover{color:#123E80}
 
     <!-- VM SUMMARY TAB -->
     <sc-if value="{{onVm}}" hint-placeholder-val="{{ true }}">
-      <div style="padding: 18px 22px 28px; display: flex; flex-direction: column; gap: 14px">
-        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
-          <h1 style="margin: 0; font: 700 22px Ubuntu, sans-serif">{{cur.name}}</h1>
+      <div style="padding: 16px 22px 28px; display: flex; flex-direction: column; gap: 12px">
+        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke-width="1.6" aria-hidden="true" style="{{cur.iconStyle}}"><path d="M3 5h18v11H3zM8 20h8M12 16v4"></path></svg>
+          <h1 style="margin: 0; font: 500 24px Ubuntu, sans-serif; color: #1F5FBF">{{cur.name}}</h1>
           <span class="pill" style="{{cur.stateStyle}}">{{cur.stateLabel}}</span>
           <span class="pill" style="{{cur.toolsStyle}}">{{cur.toolsLabel}}</span>
           <sc-if value="{{cur.isolated}}" hint-placeholder-val="{{ false }}"><span class="pill" style="background: #ECE6F7; color: #4B2F80">Isolated</span></sc-if>
         </div>
-        <div style="display: flex; flex-wrap: wrap; gap: 22px; align-items: flex-start">
+        <div style="display: flex; flex-wrap: wrap; gap: 0 22px; align-items: flex-start; border-top: 1px solid #E2E2E2">
           <!-- left column -->
-          <div style="flex: 1 1 320px; max-width: 460px; display: flex; flex-direction: column; gap: 12px">
+          <div style="flex: 1 1 300px; max-width: 440px; display: flex; flex-direction: column; gap: 10px; padding-top: 10px">
             <div style="display: flex; flex-direction: column">
               <sc-if value="{{cur.stopped}}" hint-placeholder-val="{{ false }}"><button class="lnk" onClick="{{cur.start}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="#1E8E3E" aria-hidden="true"><path d="M7 4l13 8-13 8z"></path></svg>Power on this virtual machine</button>
               <button class="lnk" onClick="{{cur.startConnect}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1E8E3E" stroke-width="2.2" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"></path></svg>Power on and connect</button></sc-if>
@@ -153,48 +157,69 @@ a{color:#1F5FBF}a:hover{color:#123E80}
               <sc-if value="{{cur.cReady}}" hint-placeholder-val="{{ true }}"><button class="lnk" onClick="{{cur.connect}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2.2" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"></path></svg>Connect now ({{cur.cLabel}})</button></sc-if>
               <sc-if value="{{cur.cWaitAny}}" hint-placeholder-val="{{ false }}"><button class="lnk" disabled="{{ true }}"><span class="spin"></span>{{cur.cWaitLabel}}</button></sc-if>
               <button class="lnk" onClick="{{openSettings}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"></path><circle cx="16" cy="6" r="2"></circle><circle cx="10" cy="12" r="2"></circle></svg>Edit virtual machine settings</button>
-              <button class="lnk" onClick="{{openMoveCur}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>Move to another host</button>
-              <button class="lnk" onClick="{{openClone}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg>Clone this virtual machine</button>
               <sc-if value="{{cur.hasToolsBtn}}" hint-placeholder-val="{{ false }}"><button class="lnk" onClick="{{cur.fixTools}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#B26A00" stroke-width="2" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"></path></svg>{{cur.toolsBtn}} guest tools</button></sc-if>
             </div>
             <div>
-              <div class="grp">Devices</div>
+              <button class="sec" onClick="{{cur.fDev.toggle}}" aria-expanded="{{cur.fDev.open}}"><span class="tri" style="{{cur.fDev.tri}}">&#9662;</span>Devices</button>
+              <sc-if value="{{cur.fDev.open}}" hint-placeholder-val="{{ true }}">
               <sc-for list="{{cur.devices}}" as="d" hint-placeholder-count="8">
-                <button class="row" onClick="{{d.open}}" style="min-height: 24px">
+                <button class="row" onClick="{{d.open}}" style="min-height: 23px" title="Open in settings">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#444" stroke-width="1.8" aria-hidden="true"><path d="{{d.icon}}"></path></svg>
-                  <span style="width: 150px; flex: none">{{d.label}}</span><span style="color: #444; flex: 1; min-width: 0">{{d.value}}</span>
+                  <span style="width: 150px; flex: none">{{d.label}}</span><span style="color: #444; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{d.value}}</span>
                 </button>
               </sc-for>
+              </sc-if>
             </div>
             <div>
-              <div class="grp">Description</div>
+              <button class="sec" onClick="{{cur.fDesc.toggle}}" aria-expanded="{{cur.fDesc.open}}"><span class="tri" style="{{cur.fDesc.tri}}">&#9662;</span>Description</button>
+              <sc-if value="{{cur.fDesc.open}}" hint-placeholder-val="{{ true }}">
               <label for="desc" class="sr">Description</label>
-              <textarea id="desc" rows="3" placeholder="Type here to enter a description of this virtual machine." style="width: 100%; box-sizing: border-box; border: 1px solid #D0D0D0; border-radius: 3px; padding: 6px; font: 13px Ubuntu, sans-serif; resize: vertical"></textarea>
+              <textarea id="desc" class="desc" rows="3" value="{{cur.desc}}" onChange="{{cur.onDesc}}" placeholder="Type here to enter a description of this virtual machine."></textarea>
+              </sc-if>
             </div>
+            <sc-if value="{{cur.hasSignin}}" hint-placeholder-val="{{ true }}">
+            <div>
+              <button class="sec" onClick="{{cur.fSign.toggle}}" aria-expanded="{{cur.fSign.open}}"><span class="tri" style="{{cur.fSign.tri}}">&#9662;</span>Console sign-in</button>
+              <sc-if value="{{cur.fSign.open}}" hint-placeholder-val="{{ true }}">
+              <div style="display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; align-items: center; padding: 4px 8px; font-size: 13px">
+                <span style="color: #444">Account</span><span class="mono">{{cur.signin.account}}</span>
+                <span style="color: #444">Password</span>
+                <span style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+                  <sc-if value="{{cur.signin.offered}}" hint-placeholder-val="{{ true }}"><button class="btn" onClick="{{cur.copyPw}}">Copy password</button><span style="font-size: 12px; color: #555">Offered once, then forgotten</span></sc-if>
+                  <sc-if value="{{cur.signin.taken}}" hint-placeholder-val="{{ false }}"><span style="color: #1B6B33">&#10003; Copied. Keep it in your password manager.</span></sc-if>
+                </span>
+              </div>
+              </sc-if>
+            </div>
+            </sc-if>
           </div>
           <!-- right column -->
-          <div style="flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 14px">
-            <button onClick="{{cur.console}}" aria-label="Open console" style="padding: 0; border: 1px solid #9A9A9A; border-radius: 3px; cursor: pointer; width: 100%; max-width: 560px; aspect-ratio: 16 / 10; position: relative; overflow: hidden; {{cur.screenStyle}}">
-              <sc-if value="{{cur.scrLinux}}" hint-placeholder-val="{{ true }}"><div class="mono" style="position: absolute; inset: 0; padding: 14px; text-align: left; color: #D6D6D6; font-size: 13px; line-height: 1.5; white-space: pre-line">{{cur.scrText}}</div></sc-if>
-              <sc-if value="{{cur.scrWin}}" hint-placeholder-val="{{ false }}"><div style="position: absolute; left: 0; right: 0; bottom: 0; height: 9%; background: rgba(255,255,255,.82)"></div><div style="position: absolute; left: 8%; top: 12%; width: 46%; height: 52%; background: #F3F3F3; border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.3)"></div></sc-if>
+          <div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding-top: 14px">
+            <button onClick="{{cur.console}}" aria-label="Open console" style="padding: 0; border: 1px solid #9A9A9A; border-radius: 3px; cursor: pointer; width: 100%; max-width: 600px; aspect-ratio: 16 / 10; position: relative; overflow: hidden; box-shadow: 0 3px 10px rgba(0,0,0,.25); {{cur.screenStyle}}">
+              <sc-if value="{{cur.scrLinux}}" hint-placeholder-val="{{ true }}"><div class="mono" style="position: absolute; inset: 0; padding: 14px; text-align: left; color: #D6D6D6; font-size: 13px; line-height: 1.5; white-space: pre-line; {{cur.scrDim}}">{{cur.scrText}}</div></sc-if>
+              <sc-if value="{{cur.scrWin}}" hint-placeholder-val="{{ false }}"><div style="position: absolute; inset: 0; {{cur.scrDim}}"><div style="position: absolute; left: 0; right: 0; bottom: 0; height: 9%; background: rgba(255,255,255,.82)"></div><div style="position: absolute; left: 8%; top: 12%; width: 46%; height: 52%; background: #F3F3F3; border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.3)"></div></div></sc-if>
               <sc-if value="{{cur.scrOff}}" hint-placeholder-val="{{ false }}"><div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #BDBDBD; font: 15px Ubuntu, sans-serif">Powered off</div></sc-if>
-              <span style="position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.55); color: #fff; font: 11.5px Ubuntu, sans-serif; padding: 3px 7px; border-radius: 3px">{{cur.scrHint}}</span>
+              <span style="position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.6); color: #fff; font: 11.5px Ubuntu, sans-serif; padding: 3px 7px; border-radius: 3px">{{cur.scrHint}}</span>
             </button>
             <div>
-              <div class="grp">Virtual machine details</div>
-              <div style="display: grid; grid-template-columns: 140px 1fr; gap: 5px 12px; font-size: 13px">
-                <span style="color: #444">State</span><span>{{cur.stateLabel}} · up {{cur.uptime}}</span>
-                <span style="color: #444">Guest OS</span><span>{{cur.os}}</span>
-                <span style="color: #444">VM type</span><span>{{cur.type}} · {{cur.cpuMode}}</span>
-                <span style="color: #444">Snapshot</span><span>{{cur.snapNow1}}</span>
-                <span style="color: #444">Host</span><span>{{cur.host}}</span>
-                <span style="color: #444">Bundle</span><span class="mono">{{cur.bundle}}</span>
-                <span style="color: #444">Origin</span><span>{{cur.clone}}</span>
-                <span style="color: #444">Guest tools</span><span>{{cur.toolsText}}</span>
+              <button class="sec" onClick="{{cur.fDet.toggle}}" aria-expanded="{{cur.fDet.open}}"><span class="tri" style="{{cur.fDet.tri}}">&#9662;</span>Virtual machine details</button>
+              <sc-if value="{{cur.fDet.open}}" hint-placeholder-val="{{ true }}">
+              <div style="display: grid; grid-template-columns: 150px 1fr; gap: 4px 12px; font-size: 13px; padding: 2px 8px">
+                <span style="color: #444; text-align: right">State</span><span>{{cur.stateLabel}}{{cur.upText}}</span>
+                <span style="color: #444; text-align: right">Guest OS</span><span>{{cur.os}}</span>
+                <span style="color: #444; text-align: right">Bundle</span><span class="mono" style="overflow-wrap: anywhere">{{cur.bundle}}</span>
+                <span style="color: #444; text-align: right">Machine version</span><span>{{cur.machine}}</span>
+                <span style="color: #444; text-align: right">Created on</span><span>{{cur.created}}</span>
+                <span style="color: #444; text-align: right">Last powered on</span><span>{{cur.lastOn}}</span>
+                <span style="color: #444; text-align: right">Snapshot</span><span>{{cur.snapNow1}}</span>
+                <span style="color: #444; text-align: right">Origin</span><span>{{cur.clone}}</span>
+                <span style="color: #444; text-align: right">Guest tools</span><span>{{cur.toolsText}}</span>
               </div>
+              </sc-if>
             </div>
             <div>
-              <div class="grp">IP addresses</div>
+              <button class="sec" onClick="{{cur.fIp.toggle}}" aria-expanded="{{cur.fIp.open}}"><span class="tri" style="{{cur.fIp.tri}}">&#9662;</span>IP addresses</button>
+              <sc-if value="{{cur.fIp.open}}" hint-placeholder-val="{{ true }}">
               <sc-for list="{{cur.adapters}}" as="ad" hint-placeholder-count="2">
                 <div style="padding: 5px 0; border-bottom: 1px solid #F0F0F0; display: flex; flex-direction: column; gap: 3px">
                   <div style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #333"><b style="font-weight: 500">{{ad.nic}}</b><span class="pill" style="{{ad.modeStyle}}">{{ad.mode}}</span>{{ad.net}}<span class="mono" style="color: #555">{{ad.mac}}</span></div>
@@ -213,6 +238,7 @@ a{color:#1F5FBF}a:hover{color:#123E80}
                 </div>
               </sc-for>
               <sc-if value="{{cur.cPrivate}}" hint-placeholder-val="{{ false }}"><div style="margin-top: 6px; padding: 8px 10px; background: #FBEFE4; color: #6E3207; border-radius: 3px; font-size: 12.5px">Connect now isn't available: this VM is only on a private network, which this computer can't reach. Add a NAT or host-only adapter.</div></sc-if>
+              </sc-if>
             </div>
           </div>
         </div>
@@ -500,7 +526,7 @@ class Component extends DCLogic {
   constructor(props) {
     super(props);
     this.state = { tabs: ['home', 'ubuntu-dev', 'win11-office'], active: 'ubuntu-dev', menu: '', dlg: '', setTab: 'hw', setSel: 'mem', snapSel: -1, cloneKind: 'linked',
-      showLib: true, copied: '', status: '', tray: false, ssd: {}, trim: {}, vms: this.seed(), wiz: 0, wizType: 'regular', wizOs: 'ubuntu', wizName: 'new-vm', wizNet: 'default-nat', mv: null };
+      showLib: true, copied: '', status: '', tray: false, ssd: {}, trim: {}, vms: this.seed(), wiz: 0, wizType: 'regular', wizOs: 'ubuntu', wizName: 'new-vm', wizNet: 'default-nat', mv: null, fold: {}, descs: { 'ubuntu-dev': 'Rust and egui work on vmcraft. Take a snapshot before kernel updates.' }, pwTaken: {} };
   }
   seed() {
     const S = (a) => a;
@@ -641,8 +667,16 @@ class Component extends DCLogic {
     const curSnap = vm.snaps.filter(n => !n.current).slice(-1)[0];
     const eff = vm.pref === 'ssh' ? 'ssh' : vm.pref === 'rdp' ? 'rdp' : c;
     const VMI = 'M3 5h18v11H3zM8 20h8M12 16v4';
+    const META = { 'ubuntu-dev': ['2 Dec 2026, 10:02', '17 Dec 2026, 08:40', 'pc-q35-10.1'], 'win11-office': ['28 Nov 2026, 16:30', '16 Dec 2026, 09:12', 'pc-q35-10.1'], 'win-server': ['11 Dec 2026, 14:05', '17 Dec 2026, 10:55', 'pc-q35-8.2'], 'alpine-router': ['3 Dec 2026, 19:44', '12 Dec 2026, 18:20', 'pc-q35-8.2'] }[vm.id] || ['7 Dec 2026, 12:00', 'Today', 'pc-q35-10.1'];
+    const fold = (k) => { const open = !s.fold[vm.id + k]; return { open, tri: open ? '' : 'transform:rotate(-90deg)', toggle: () => this.setState(st => ({ fold: Object.assign({}, st.fold, { [vm.id + k]: open }) })) }; };
+    const signin = vm.id === 'ubuntu-dev' || vm.id === 'fedora-build' ? { account: vm.id === 'ubuntu-dev' ? 'dev' : 'build', offered: !s.pwTaken[vm.id], taken: !!s.pwTaken[vm.id] } : null;
     return Object.assign({}, vm, {
       running: run, stopped: !run, isolated: vm.type === 'Isolated',
+      created: META[0], lastOn: META[1], machine: META[2] + (META[2] === 'pc-q35-10.1' ? ' (newest on this QEMU)' : ' (an upgrade is offered)'), upText: run ? ' for ' + vm.uptime : '',
+      fDev: fold('dev'), fDesc: fold('desc'), fDet: fold('det'), fIp: fold('ip'), fSign: fold('sign'),
+      desc: s.descs[vm.id] || '', onDesc: (e) => { const t = e.target.value; this.setState(st => ({ descs: Object.assign({}, st.descs, { [vm.id]: t }) })); },
+      hasSignin: !!signin, signin: signin || {}, copyPw: () => { this.setState(st => ({ pwTaken: Object.assign({}, st.pwTaken, { [vm.id]: true }) })); this.say('Password copied. vmcraft has forgotten it.'); },
+      hasSnap: !!curSnap, revertNow: () => { if (curSnap) this.say(vm.name + ' went back to “' + curSnap.name + '”'); },
       stateLabel: vm.moving ? 'Moving' : run ? 'Powered on' : 'Powered off',
       stateStyle: vm.moving ? 'background:#E4ECFA;color:#1E428F' : run ? 'background:#E3F2E6;color:#1B5E2E' : 'background:#E6E6E6;color:#333',
       dotStyle: run ? 'background:#1E8E3E' : 'background:#9A9A9A',
@@ -663,8 +697,8 @@ class Component extends DCLogic {
         this.say('Snapshot taken of ' + vm.name + (run ? ' with memory state' : '')); },
       snapNow1: curSnap ? curSnap.name + ' (' + curSnap.when + ')' : 'None',
       bundle: '~/vmcraft/' + vm.name + '.vmc',
-      screenStyle: !run ? 'background:#2B2B2B' : win ? 'background:#1F4E79' : 'background:#16181D',
-      scrLinux: run && !win, scrWin: run && win, scrOff: !run, scrText: vm.scr || '', scrHint: run ? 'Click to open console' : 'Powered off',
+      screenStyle: !run && !vm.scr && !win ? 'background:#2B2B2B' : win ? 'background:#1F4E79' : 'background:#16181D',
+      scrLinux: !win && (run || !!vm.scr), scrWin: win, scrOff: !run && !vm.scr && !win, scrDim: run ? '' : 'opacity:.45;filter:grayscale(1)', scrText: vm.scr || '', scrHint: run ? 'Click to open console' : 'Powered off: its last screen',
       devices: this.devices(vm).map(d => Object.assign({}, d, { open: () => this.setState({ dlg: 'settings', setTab: 'hw', setSel: d.k }) })),
       disks: vm.disks.map(d => this.diskView(d)),
       snaps: vm.snaps.map((n, i) => { const sel = s.snapSel === i || (s.snapSel < 0 && n.current);
@@ -691,14 +725,14 @@ class Component extends DCLogic {
     const vmOnly = !onVm;
     const M = {
       file: [['New virtual machine…', 'Ctrl+N', () => this.setState({ wiz: 1, wizType: 'regular', wizOs: 'ubuntu', wizName: 'new-vm', wizNet: 'default-nat' })], ['Import OVA or OVF…', '', () => this.say('Import: OVF is converted to a vmcraft spec, VMDK disks to qcow2')], ['Open VM bundle…', 'Ctrl+O', () => this.say('Open a .vmc bundle copied from another host')], '-', ['Add a host…', '', () => this.say('Add a host: its agent address and fingerprint')], ['Export to OVA…', '', () => this.say('Export ' + cur.name + ' to OVA'), vmOnly], '-', ['Close tab', 'Ctrl+W', () => this.closeTab(s.active), vmOnly], ['Quit', 'Ctrl+Q', () => this.say('vmcraft closed. The host agent keeps your VMs running.')]],
-      edit: [['Copy IP address', '', () => cur.copyPrim(), vmOnly || !cur.hasPrim], ['Virtual network editor…', '', () => this.say('Networks: default-nat, office-bridge, lab-host, db-private')], '-', ['Preferences…', 'Ctrl+,', () => this.say('Preferences: terminal, RDP client, update checks, remote access')]],
+      edit: [['Copy IP address', '', () => cur.copyPrim(), vmOnly || !cur.hasPrim], ['Virtual network editor…', '', () => this.say('Networks: default-nat, office-bridge, lab-host, db-private')], '-', ['Preferences…', 'Ctrl+,', () => this.say('Preferences: terminal, RDP client, image folder, start order')]],
       view: [[s.showLib ? '✓ Library' : '   Library', 'F9', () => this.setState({ showLib: !s.showLib })], [s.tray ? '✓ Tray menu preview' : '   Tray menu preview', '', () => this.setState({ tray: !s.tray }), browser], '-', ['Full screen console', 'Ctrl+Alt+Enter', () => cur.console(), vmOnly], ['Go to Home tab', '', () => this.setState({ active: 'home' })]],
       vm: [['Power on', 'Ctrl+B', () => cur.start(), vmOnly || cur.running], ['Power on and connect', '', () => cur.startConnect(), vmOnly || cur.running], ['Shut down guest', 'Ctrl+E', () => cur.stop(), vmOnly || cur.stopped], ['Restart guest', '', () => cur.restart(), vmOnly || cur.stopped], '-',
         ['Connect now', 'Ctrl+Shift+C', () => cur.connect(), vmOnly || !cur.cReady], ['Copy IP address', '', () => cur.copyPrim(), vmOnly || !cur.hasPrim], ['Open console', '', () => cur.console(), vmOnly], '-',
         ['Take snapshot…', 'Ctrl+M', () => cur.snapNow(), vmOnly], ['Snapshot manager…', 'Ctrl+Shift+M', () => this.setState({ dlg: 'snaps', snapSel: -1 }), vmOnly], '-',
         ['Clone…', '', () => this.setState({ dlg: 'clone', cloneKind: 'linked' }), vmOnly], ['Move to another host…', '', () => this.openMove(cur), vmOnly], [cur.hasToolsBtn ? cur.toolsBtn + ' guest tools' : 'Reinstall guest tools', '', () => cur.fixTools(), vmOnly], '-',
         ['Settings…', 'Ctrl+D', () => this.setState({ dlg: 'settings', setTab: 'hw', setSel: 'mem' }), vmOnly]],
-      help: [['vmcraft help', 'F1', () => this.say('Help opens the docs in your browser')], ['Check for updates…', '', () => this.say('AppImage delta update: asks before checking')], ['About vmcraft', '', () => this.say('vmcraft 1.0 · GPL-3.0-or-later · QEMU + KVM · egui')]]
+      help: [['vmcraft help', 'F1', () => this.say('Help opens the docs in your browser')], ['About vmcraft', '', () => this.say('vmcraft 1.0 · MIT OR Apache-2.0 · QEMU + KVM · egui')]]
     };
     const labels = { file: 'File', edit: 'Edit', view: 'View', vm: 'VM', help: 'Help' };
     const offs = { file: 30, edit: 70, view: 110, vm: 156, help: 196 };
@@ -754,7 +788,7 @@ class Component extends DCLogic {
       menuItems: (M[s.menu] || []).map(it => it === '-' ? { sep: true, item: false } : { item: true, sep: false, label: it[0], key: it[1], disabled: !!it[3], style: it[3] ? 'color:#8A8A8A;cursor:default' : '', run: it[3] ? close : doThen(it[2]) }),
       vms, cur, onVm, onHome: !onVm, runCount: vms.filter(v => v.running).length, coresUsed: Math.min(16, cores),
       runningVms: vms.filter(v => v.running),
-      tbNoVm: !onVm, tbNoStart: !onVm || cur.running, tbNoStop: !onVm || cur.stopped,
+      tbNoVm: !onVm, tbNoRevert: !onVm || !cur.hasSnap, tbNoStart: !onVm || cur.running, tbNoStop: !onVm || cur.stopped,
       tree, showLib: s.showLib, libHidden: !s.showLib, hideLib: () => this.setState({ showLib: false }), showLibFn: () => this.setState({ showLib: true }),
       tabs: s.tabs.map(id => { const v = vms.find(x => x.id === id), home = id === 'home';
         return { label: home ? 'Home' : v.name, icon: home ? 'M3 11l9-7 9 7v9H3zM9 20v-6h6v6' : 'M3 5h18v11H3zM8 20h8M12 16v4', iconStyle: home ? 'stroke:#2B59C3' : v.running ? 'stroke:#1E8E3E' : 'stroke:#666',
