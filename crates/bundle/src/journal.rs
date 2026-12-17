@@ -19,6 +19,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use spec::{BundlePath, VmSpec};
@@ -70,6 +71,12 @@ struct JournalFile {
     operation: Journal,
 }
 
+/// How long [`Bundle::lock`] keeps trying a held lock before saying it is busy.
+pub const LOCK_PATIENCE: Duration = Duration::from_millis(500);
+
+/// How long [`Bundle::lock`] waits between tries.
+const LOCK_RETRY: Duration = Duration::from_millis(10);
+
 /// Held while an operation changes a bundle. Dropping it lets the next one in.
 #[derive(Debug)]
 pub struct BundleLock {
@@ -78,6 +85,11 @@ pub struct BundleLock {
 
 impl Bundle {
     /// Takes the bundle's operation lock, or says another vmcraft process holds it.
+    ///
+    /// A lock just let go can still look held for a moment: a program this process
+    /// starts on another thread holds a copy of the lock file's descriptor from its fork
+    /// until its exec. So a held lock is tried again for up to [`LOCK_PATIENCE`] before
+    /// the answer is busy.
     pub fn lock(&self) -> Result<BundleLock, BundleError> {
         let path = self.root.join(LOCK_FILE);
         let mut options = OpenOptions::new();
@@ -85,10 +97,16 @@ impl Bundle {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
         let file = options.open(&path).map_err(|e| io_error(&path, &e))?;
-        match file.try_lock() {
-            Ok(()) => Ok(BundleLock { _file: file }),
-            Err(TryLockError::WouldBlock) => Err(BundleError::Busy),
-            Err(TryLockError::Error(e)) => Err(io_error(&path, &e)),
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(BundleLock { _file: file }),
+                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_PATIENCE => {
+                    std::thread::sleep(LOCK_RETRY);
+                }
+                Err(TryLockError::WouldBlock) => return Err(BundleError::Busy),
+                Err(TryLockError::Error(e)) => return Err(io_error(&path, &e)),
+            }
         }
     }
 

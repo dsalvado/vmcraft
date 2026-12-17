@@ -45,7 +45,7 @@ pub enum CloudInitError {
 }
 
 /// The keyring entry holding VM `id`'s console password.
-fn password_name(id: &uuid::Uuid) -> String {
+pub(crate) fn password_name(id: &uuid::Uuid) -> String {
     format!("console-password-{id}")
 }
 

@@ -1104,3 +1104,113 @@ fn revert_to_snapshot_needs_a_snapshot() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn rename_changes_the_spec_and_the_library_but_not_the_folder() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    engine.host.library = dir.path().join("library.json");
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": bundle.to_str().unwrap()}));
+        a.extend(args(extra));
+        a
+    };
+    registry
+        .run(&mut engine, "vm.rename", &on(json!({"name": "Build box"})))
+        .unwrap();
+    let info = registry
+        .run(&mut engine, "vm.info", &on(json!({})))
+        .unwrap();
+    assert_eq!(info["spec"]["name"], "Build box");
+    assert!(bundle.is_dir(), "the folder keeps its name");
+    let library = std::fs::read_to_string(dir.path().join("library.json")).unwrap();
+    assert!(library.contains("Build box"), "{library}");
+    for bad in ["", " padded "] {
+        let refused = registry.run(&mut engine, "vm.rename", &on(json!({"name": bad})));
+        assert!(
+            matches!(refused, Err(CommandError::BadArguments(_))),
+            "{bad:?}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn favorites_are_marked_and_kept_when_a_vm_is_added_again() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    engine.host.library = dir.path().join("library.json");
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = args(json!({"bundle": bundle.to_str().unwrap()}));
+    let marked = registry.run(&mut engine, "library.favorite", &on).unwrap();
+    assert_eq!(marked["favorite"], true, "it changes by default");
+    registry.run(&mut engine, "vm.open", &on).unwrap();
+    let listed = registry
+        .run(&mut engine, "library.list", &Map::new())
+        .unwrap();
+    assert_eq!(listed["vms"][0]["favorite"], true);
+    let mut off = on.clone();
+    off.insert("on".into(), json!(false));
+    registry.run(&mut engine, "library.favorite", &off).unwrap();
+    let listed = registry
+        .run(&mut engine, "library.list", &Map::new())
+        .unwrap();
+    assert_eq!(listed["vms"][0]["favorite"], false);
+}
+
+#[test]
+fn delete_removes_the_folder_the_library_entry_and_the_passwords() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    engine.host.library = dir.path().join("library.json");
+    engine.host.secrets = engine::host::Secrets::Folder(dir.path().join("secrets"));
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = args(json!({"bundle": bundle.to_str().unwrap()}));
+    let id = registry.run(&mut engine, "vm.info", &on).unwrap()["spec"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let store = engine.host.secrets.store().unwrap();
+    store
+        .set(&format!("console-password-{id}"), "test", "not-a-real-one")
+        .unwrap();
+    let folder = registry.run(&mut engine, "vm.open-folder", &on).unwrap();
+    assert_eq!(folder["folder"], bundle.to_str().unwrap());
+
+    registry.run(&mut engine, "vm.delete", &on).unwrap();
+    assert!(!bundle.exists(), "the folder is gone");
+    let listed = registry
+        .run(&mut engine, "library.list", &Map::new())
+        .unwrap();
+    assert_eq!(listed["vms"], json!([]));
+    assert!(
+        store
+            .get(&format!("console-password-{id}"))
+            .unwrap()
+            .is_none()
+    );
+    let again = registry.run(&mut engine, "vm.delete", &on);
+    assert!(again.is_err(), "nothing left to delete");
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_never_follows_a_link_to_the_folder() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    engine.host.library = dir.path().join("library.json");
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let link = dir.path().join("link.vmcraft");
+    std::os::unix::fs::symlink(&bundle, &link).unwrap();
+    let refused = registry.run(
+        &mut engine,
+        "vm.delete",
+        &args(json!({"bundle": link.to_str().unwrap()})),
+    );
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(bundle.join("vm.json").is_file(), "the real folder stays");
+}

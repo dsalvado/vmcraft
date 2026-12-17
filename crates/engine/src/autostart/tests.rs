@@ -36,6 +36,7 @@ fn add(library: &mut Library, root: &Path, spec: VmSpec) -> PathBuf {
         bundle: path.clone(),
         id: spec.id,
         name: spec.name.clone(),
+        favorite: false,
     };
     Bundle::create(&path, spec).unwrap();
     library.add(entry).unwrap();

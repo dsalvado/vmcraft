@@ -48,10 +48,25 @@ impl Entry {
 /// A list named `name` (for assistive technology) of `entries`, with `picked` picked.
 /// Returns the entry picked instead, when the user picked another.
 pub fn pick_list(ui: &mut Ui, name: &str, entries: &[Entry], picked: usize) -> Option<usize> {
+    pick_list_with_menu(ui, name, entries, picked).picked
+}
+
+/// What a [`pick_list_with_menu`] did this pass.
+pub struct Picked {
+    /// The entry picked instead, when the user picked another.
+    pub picked: Option<usize>,
+    /// The entry whose context menu is open (right-click, Shift+F10 or the Menu key).
+    pub menu: Option<usize>,
+    /// The list's response, for the context menu to hang from.
+    pub response: egui::Response,
+}
+
+/// A [`pick_list`] that also says which entry asked for its context menu.
+pub fn pick_list_with_menu(ui: &mut Ui, name: &str, entries: &[Entry], picked: usize) -> Picked {
     let keys: Vec<usize> = (0..entries.len()).collect();
     let source = keyed(&keys, |key: &usize| *key);
     let mut selection = Selection::single(picked);
-    List::<usize>::new(name.to_owned())
+    let shown = List::<usize>::new(name.to_owned())
         .natural_height(true)
         .selection(Bind::bound(&mut selection))
         .show_items(ui, &source, &mut |key, icx| {
@@ -66,7 +81,14 @@ pub fn pick_list(ui: &mut Ui, name: &str, entries: &[Entry], picked: usize) -> O
             }
             row
         });
-    selection
-        .lead
-        .filter(|&key| key != picked && key < entries.len())
+    Picked {
+        picked: selection
+            .lead
+            .filter(|&key| key != picked && key < entries.len()),
+        menu: shown
+            .menu
+            .map(|request| request.key)
+            .filter(|&key| key < entries.len()),
+        response: shown.response,
+    }
 }

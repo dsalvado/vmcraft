@@ -553,6 +553,52 @@ impl MakeTemplate {
     }
 }
 
+/// Rename: the VM's new name, for the library and its tab. Its folder keeps its name.
+#[derive(Debug, Clone)]
+pub struct Rename {
+    pub target: Target,
+    pub name: String,
+    open: bool,
+}
+
+impl Rename {
+    pub fn new(target: Target) -> Self {
+        Self {
+            name: target.name.clone(),
+            target,
+            open: true,
+        }
+    }
+
+    pub fn accept(&self) -> Outcome {
+        run(
+            "vm.rename",
+            json!({"bundle": self.target.bundle, "name": self.name.trim()}),
+        )
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Outcome> {
+        let Self { target, name, open } = self;
+        let shown = Dialog::new(format!("Rename {}", target.name))
+            .opened(Bind::bound(open))
+            .close_on_enter(true)
+            .buttons(ok_cancel("Rename"))
+            .show(ui, |ui, _| {
+                Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+                    TextField::new("New name", Bind::bound(name)).show(ui);
+                    Text::new("The VM's folder on the disk keeps its name.")
+                        .shade(Shade::Muted)
+                        .show(ui);
+                });
+            });
+        match (shown.output.picked, shown.output.closed) {
+            (Some(0), _) => Some(self.accept()),
+            (_, Some(_)) => Some(Outcome::Closed),
+            _ => None,
+        }
+    }
+}
+
 /// A question before reverting or deleting.
 #[derive(Debug, Clone)]
 pub struct Confirm {

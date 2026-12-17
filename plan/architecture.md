@@ -53,6 +53,18 @@ it over the REST API later.
   and `hardware::history`: `vm.info`'s `dates` and `snapshot.list`'s current snapshot,
   read with it). When a VM's console closes, its last picture (a texture handle) is kept
   for the eight newest VMs and shown dimmed while the VM is off.
+- The library (UI.2) is a flat list (`look::pick_list_with_menu`, which also reports the
+  row whose context menu was asked for) under a search field and a `Segmented` filter.
+  The window keeps the library in `library.list`'s order with favorites moved first, and
+  the list shows the positions left after the search and filter. A right-click brings
+  the VM's tab to the front, so the context menu (`menus::LIBRARY_MENU`, drawn with
+  `MenuItem::command`) runs the same commands, with the same states, as the VM menu.
+  `vm.rename` and `vm.delete` open a dialog first (Rename, a Confirm); after
+  `vm.delete` the window closes the VM's tab and forgets its console page, last screen
+  and copied-password mark.
+- `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
+  child that another thread is starting holds a copy of the lock file's descriptor from
+  fork to exec, so a lock just let go can look held for a moment.
 - Command parameters that take several lines use `ParamKind::Paragraph` (new lines and
   tabs allowed, other control characters refused); `Text` stays one line.
 - The summary page's Network panel (`ui-egui::network`, M2.11a) reads `vm.addresses` when

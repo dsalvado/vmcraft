@@ -23,8 +23,10 @@
   resizes the guest to fit).*
 - **Library** on the left: a "Library" title with a close button, a search box ("Type
   here to search") with a drop-down for filters, and a tree. The tree's root is "My
-  Computer" with the VMs beneath it. *vmcraft: the library is done; the search box and
-  its filters are not planned yet.*
+  Computer" with the VMs beneath it. *vmcraft: done (UI.2, 17 Dec 2026): a search box
+  over the names and folders, and filters as a row of choices (All, Running, Favorites,
+  Templates) under it rather than a drop-down; favorites are listed first. The list is
+  flat, with no "My Computer" root.*
 - **Tabs** across the top of the work area: Home, then one tab per open VM. Each tab
   has a close button. A VM tab's icon shows when the VM is running.
   *vmcraft: done.*

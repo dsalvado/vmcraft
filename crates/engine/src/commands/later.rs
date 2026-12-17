@@ -20,31 +20,6 @@ fn planned_here(
 
 pub fn commands() -> Vec<Command> {
     vec![
-        // UI.2: the library's right-click menu and what it offers.
-        planned(
-            "vm.rename",
-            "Rename",
-            "Gives the VM a new name; its folder keeps its name.",
-            "UI.2",
-        ),
-        planned(
-            "vm.open-folder",
-            "Open VM Folder",
-            "Shows the VM's bundle folder in the file manager.",
-            "UI.2",
-        ),
-        planned(
-            "vm.delete",
-            "Delete from Disk",
-            "Deletes the shut-down VM's bundle (disks, snapshots and logs) and removes it from the library.",
-            "UI.2",
-        ),
-        planned(
-            "library.favorite",
-            "Mark as Favorite",
-            "Keeps the VM at the top of the library.",
-            "UI.2",
-        ),
         // UI.3: power.
         planned(
             "vm.pause",

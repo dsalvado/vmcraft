@@ -51,6 +51,7 @@ pub(super) fn add(engine: &Engine, bundle: &Bundle) -> Result<bool, CommandError
         bundle: canonical(bundle.root()),
         id: bundle.spec().id,
         name: bundle.spec().name.clone(),
+        favorite: false,
     };
     let added = library.add(entry).map_err(CommandError::failed)?;
     library.save(path).map_err(CommandError::failed)?;
@@ -93,6 +94,7 @@ fn list(engine: &mut Engine, _params: &Params) -> Output {
                 "present": opened.is_some(),
                 "template": opened.as_ref().is_some_and(|bundle| bundle.spec().template),
                 "running": running,
+                "favorite": entry.favorite,
             })
         })
         .collect();

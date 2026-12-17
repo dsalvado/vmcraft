@@ -79,7 +79,7 @@ vmcraft also has Power On and Connect, Resume and Discard Saved State.
 | Change Hardware Compatibility… (move the VM to a newer virtual hardware version) | Not planned yet; for vmcraft it is the QEMU machine version, which matters (clipboard state is saved only on 10.1 and later) |
 | Clone… | Done |
 | Upload… / Download… / Permissions… (to and from a remote server) | Left out for now: the API stays local |
-| Delete from Disk | Not planned yet; vmcraft has no Delete VM (found in M7.3) |
+| Delete from Disk | Done (UI.2): after a confirmation naming what goes; refused while the VM runs, for a template with clones and during a job |
 | VNC Connections (who is connected) | Left out: vmcraft's VNC is a private socket, never on the network |
 | Message Log | Done (View VM Log, Open VM Log Folder) |
 
@@ -103,8 +103,11 @@ is left out: craft-launcher does all updates.*
 Right-clicking a VM in the library opens: Close Tab; Mark as Favorite, Rename…, Open
 VM directory, Remove; the Power ▸, Removable Devices ▸ and Pause items; Send
 Ctrl+Alt+Del and Grab Input; SSH ▸, Snapshot ▸ and Capture Screen; Manage ▸ and the
-guest tools item; Settings…. *vmcraft: not planned yet (no right-click menu on the
-library); Mark as Favorite, Rename and Open VM directory are not planned yet either.*
+guest tools item; Settings…. *vmcraft: done (UI.2, 17 Dec 2026), shorter and in
+groups: the power items; Connect Now and Open Console; Take Snapshot, Revert to
+Snapshot and Snapshot Manager; Rename…, Clone… and Move to Another Host…; Settings… and
+Open VM Folder; Mark as Favorite (a check mark), Remove from Library and Delete from
+Disk. Right-clicking a VM also brings its tab to the front, so the menu acts on it.*
 
 ## Keyboard shortcuts that differ
 

@@ -11,14 +11,16 @@ use craft::menu::{ItemState, LayoutOptions, MenuBar, MenuBarUi, Target, apply_st
 use craft::theme::variant::{Emphasis, Tone, Variant};
 use craft::ui::bars::{BarItem, BarItems, ItemDisplay};
 use craft::ui::buttons::Button;
-use craft::ui::contract::Bind;
+use craft::ui::choice::Segmented;
+use craft::ui::contract::{Bind, Entry};
 use craft::ui::contract::{
     BodyCx, Gap, Pad, Props as _, Revision, SaveKey, Scroll, Show as _, ShowCollection as _,
     ShowContainer as _, Tracked,
 };
-use craft::ui::display::{Icon, Shade, Text};
+use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Row, Stack};
+use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{
     ClipItem, ClipboardHandle, CommandGate, CommandInput, CommandStates,
@@ -50,7 +52,8 @@ enum Page {
     Serial,
 }
 use crate::dialogs::{
-    CloneForm, Confirm, MakeTemplate, Manager, Outcome, TakeSnapshot, Target as DialogTarget,
+    CloneForm, Confirm, MakeTemplate, Manager, Outcome, Rename, TakeSnapshot,
+    Target as DialogTarget,
 };
 use crate::editor::NetworkEditor;
 use crate::look;
@@ -118,6 +121,8 @@ pub struct VmTab {
     pub suspended: bool,
     /// Moved to another host (M7.3), as far as known.
     pub moved: bool,
+    /// Marked as a favorite: listed first in the library.
+    pub favorite: bool,
 }
 
 impl VmTab {
@@ -131,6 +136,7 @@ impl VmTab {
             template: false,
             suspended: false,
             moved: false,
+            favorite: false,
         }
     }
 
@@ -157,8 +163,41 @@ impl VmTab {
                 .unwrap_or(false),
             suspended: false,
             moved: false,
+            favorite: entry
+                .get("favorite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
+}
+
+/// Which VMs the library lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LibraryFilter {
+    #[default]
+    All,
+    Running,
+    Favorites,
+    Templates,
+}
+
+impl LibraryFilter {
+    fn keeps(self, vm: &VmTab) -> bool {
+        match self {
+            Self::All => true,
+            Self::Running => vm.running == Some(true),
+            Self::Favorites => vm.favorite,
+            Self::Templates => vm.template,
+        }
+    }
+}
+
+/// Whether `vm` matches the library's search text (its name or folder, case ignored).
+fn matches_search(vm: &VmTab, search: &str) -> bool {
+    let search = search.trim().to_lowercase();
+    search.is_empty()
+        || vm.name.to_lowercase().contains(&search)
+        || vm.bundle.to_lowercase().contains(&search)
 }
 
 /// The height kept under the console for the device bar.
@@ -182,6 +221,10 @@ pub struct Vmcraft {
     library: Vec<VmTab>,
     /// Why the library couldn't be listed, if it couldn't.
     library_error: Option<String>,
+    /// The library's search text.
+    library_search: String,
+    /// Which VMs the library lists.
+    library_filter: LibraryFilter,
     picker: Option<Box<dyn PathPicker>>,
     /// Reads the host's clipboard, for the guest.
     host_clipboard: Option<Box<dyn HostClipboard>>,
@@ -272,6 +315,7 @@ pub enum Open {
     Manager(Manager),
     Clone(CloneForm),
     Template(MakeTemplate),
+    Rename(Rename),
     Confirm(Confirm),
     Settings(Box<NetworkSettings>),
     Editor(NetworkEditor),
@@ -301,6 +345,8 @@ impl Vmcraft {
             library_shown: true,
             library: Vec::new(),
             library_error: None,
+            library_search: String::new(),
+            library_filter: LibraryFilter::default(),
             picker: None,
             host_clipboard: None,
             host_clipboard_asked: false,
@@ -375,6 +421,8 @@ impl Vmcraft {
         if self.preview {
             library.push(VmTab::sample());
         }
+        // Favorites first, each group in the library's own order.
+        library.sort_by_key(|vm| !vm.favorite);
         // Open tabs follow their VM's newer name and state.
         for tab in &mut self.tabs {
             if let Some(listed) = library.iter().find(|vm| vm.bundle == tab.bundle) {
@@ -385,6 +433,11 @@ impl Vmcraft {
         }
         self.library = library;
         self.states_for = None;
+    }
+
+    /// The VMs the library lists (before its search and filter), favorites first.
+    pub fn library_vms(&self) -> &[VmTab] {
+        &self.library
     }
 
     pub fn commands(&self) -> &Commands {
@@ -407,6 +460,7 @@ impl Vmcraft {
             library_shown: self.library_shown,
             can_pick: self.picker.is_some(),
             template: current.is_some_and(|tab| tab.template),
+            favorite: current.is_some_and(|tab| tab.favorite),
             suspended: current.is_some_and(|tab| tab.suspended),
             console_shown: current.is_some_and(|tab| self.shows_console(tab)),
             serial_shown: current.is_some_and(|tab| self.shows_serial(tab)),
@@ -718,6 +772,7 @@ impl Vmcraft {
             Some(Open::Clone(form)) => form.accept(),
             Some(Open::NewVm(form)) => form.accept(),
             Some(Open::Template(form)) => Ok(form.accept()),
+            Some(Open::Rename(form)) => Ok(form.accept()),
             Some(Open::Confirm(confirm)) => Ok(confirm.outcome.clone()),
             Some(Open::Manager(_) | Open::Settings(_) | Open::Editor(_) | Open::Devices(_))
             | None => return,
@@ -871,6 +926,12 @@ impl Vmcraft {
         match (outcome, target) {
             (Outcome::Run { id, arguments }, _) => {
                 let made = self.run_with(&id, &arguments);
+                if id == "vm.delete"
+                    && made.is_some()
+                    && let Some(bundle) = arguments.get("bundle").and_then(Value::as_str)
+                {
+                    self.forget_vm(bundle);
+                }
                 if let Some((adapter, page, pane)) = back_to_settings {
                     self.open_settings(adapter, page);
                     if let (Some(pane), Some(Open::Settings(settings))) = (pane, &mut self.dialog) {
@@ -969,6 +1030,7 @@ impl Vmcraft {
             Some(Open::Manager(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Clone(dialog)) => dialog.show(ui),
             Some(Open::Template(dialog)) => dialog.show(ui).map(Ok),
+            Some(Open::Rename(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Settings(dialog)) => {
                 let answer = dialog.show(ui);
@@ -1148,7 +1210,32 @@ impl Vmcraft {
                     )));
                 }
             }
-            "log.folder" | "vm.log-folder" => self.reveal_folder(id, &context),
+            "log.folder" | "vm.log-folder" | "vm.open-folder" => self.reveal_folder(id, &context),
+            "vm.rename" => {
+                if let Some(target) = self.target() {
+                    self.back_to_manager = false;
+                    self.dialog = Some(Open::Rename(Rename::new(target)));
+                }
+            }
+            "vm.delete" => {
+                if let Some(target) = self.target() {
+                    let mut arguments = Map::new();
+                    arguments.insert("bundle".into(), Value::String(target.bundle.clone()));
+                    self.back_to_manager = false;
+                    self.dialog = Some(Open::Confirm(Confirm::new(
+                        format!("Delete {} from the disk?", target.name),
+                        format!(
+                            "This deletes the VM's folder, {}, with everything in it: its disks, snapshots, firmware state, settings and logs, and the passwords vmcraft keeps for it. It can't be undone.",
+                            target.bundle
+                        ),
+                        "Delete",
+                        Outcome::Run {
+                            id: "vm.delete".into(),
+                            arguments,
+                        },
+                    )));
+                }
+            }
             "vm.open" => {
                 if let Some(picker) = &mut self.picker {
                     picker.ask(PickFor::OpenBundle, "Open VM Bundle", Pick::Folder);
@@ -1401,6 +1488,17 @@ impl Vmcraft {
         self.states_for = None;
     }
 
+    /// Closes the tab and forgets what the window kept of the VM at `bundle`, deleted.
+    fn forget_vm(&mut self, bundle: &str) {
+        if let Some(at) = self.tabs.iter().position(|tab| tab.bundle == bundle) {
+            self.close_tab(at + 1);
+        }
+        self.consoles_shown.remove(bundle);
+        self.last_screens.retain(|(shown, _, _)| shown != bundle);
+        self.passwords_copied.remove(bundle);
+        self.refresh_status();
+    }
+
     /// Closes tab `index` (0 is Home, which stays).
     fn close_tab(&mut self, index: usize) {
         let Some(at) = index.checked_sub(1) else {
@@ -1581,15 +1679,30 @@ impl Vmcraft {
     fn library(&mut self, ui: &mut Ui) {
         ui.set_min_width(LIBRARY_WIDTH);
         let shown = self.current().map(|tab| tab.bundle.clone());
-        let entries: Vec<look::Entry> = self
+        // The library's positions of the VMs listed, after the search and the filter.
+        let listed: Vec<usize> = self
             .library
             .iter()
+            .enumerate()
+            .filter(|(_, vm)| {
+                self.library_filter.keeps(vm) && matches_search(vm, &self.library_search)
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let entries: Vec<look::Entry> = listed
+            .iter()
+            .filter_map(|&at| self.library.get(at))
             .map(|vm| {
                 let (icon, state) = match (vm.present, vm.running) {
                     (false, _) => ("warning", Some("missing")),
                     (true, Some(true)) => ("play", Some("running")),
                     _ if vm.template => ("layers", Some("template")),
                     _ => ("monitor", None),
+                };
+                let state = match (state, vm.favorite) {
+                    (Some(state), true) => Some(format!("favorite, {state}")),
+                    (None, true) => Some("favorite".to_owned()),
+                    (state, false) => state.map(str::to_owned),
                 };
                 let entry = look::Entry::new(icon, vm.name.clone());
                 match state {
@@ -1599,9 +1712,20 @@ impl Vmcraft {
             })
             .collect();
         let picked = shown
-            .and_then(|bundle| self.library.iter().position(|vm| vm.bundle == bundle))
+            .and_then(|bundle| {
+                listed
+                    .iter()
+                    .position(|&at| self.library.get(at).is_some_and(|vm| vm.bundle == bundle))
+            })
             .unwrap_or(usize::MAX);
+        let filters = [
+            Entry::new(LibraryFilter::All, "All"),
+            Entry::new(LibraryFilter::Running, "Running"),
+            Entry::new(LibraryFilter::Favorites, "Favorites"),
+            Entry::new(LibraryFilter::Templates, "Templates"),
+        ];
         let mut opened = None;
+        let mut menu = None;
         Stack::new()
             .pad(Pad::Regular)
             .gap(Gap::Stack)
@@ -1609,13 +1733,51 @@ impl Vmcraft {
                 look::section(ui, "Library");
                 if let Some(error) = &self.library_error {
                     Text::new(error.clone()).shade(Shade::Muted).show(ui);
-                } else if self.library.is_empty() {
+                    return;
+                }
+                if self.library.is_empty() {
                     Text::new("No VMs yet").shade(Shade::Muted).show(ui);
-                } else {
-                    opened = look::pick_list(ui, "Library", &entries, picked);
+                    return;
+                }
+                TextField::search("Search the library", Bind::bound(&mut self.library_search))
+                    .placeholder("Type to search")
+                    .show(ui);
+                Segmented::new("Show", Bind::bound(&mut self.library_filter), &filters).show(ui);
+                if entries.is_empty() {
+                    Text::new("No VM matches").shade(Shade::Muted).show(ui);
+                    return;
+                }
+                let list = look::pick_list_with_menu(ui, "Library", &entries, picked);
+                opened = list.picked.and_then(|at| listed.get(at).copied());
+                if let Some(at) = list.menu.and_then(|at| listed.get(at).copied()) {
+                    menu = Some(at);
+                    let commands = &self.commands;
+                    let preview = self.preview;
+                    let _ = Menu::context("VM", &list.response).show(ui, |ui, _| {
+                        let groups = menus::LIBRARY_MENU.iter().map(|group| {
+                            group
+                                .iter()
+                                .filter(|id| menus::shown(commands, id, preview))
+                                .collect::<Vec<_>>()
+                        });
+                        let groups: Vec<_> = groups.filter(|group| !group.is_empty()).collect();
+                        for (n, group) in groups.iter().enumerate() {
+                            if n > 0 {
+                                Divider::horizontal().show(ui);
+                            }
+                            for id in group {
+                                MenuItem::command(**id).show(ui);
+                            }
+                        }
+                    });
                 }
             });
-        if let Some(at) = opened {
+        // A right-click shows the VM, so the menu's commands act on it.
+        if let Some(at) = menu
+            && self.library.get(at).map(|vm| &vm.bundle) != self.current().map(|tab| &tab.bundle)
+        {
+            self.show_vm(at);
+        } else if let Some(at) = opened {
             self.show_vm(at);
         }
     }
@@ -2129,7 +2291,7 @@ impl Vmcraft {
     /// Open Log Folder (vmcraft's or the VM's): shows it in the file manager.
     fn reveal_folder(&mut self, id: &str, context: &Context) {
         let mut arguments = Map::new();
-        if id == "vm.log-folder" {
+        if matches!(id, "vm.log-folder" | "vm.open-folder") {
             let Some(bundle) = &context.bundle else {
                 return;
             };

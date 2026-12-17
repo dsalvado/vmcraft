@@ -195,6 +195,16 @@ pub const SUMMARY_SUSPENDED: &[&str] = &[
 /// The summary page's buttons for a VM that moved to another host.
 pub const SUMMARY_MOVED: &[&str] = &["vm.move-back", "vm.log"];
 
+/// The library's context menu on a VM, by group: the VM menu's everyday items.
+pub const LIBRARY_MENU: &[&[&str]] = &[
+    &["vm.power-on", "vm.shut-down", "vm.suspend", "vm.restart"],
+    &["vm.connect", "vm.console"],
+    &["vm.snapshot", "vm.revert-current", "vm.snapshot-manager"],
+    &["vm.rename", "vm.clone", "vm.move"],
+    &["vm.settings", "vm.open-folder"],
+    &["library.favorite", "library.remove", "vm.delete"],
+];
+
 /// The summary page's buttons for a template.
 pub const SUMMARY_TEMPLATE: &[&str] = &["vm.clone", "template.to-vm", "vm.snapshot-manager"];
 
@@ -215,6 +225,7 @@ pub fn bound_ids() -> impl Iterator<Item = &'static str> {
         .chain(CONSOLE.iter().copied())
         .chain(FULL_SCREEN.iter().copied())
         .chain(SERIAL.iter().copied())
+        .chain(LIBRARY_MENU.iter().flat_map(|group| group.iter().copied()))
 }
 
 /// Whether a build of this kind shows `id`: release builds leave out commands planned for a

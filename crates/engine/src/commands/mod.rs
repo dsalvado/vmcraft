@@ -26,6 +26,7 @@ mod library;
 mod logs;
 mod moves;
 mod network;
+mod organize;
 mod params;
 mod release;
 mod shares;
@@ -128,6 +129,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(hardware::commands());
     commands.extend(moves::commands());
     commands.extend(later::commands());
+    commands.extend(organize::commands());
     commands.extend(snapshot::commands());
     commands.extend(template::commands());
     commands.extend(clone::commands());
@@ -158,6 +160,7 @@ pub const READS_ONLY: &[&str] = &[
     "snapshot.list",
     "vm.log",
     "vm.log-folder",
+    "vm.open-folder",
     "vm.cdrom-status",
     "vm.device-status",
 ];

@@ -33,6 +33,9 @@ pub struct Entry {
     pub id: Uuid,
     /// The VM's name when it was added (the spec's is newer, when the bundle opens).
     pub name: String,
+    /// Kept at the top of the library. Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -150,7 +153,10 @@ impl Library {
             .iter_mut()
             .find(|known| known.bundle == entry.bundle)
         {
+            // Adding a VM again keeps its place among the favorites.
+            let favorite = known.favorite || entry.favorite;
             *known = entry;
+            known.favorite = favorite;
             return Ok(false);
         }
         if self.entries.len() >= MAX_ENTRIES {
@@ -158,6 +164,11 @@ impl Library {
         }
         self.entries.push(entry);
         Ok(true)
+    }
+
+    /// The entry whose bundle is `bundle`, to change.
+    pub fn get_mut(&mut self, bundle: &Path) -> Option<&mut Entry> {
+        self.entries.iter_mut().find(|entry| entry.bundle == bundle)
     }
 
     /// Removes the VM whose bundle is `bundle`. True when it was there.
@@ -207,6 +218,7 @@ mod tests {
             bundle: bundle.into(),
             id: Uuid::nil(),
             name: name.into(),
+            favorite: false,
         }
     }
 

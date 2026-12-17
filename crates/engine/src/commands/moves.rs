@@ -37,7 +37,14 @@ const MOVE_PARAMS: &[ParamSpec] = &[
 
 /// Commands that still run on a VM that moved away: they read it, take the move back,
 /// or take it off the library.
-pub const ON_MOVED: &[&str] = &["vm.move-back", "library.remove", "vm.open"];
+pub const ON_MOVED: &[&str] = &[
+    "vm.move-back",
+    "library.remove",
+    "vm.open",
+    "vm.delete",
+    "vm.open-folder",
+    "library.favorite",
+];
 
 pub fn commands() -> Vec<Command> {
     vec![

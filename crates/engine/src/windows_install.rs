@@ -162,12 +162,22 @@ pub(crate) fn host_time_zone_from(tz: Option<&str>, timezone: &Path, localtime: 
 
 /// The keyring entry holding VM `id`'s Windows password.
 fn secret_name(spec: &VmSpec) -> String {
-    format!("windows-password-{}", spec.id)
+    password_name(&spec.id)
+}
+
+fn password_name(id: &uuid::Uuid) -> String {
+    format!("windows-password-{id}")
+}
+
+/// The keyring entries a Windows install keeps for VM `id`: its password and product key.
+pub(crate) fn secret_names(id: &uuid::Uuid) -> [String; 2] {
+    [password_name(id), format!("windows-product-key-{id}")]
 }
 
 /// The keyring entry holding the product key the user gave for VM `id`.
 fn product_key_name(spec: &VmSpec) -> String {
-    format!("windows-product-key-{}", spec.id)
+    let [_, key] = secret_names(&spec.id);
+    key
 }
 
 /// Makes a new password for the VM's account and keeps it in the keyring.
