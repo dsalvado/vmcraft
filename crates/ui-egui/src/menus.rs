@@ -121,7 +121,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
 /// The toolbar's commands by group.
 pub const TOOLBAR: &[&[&str]] = &[
     &["vm.power-on", "vm.suspend", "vm.shut-down", "vm.restart"],
-    &["vm.snapshot", "vm.snapshot-manager"],
+    &["vm.snapshot", "vm.revert-current", "vm.snapshot-manager"],
     &["vm.connect", "vm.console", "vm.settings"],
 ];
 
@@ -137,12 +137,16 @@ pub const HOME: &[&str] = &[
 /// The summary page's buttons.
 pub const SUMMARY: &[&str] = &[
     "vm.power-on",
+    "vm.power-on-connect",
     "vm.shut-down",
     "vm.suspend",
     "vm.restart",
+    "vm.connect",
     "vm.snapshot",
+    "vm.revert-current",
     "vm.snapshot-manager",
     "vm.settings",
+    "vm.upgrade-machine",
     "vm.log",
 ];
 

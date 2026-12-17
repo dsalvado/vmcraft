@@ -62,9 +62,12 @@ live dashboard of running VMs (a vmcraft extra). Connecting to a remote host is
   version's virtual hardware it uses), Created on (date and time), Last requested
   power-on (date and time).
 
-*vmcraft: the summary page, its power buttons, its device list and its console preview
-are done. Not planned yet: the Description field, opening a device from its line, and
-the details block (created on, last powered on, where the files are, machine version).*
+*vmcraft: done (UI.5, 17 Dec 2026). The page has a column of action links, folding
+Devices, Description and Virtual machine details sections, device lines that open
+Settings at that device, a description edited in place (`vm.describe`), the details
+(state, preset, guest OS, machine, the bundle's folder, created on, last powered on, the
+current snapshot), and a powered-off VM's last screen, dimmed (kept in memory while the
+app runs; a saved copy waits for Capture Screen, UI.4).*
 
 ## A VM's tab, while the VM runs (the console)
 

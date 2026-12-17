@@ -729,6 +729,14 @@ impl NetworkSettings {
         self.panes().get(self.entry).map(|(pane, _)| *pane)
     }
 
+    /// Shows the page's entry at `entry` (the summary page's device line of the same
+    /// index), if there is one.
+    pub fn show_entry(&mut self, entry: usize) {
+        if let Some(pane) = self.panes().get(entry).map(|(pane, _)| *pane) {
+            self.show_pane(pane);
+        }
+    }
+
     /// Shows the entry whose pane is `pane`, if the page has it.
     pub fn show_pane(&mut self, pane: Pane) {
         if let Some(entry) = self.panes().iter().position(|(p, _)| *p == pane) {

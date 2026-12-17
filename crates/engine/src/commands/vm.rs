@@ -22,6 +22,16 @@ use crate::snapshot::{Repaired, memory_blocker, repair};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 const BUNDLE_PARAMS: &[ParamSpec] = &[BUNDLE];
+const DESCRIBE_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "description",
+        ParamKind::Paragraph {
+            max_len: spec::MAX_DESCRIPTION_CHARS,
+        },
+        "The VM's description; empty to remove it.",
+    ),
+];
 const GENERALIZE_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::optional(
@@ -287,6 +297,15 @@ pub fn commands() -> Vec<Command> {
             params: IMPORT_PARAMS,
             enabled: always,
             implementation: Implementation::Ready(import),
+        },
+        Command {
+            id: "vm.describe",
+            label: "Edit Description",
+            description: "Sets the VM's description: notes shown on its summary page, up to 4096 characters on one or more lines. Empty removes it. Can be changed while the VM runs, and reverting to a snapshot keeps it.",
+            shortcut: None,
+            params: DESCRIBE_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(describe),
         },
         Command {
             id: "vm.info",
@@ -944,6 +963,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         autostart: None,
         shared_folders: Vec::new(),
         usb: Vec::new(),
+        description: String::new(),
     };
 
     // The folder is made when missing, such as the New VM form's default (~/vmcraft).
@@ -1114,7 +1134,40 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
         "display": display_report(bundle.spec()),
         "disk_sizes": disk_sizes(&bundle),
         "password": password_report(engine, &bundle),
+        "dates": dates_report(&bundle),
     }))
+}
+
+/// When the VM's folder was made here (`created`) and its latest run started
+/// (`last_started`, from its run log), in seconds since 1970, `null` where the file
+/// system doesn't keep it; and whether it has started here at all (`started`).
+fn dates_report(bundle: &Bundle) -> Value {
+    let born = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|metadata| metadata.created())
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|since| since.as_secs())
+    };
+    let log = bundle.logs_dir().join(crate::vm_log::FILE);
+    json!({
+        "created": born(bundle.root()),
+        "last_started": born(&log),
+        "started": log.is_file(),
+    })
+}
+
+/// Sets the VM's description.
+fn describe(_engine: &mut Engine, params: &Params) -> Output {
+    let mut bundle = open(params)?;
+    let description = params.text("description").unwrap_or_default();
+    spec::check_description(description)
+        .map_err(|why| CommandError::BadArguments(vec![format!("description {why}")]))?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let mut spec = bundle.spec().clone();
+    spec.description = description.to_owned();
+    bundle.save_spec(spec).map_err(CommandError::failed)?;
+    Ok(json!({"description": description}))
 }
 
 /// The console password of a VM made with one (cloud-init): its account, and whether

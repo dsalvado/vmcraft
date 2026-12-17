@@ -1,5 +1,6 @@
 //! Commands on snapshots ([`crate::snapshot`]).
 
+use bundle::Bundle;
 use serde_json::{Map, Value, json};
 
 use super::vm::{ELSEWHERE, not_template, open, open_repaired, vm_id};
@@ -62,6 +63,15 @@ pub fn commands() -> Vec<Command> {
             params: SNAPSHOT_PARAMS,
             enabled: here_or_stopped,
             implementation: Implementation::Ready(revert_to),
+        },
+        Command {
+            id: "vm.revert-current",
+            label: "Revert to Snapshot",
+            description: "Takes the VM back to its current snapshot, the one it last went back to or took: as snapshot.revert does, without naming it.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: has_current,
+            implementation: Implementation::Ready(revert_current),
         },
         Command {
             id: "vm.snapshot",
@@ -152,8 +162,33 @@ fn snapshot_id(params: &Params) -> Result<Uuid, CommandError> {
         .ok_or_else(|| CommandError::BadArguments(vec!["snapshot must be a snapshot id".into()]))
 }
 
+/// Revert to Snapshot needs a snapshot to go back to.
+fn has_current(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+    here_or_stopped(engine, arguments)?;
+    let Some(bundle) = arguments.get("bundle").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    match Bundle::open(std::path::Path::new(bundle)).and_then(|b| b.snapshots()) {
+        Ok(tree) if tree.current().is_none() => Err("The VM has no snapshot to go back to.".into()),
+        _ => Ok(()),
+    }
+}
+
+fn revert_current(engine: &mut Engine, params: &Params) -> Output {
+    let current = open(params)?
+        .snapshots()
+        .map_err(CommandError::failed)?
+        .current()
+        .ok_or_else(|| CommandError::Disabled("The VM has no snapshot to go back to.".into()))?;
+    revert_inner(engine, params, current)
+}
+
 fn revert_to(engine: &mut Engine, params: &Params) -> Output {
     let target = snapshot_id(params)?;
+    revert_inner(engine, params, target)
+}
+
+fn revert_inner(engine: &mut Engine, params: &Params, target: Uuid) -> Output {
     let (mut bundle, _) = open_repaired(engine, params)?;
     let id = bundle.spec().id;
     if bundle
@@ -170,8 +205,18 @@ fn revert_to(engine: &mut Engine, params: &Params) -> Output {
     if let Some(vm) = engine.take_running(&id) {
         vm.power_off().map_err(CommandError::failed)?;
     }
+    let description = bundle.spec().description.clone();
     let reverted = revert(&mut bundle, engine.host.qemu_img.as_deref(), target)
         .map_err(CommandError::failed)?;
+    // The description is notes about the VM, not a setting: the current one stays.
+    let mut after = Bundle::open(bundle.root()).map_err(CommandError::failed)?;
+    if after.spec().description != description {
+        let _lock = after.lock().map_err(CommandError::failed)?;
+        let mut spec = after.spec().clone();
+        spec.description = description;
+        after.save_spec(spec).map_err(CommandError::failed)?;
+    }
+    let bundle = after;
     let mut result = json!({
         "snapshot": describe(&reverted.snapshot),
         "images": reverted.images.iter().map(|i| i.as_str()).collect::<Vec<_>>(),

@@ -8,6 +8,12 @@ use serde_json::Value;
 /// The most of one kind of device listed (disks, drives, adapters).
 const MAX_EACH: usize = 16;
 
+/// The most snapshots looked through for the current one.
+const MAX_SNAPSHOTS: usize = 4096;
+
+/// The longest description, as the backend takes it.
+const MAX_DESCRIPTION: usize = 4096;
+
 /// The most characters of a name or path shown.
 const MAX_TEXT: usize = 256;
 
@@ -252,6 +258,61 @@ pub fn details(info: &Value, bundle: &str) -> Vec<(String, String)> {
     let bundle: String = bundle.chars().take(MAX_TEXT * 4).collect();
     details.push(("Bundle".to_owned(), bundle));
     details
+}
+
+/// The dates and snapshot lines of the summary page's details, from `vm.info` with
+/// `snapshot.list` under `snapshot_list`.
+pub fn history(info: &Value) -> Vec<(String, String)> {
+    let date = |pointer: &str| {
+        info.pointer(pointer)
+            .and_then(Value::as_u64)
+            .map(|seconds| crate::dialogs::created_text(Some(seconds)))
+    };
+    let mut lines = vec![(
+        "Created on".to_owned(),
+        date("/dates/created").unwrap_or_else(|| "Unknown".into()),
+    )];
+    let last = if info.pointer("/dates/started").and_then(Value::as_bool) == Some(false) {
+        "Never".to_owned()
+    } else {
+        date("/dates/last_started").unwrap_or_else(|| "Unknown".into())
+    };
+    lines.push(("Last powered on".to_owned(), last));
+    let current = text(info, "/snapshot_list/current");
+    let snapshot = match current {
+        None => "None".to_owned(),
+        Some(id) => info
+            .pointer("/snapshot_list/snapshots")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .take(MAX_SNAPSHOTS)
+            .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .map(|s| {
+                let name: String = s
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Unnamed")
+                    .chars()
+                    .take(MAX_TEXT)
+                    .collect();
+                let when = s.get("created").and_then(Value::as_u64);
+                format!("{name} ({})", crate::dialogs::created_text(when))
+            })
+            .unwrap_or_else(|| "Unknown".to_owned()),
+    };
+    lines.push(("Snapshot".to_owned(), snapshot));
+    lines
+}
+
+/// The VM's description from `vm.info`, cut to the longest the backend takes.
+pub fn description(info: &Value) -> String {
+    info.pointer("/spec/description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .chars()
+        .take(MAX_DESCRIPTION)
+        .collect()
 }
 
 #[cfg(test)]

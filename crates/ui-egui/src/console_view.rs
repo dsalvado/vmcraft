@@ -631,6 +631,14 @@ impl ConsoleView {
         }
     }
 
+    /// The screen as last shown, with its size, to keep once the VM stops.
+    pub fn last_picture(&self) -> Option<(TextureHandle, [u32; 2])> {
+        self.texture
+            .clone()
+            .filter(|_| self.enabled && self.size[0] > 0 && self.size[1] > 0)
+            .map(|texture| (texture, self.size))
+    }
+
     /// The screen's size in guest pixels, once there is one.
     pub fn size(&self) -> Option<[u32; 2]> {
         (self.texture.is_some() && self.enabled).then_some(self.size)

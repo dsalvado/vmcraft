@@ -8,8 +8,10 @@
 use craft::behavior::keyed;
 use craft::behavior::{ColumnWidth, IconId};
 use craft::menu::{ItemState, LayoutOptions, MenuBar, MenuBarUi, Target, apply_state};
+use craft::theme::variant::{Emphasis, Tone, Variant};
 use craft::ui::bars::{BarItem, BarItems, ItemDisplay};
 use craft::ui::buttons::Button;
+use craft::ui::contract::Bind;
 use craft::ui::contract::{
     BodyCx, Gap, Pad, Props as _, Revision, SaveKey, Scroll, Show as _, ShowCollection as _,
     ShowContainer as _, Tracked,
@@ -24,9 +26,11 @@ use craft::ui::runtime::commands::{
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::toast::{self, Toast};
+use craft::ui::sections::Section;
 use craft::ui::shell::{AppShell, Slot, SlotSize, ViewportWindow, ViewportWindowKind};
 use craft::ui::style::TypeRole;
 use craft::ui::tabs::{Tab, TabStrip};
+use craft::ui::text::TextField;
 use egui::Ui;
 use serde_json::{Map, Value};
 
@@ -205,6 +209,11 @@ pub struct Vmcraft {
     import_source: Option<String>,
     /// A folder to show in the file manager at the next frame.
     to_reveal: Option<String>,
+    /// The summary page's description as typed, for the VM in front.
+    description: Option<DescriptionDraft>,
+    /// The last screen of VMs whose console closed, newest last: the summary page shows
+    /// it, dimmed, while the VM is off. Kept in memory only.
+    last_screens: Vec<(String, egui::TextureHandle, [u32; 2])>,
     /// The dialog open over the window, if any.
     dialog: Option<Open>,
     /// The Snapshot Manager comes back when the dialog opened from it finishes.
@@ -307,6 +316,8 @@ impl Vmcraft {
             move_target: None,
             import_source: None,
             to_reveal: None,
+            description: None,
+            last_screens: Vec::new(),
             dialog: None,
             back_to_manager: false,
             back_to_editor: false,
@@ -1107,6 +1118,21 @@ impl Vmcraft {
                 }
             }
             "vm.verify" => self.check_files(&context),
+            "vm.revert-current" => {
+                if let Some(target) = self.target() {
+                    let mut arguments = Map::new();
+                    arguments.insert("bundle".into(), Value::String(target.bundle));
+                    self.dialog = Some(Open::Confirm(Confirm::new(
+                        format!("Revert {} to its snapshot?", target.name),
+                        "The VM goes back to its current snapshot: its disks, settings and firmware as they were then. What it did since is lost, and a running VM is powered off first. Its description stays.".into(),
+                        "Revert",
+                        Outcome::Run {
+                            id: "vm.revert-current".into(),
+                            arguments,
+                        },
+                    )));
+                }
+            }
             "vm.generalize" => {
                 if let Some(target) = self.target() {
                     let mut arguments = Map::new();
@@ -1636,6 +1662,7 @@ impl Vmcraft {
             .filter(|tab| tab.running == Some(true) && !tab.sample && !tab.template)
             .map(|tab| tab.bundle.clone());
         let Some(bundle) = wanted else {
+            self.keep_last_screen();
             self.console = None;
             return;
         };
@@ -1644,6 +1671,7 @@ impl Vmcraft {
             None => true,
         };
         if stale {
+            self.keep_last_screen();
             self.console = Some(ConsoleView::open(self.backend.as_mut(), &bundle, ctx, now));
         }
         let Some(view) = &mut self.console else {
@@ -2202,20 +2230,33 @@ impl Vmcraft {
         let mut open_console = false;
         let mut tools_action = None;
         let mut copy_password = false;
+        let mut open_device = None;
+        let mut save_description = false;
         let info = self.hardware_of(&tab.bundle);
         let devices = crate::hardware::devices(&info);
-        let details = crate::hardware::details(&info, &tab.bundle);
+        let mut details = vec![("State".to_owned(), state.to_owned())];
+        details.extend(crate::hardware::details(&info, &tab.bundle));
+        details.extend(crate::hardware::history(&info));
+        self.sync_description(tab, &info);
+        let describable = tab.sample || self.commands.state("vm.describe", &self.context()).is_ok();
+        let running = tab.running == Some(true);
+        let last_screen = if running {
+            None
+        } else {
+            self.last_screens
+                .iter()
+                .find(|(bundle, ..)| *bundle == tab.bundle)
+                .map(|(_, texture, size)| (texture.clone(), *size))
+        };
+        let link = Variant::look(Emphasis::Ghost, Tone::Accent);
         Stack::new()
             .pad(Pad::Page)
             .scroll(Scroll::vertical())
             .gap(Gap::Stack)
             .show(ui, |ui, _| {
-                Text::new(tab.name.clone()).role(TypeRole::Heading).show(ui);
-                Text::new(state).shade(Shade::Muted).show(ui);
-                Row::new().wrap(true).show(ui, |ui, _| {
-                    for id in &ids {
-                        Button::command(*id).show(ui);
-                    }
+                Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                    Icon::new(IconSpec::svg(IconId::new("monitor"))).show(ui);
+                    Text::new(tab.name.clone()).role(TypeRole::Heading).show(ui);
                 });
                 Grid::new(SUMMARY_COLUMNS)
                     .gap(Gap::Section)
@@ -2223,49 +2264,90 @@ impl Vmcraft {
                     .fill_width()
                     .show(ui, |ui, _| {
                         Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
-                            look::section(ui, "Devices");
-                            Grid::new(DEVICE_COLUMNS)
-                                .gap(Gap::Item)
-                                .fit(GridFit::Fixed)
-                                .fill_width()
+                            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                                for id in &ids {
+                                    Button::command(*id).variant(link).show(ui);
+                                }
+                            });
+                            Section::new("Devices")
+                                .id_salt("summary-devices")
                                 .show(ui, |ui, _| {
-                                    for device in &devices {
-                                        Icon::new(IconSpec::svg(IconId::new(device.icon))).show(ui);
-                                        Text::new(device.label.clone()).show(ui);
-                                        Text::new(device.value.clone())
-                                            .shade(Shade::Muted)
-                                            .show(ui);
+                                    Grid::new(DEVICE_COLUMNS)
+                                        .gap(Gap::Item)
+                                        .fit(GridFit::Fixed)
+                                        .fill_width()
+                                        .show(ui, |ui, _| {
+                                            for (at, device) in devices.iter().enumerate() {
+                                                Icon::new(IconSpec::svg(IconId::new(device.icon)))
+                                                    .show(ui);
+                                                if Button::new(device.label.clone())
+                                                    .variant(link)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    open_device = Some(at);
+                                                }
+                                                Text::new(device.value.clone())
+                                                    .shade(Shade::Muted)
+                                                    .show(ui);
+                                            }
+                                        });
+                                });
+                            Section::new("Description")
+                                .id_salt("summary-description")
+                                .show(ui, |ui, _| {
+                                    let Some(draft) = &mut self.description else {
+                                        return;
+                                    };
+                                    if describable {
+                                        let edit = TextField::new(
+                                            "Description text",
+                                            Bind::bound(&mut draft.text),
+                                        )
+                                        .lines(4)
+                                        .placeholder(DESCRIPTION_HINT)
+                                        .show(ui);
+                                        save_description = edit.text_lost_focus;
+                                    } else if draft.text.is_empty() {
+                                        Text::new("No description.").shade(Shade::Muted).show(ui);
+                                    } else {
+                                        Text::new(draft.text.clone()).show(ui);
                                     }
                                 });
-                            look::section(ui, "Details");
-                            Grid::new(DETAIL_COLUMNS)
-                                .gap(Gap::Item)
-                                .fit(GridFit::Fixed)
-                                .fill_width()
-                                .show(ui, |ui, _| {
-                                    for (name, value) in &details {
-                                        Text::new(name.clone()).show(ui);
-                                        Text::new(value.clone()).shade(Shade::Muted).show(ui);
-                                    }
-                                });
+                            copy_password = self.password_panel(ui, &info, &tab.bundle);
                         });
                         Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
                             let thumbnail = self.console.as_ref().filter(|view| {
                                 view.bundle() == tab.bundle && view.size().is_some()
                             });
                             if let Some(view) = thumbnail {
-                                look::section(ui, "Console");
                                 if view.thumbnail(ui, THUMBNAIL_WIDTH) {
                                     open_console = true;
                                 }
+                                Text::new(LIVE_HINT).shade(Shade::Muted).show(ui);
+                            } else if let Some((texture, size)) = &last_screen {
+                                last_screen_ui(ui, texture, *size);
                             }
+                            Section::new("Virtual machine details")
+                                .id_salt("summary-details")
+                                .show(ui, |ui, _| {
+                                    Grid::new(DETAIL_COLUMNS)
+                                        .gap(Gap::Item)
+                                        .fit(GridFit::Fixed)
+                                        .fill_width()
+                                        .show(ui, |ui, _| {
+                                            for (name, value) in &details {
+                                                Text::new(name.clone()).show(ui);
+                                                Text::new(value.clone())
+                                                    .shade(Shade::Muted)
+                                                    .show(ui);
+                                            }
+                                        });
+                                });
                             if let Some(copy) = self.network_panel(ui) {
                                 self.to_copy.push(copy);
                             }
-                            copy_password = self.password_panel(ui, &info, &tab.bundle);
-                            if tab.running == Some(true)
-                                && let Some(id) = self.tools_panel(ui)
-                            {
+                            if running && let Some(id) = self.tools_panel(ui) {
                                 tools_action = Some(id);
                             }
                         });
@@ -2280,6 +2362,96 @@ impl Vmcraft {
         if copy_password {
             self.ask_password(&tab.bundle);
         }
+        if save_description && !tab.sample {
+            self.save_description();
+        }
+        if let Some(at) = open_device {
+            self.open_device_settings(devices.get(at).map(|d| d.icon), at);
+        }
+    }
+
+    /// Keeps the description typed on the summary page in step with the VM in front:
+    /// read again when another VM comes in front, or when it changed elsewhere and
+    /// nothing is being typed.
+    fn sync_description(&mut self, tab: &VmTab, info: &Value) {
+        let stored = crate::hardware::description(info);
+        match &mut self.description {
+            Some(draft) if draft.bundle == tab.bundle => {
+                if draft.text == draft.saved && draft.saved != stored && !info.is_null() {
+                    draft.text = stored.clone();
+                    draft.saved = stored;
+                }
+            }
+            _ => {
+                self.description = Some(DescriptionDraft {
+                    bundle: tab.bundle.clone(),
+                    text: stored.clone(),
+                    saved: stored,
+                });
+            }
+        }
+    }
+
+    /// Saves the description typed, when it changed (Edit Description).
+    fn save_description(&mut self) {
+        let Some(draft) = &self.description else {
+            return;
+        };
+        if draft.text == draft.saved {
+            return;
+        }
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(draft.bundle.clone()));
+        arguments.insert("description".into(), Value::String(draft.text.clone()));
+        match self.backend.run("vm.describe", &arguments) {
+            Ok(_) => {
+                if let Some(draft) = &mut self.description {
+                    draft.saved = draft.text.clone();
+                }
+                self.hardware = None;
+            }
+            Err(error) => self.notes.push(error),
+        }
+    }
+
+    /// Opens Settings at the summary page's device line `at`: its entry on the Hardware
+    /// page, or the shared folders on the Options page.
+    fn open_device_settings(&mut self, icon: Option<&str>, at: usize) {
+        if let Err(reason) = self.commands.state("vm.settings", &self.context()) {
+            self.notes.push(reason);
+            return;
+        }
+        let folders = icon == Some("folder");
+        self.open_settings(
+            None,
+            if folders {
+                crate::settings::OPTIONS
+            } else {
+                crate::settings::HARDWARE
+            },
+        );
+        if let Some(Open::Settings(dialog)) = &mut self.dialog {
+            if folders {
+                dialog.show_pane(crate::settings::Pane::Shares);
+            } else {
+                dialog.show_entry(at);
+            }
+        }
+    }
+
+    /// Keeps the open console's last picture for its VM, the newest few only.
+    fn keep_last_screen(&mut self) {
+        let Some(view) = &self.console else {
+            return;
+        };
+        let Some((texture, size)) = view.last_picture() else {
+            return;
+        };
+        let bundle = view.bundle().to_owned();
+        self.last_screens.retain(|(kept, ..)| *kept != bundle);
+        self.last_screens.push((bundle, texture, size));
+        let excess = self.last_screens.len().saturating_sub(LAST_SCREENS);
+        self.last_screens.drain(..excess).for_each(drop);
     }
 
     /// The Console Sign-in panel of a VM vmcraft made a console password for (a cloud
@@ -2402,6 +2574,38 @@ impl Vmcraft {
     }
 }
 
+/// The description field's hint while it is empty.
+const DESCRIPTION_HINT: &str = "Type here to enter a description of this virtual machine.";
+
+/// Said under a running VM's live screen on the summary page.
+const LIVE_HINT: &str = "Running: click the screen to open the console";
+
+/// How many VMs' last screens are kept.
+const LAST_SCREENS: usize = 8;
+
+/// The description typed on the summary page, and the one last saved.
+struct DescriptionDraft {
+    bundle: String,
+    text: String,
+    saved: String,
+}
+
+/// A powered-off VM's last screen, dimmed, with a line saying what it is.
+fn last_screen_ui(ui: &mut Ui, texture: &egui::TextureHandle, size: [u32; 2]) {
+    let [w, h] = size.map(|n| n as f32);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let size = egui::Vec2::new(THUMBNAIL_WIDTH, THUMBNAIL_WIDTH * h / w);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+    ui.painter()
+        .image(texture.id(), rect, whole, egui::Color32::from_gray(110));
+    Text::new("Powered off: its screen when it last ran")
+        .shade(Shade::Muted)
+        .show(ui);
+}
+
 /// Said when a console password was copied.
 const PASSWORD_COPIED: &str = "Password copied. Store it in your password manager now: this was a one-time offer, and vmcraft no longer keeps it.";
 
@@ -2428,10 +2632,15 @@ impl Vmcraft {
         }
         let mut arguments = Map::new();
         arguments.insert("bundle".into(), Value::String(bundle.to_owned()));
-        let info = self
+        let mut info = self
             .backend
             .run("vm.info", &arguments)
             .unwrap_or(Value::Null);
+        if let Some(object) = info.as_object_mut()
+            && let Ok(snapshots) = self.backend.run("snapshot.list", &arguments)
+        {
+            object.insert("snapshot_list".into(), snapshots);
+        }
         self.hardware = Some((bundle.to_owned(), info.clone()));
         info
     }

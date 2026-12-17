@@ -13,6 +13,11 @@ pub enum ParamKind {
     Text {
         max_len: usize,
     },
+    /// Text of several lines up to `max_len` characters: new lines and tabs, but no
+    /// other control characters.
+    Paragraph {
+        max_len: usize,
+    },
     /// An absolute path on the host where the engine runs.
     Path,
     /// A whole number in `min..=max`.
@@ -75,6 +80,7 @@ impl ParamSpec {
     pub fn describe(&self) -> Value {
         let kind = match self.kind {
             ParamKind::Text { max_len } => json!({"type": "text", "max_len": max_len}),
+            ParamKind::Paragraph { max_len } => json!({"type": "paragraph", "max_len": max_len}),
             ParamKind::Path => json!({"type": "path"}),
             ParamKind::Integer { min, max } => json!({"type": "integer", "min": min, "max": max}),
             ParamKind::Bool => json!({"type": "bool"}),
@@ -96,6 +102,12 @@ impl ParamKind {
         let ok = match (self, value) {
             (Self::Text { max_len }, Value::String(text)) => {
                 text.chars().count() <= *max_len && !text.chars().any(char::is_control)
+            }
+            (Self::Paragraph { max_len }, Value::String(text)) => {
+                text.chars().count() <= *max_len
+                    && !text
+                        .chars()
+                        .any(|c| c.is_control() && c != '\n' && c != '\t')
             }
             (Self::Path, Value::String(text)) => {
                 !text.is_empty()
@@ -120,6 +132,9 @@ impl ParamKind {
     fn expected(&self) -> String {
         match self {
             Self::Text { max_len } => format!("text of at most {max_len} characters"),
+            Self::Paragraph { max_len } => {
+                format!("text of at most {max_len} characters, on one or more lines")
+            }
             Self::Path => "an absolute path".into(),
             Self::Integer { min, max } => format!("a whole number from {min} to {max}"),
             Self::Bool => "true or false".into(),

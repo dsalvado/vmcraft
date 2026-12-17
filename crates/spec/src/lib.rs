@@ -21,8 +21,9 @@ use uuid::Uuid;
 pub use mac::{MacAddress, MacError};
 pub use path::{BundlePath, BundlePathError};
 pub use validate::{
-    MAX_AUTOSTART_DELAY_SECS, MAX_AUTOSTART_ORDER, MAX_CDROMS, MAX_DISPLAYS, MAX_FORWARDS,
-    MAX_MEMORY_MIB, MAX_SHARED_FOLDERS, MAX_USB_RULES, MIN_MEMORY_MIB, Problem,
+    MAX_AUTOSTART_DELAY_SECS, MAX_AUTOSTART_ORDER, MAX_CDROMS, MAX_DESCRIPTION_CHARS, MAX_DISPLAYS,
+    MAX_FORWARDS, MAX_MEMORY_MIB, MAX_SHARED_FOLDERS, MAX_USB_RULES, MIN_MEMORY_MIB, Problem,
+    check_description,
 };
 
 /// The spec version this build writes, and the newest it can read.
@@ -105,6 +106,12 @@ pub struct VmSpec {
     /// when there are some.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usb: Vec<UsbRule>,
+    /// Notes about the VM, shown on its summary page: at most
+    /// [`MAX_DESCRIPTION_CHARS`], with no control characters but new lines and tabs.
+    /// Not a setting, so reverting to a snapshot keeps the current one. Written only
+    /// when there is one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 /// Starting with the host: when, and in which order.

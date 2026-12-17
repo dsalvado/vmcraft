@@ -1019,3 +1019,88 @@ fn a_vm_without_an_unattended_install_says_so() {
             .is_err()
     );
 }
+
+#[test]
+fn a_description_is_kept_on_several_lines_and_checked() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let bundle = bundle.to_str().unwrap();
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": bundle}));
+        a.extend(args(extra));
+        a
+    };
+    let info = registry
+        .run(&mut engine, "vm.info", &on(json!({})))
+        .unwrap();
+    assert!(info["spec"].get("description").is_none(), "none until set");
+
+    let notes = "Rust work.\n\tSnapshot before kernel updates.";
+    registry
+        .run(
+            &mut engine,
+            "vm.describe",
+            &on(json!({"description": notes})),
+        )
+        .unwrap();
+    let info = registry
+        .run(&mut engine, "vm.info", &on(json!({})))
+        .unwrap();
+    assert_eq!(info["spec"]["description"], notes);
+
+    for bad in ["bell\u{7}", &"x".repeat(4097)] {
+        let refused = registry.run(&mut engine, "vm.describe", &on(json!({"description": bad})));
+        assert!(
+            matches!(refused, Err(CommandError::BadArguments(_))),
+            "{refused:?}"
+        );
+    }
+    registry
+        .run(&mut engine, "vm.describe", &on(json!({"description": ""})))
+        .unwrap();
+    let info = registry
+        .run(&mut engine, "vm.info", &on(json!({})))
+        .unwrap();
+    assert!(
+        info["spec"].get("description").is_none(),
+        "empty removes it"
+    );
+}
+
+#[test]
+fn info_says_when_the_vm_was_made_and_last_started() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let info = registry
+        .run(
+            &mut engine,
+            "vm.info",
+            &args(json!({"bundle": bundle.to_str().unwrap()})),
+        )
+        .unwrap();
+    // Filesystems without birth times give null; ext4, btrfs and tmpfs have them.
+    let made = &info["dates"]["created"];
+    assert!(
+        made.is_null() || made.as_u64().unwrap() > 1_700_000_000,
+        "{made}"
+    );
+    assert!(info["dates"]["last_started"].is_null());
+    assert_eq!(info["dates"]["started"], false, "never started");
+}
+
+#[test]
+fn revert_to_snapshot_needs_a_snapshot() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let arguments = args(json!({"bundle": bundle.to_str().unwrap()}));
+    match registry.availability(&engine, "vm.revert-current", &arguments) {
+        Availability::Disabled(why) => assert!(why.contains("no snapshot"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}

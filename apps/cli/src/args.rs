@@ -185,7 +185,9 @@ fn value(name: &str, kind: ParamKind, text: &str, cwd: &Path) -> Result<Value, S
             .to_str()
             .map(|p| Value::String(p.to_owned()))
             .ok_or_else(|| format!("{name} is not valid UTF-8")),
-        ParamKind::Text { .. } | ParamKind::Choice(_) => Ok(Value::String(text.to_owned())),
+        ParamKind::Text { .. } | ParamKind::Paragraph { .. } | ParamKind::Choice(_) => {
+            Ok(Value::String(text.to_owned()))
+        }
     }
 }
 

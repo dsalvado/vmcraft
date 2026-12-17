@@ -534,7 +534,11 @@ fn a_running_vm_shows_its_console_and_lets_it_go_when_it_stops() {
     });
     setup.fixture.idle(2);
     assert!(
-        setup.fixture.by_label("Console").is_some(),
+        setup
+            .fixture
+            .texts()
+            .iter()
+            .any(|t| t.text.contains("click the screen to open the console")),
         "the summary shows the live copy"
     );
     assert!(setup.fixture.by_label("Devices").is_some());

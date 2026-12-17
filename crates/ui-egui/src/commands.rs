@@ -440,6 +440,16 @@ impl Commands {
             // The app asks for its parameters in the New Virtual Machine form.
             return Ok(());
         }
+        if id == "vm.describe" {
+            // The summary page's Description field is its form.
+            if context.bundle.is_none() {
+                return Err("Select a VM first.".into());
+            }
+            if context.sample {
+                return Err("This is the preview's sample VM, not a real one.".into());
+            }
+            return Ok(());
+        }
         if id == "vm.move" {
             // The app asks for the folder itself; the engine checks the VM.
             if context.bundle.is_none() {
@@ -511,7 +521,11 @@ impl Commands {
                 {
                     Some("The VM is not running.")
                 }
-                "vm.power-on" | "vm.snapshot" | "vm.suspend" if context.template => Some(TEMPLATE),
+                "vm.power-on" | "vm.snapshot" | "vm.suspend" | "vm.revert-current"
+                    if context.template =>
+                {
+                    Some(TEMPLATE)
+                }
                 "vm.discard-state" if !context.suspended => Some("The VM is not suspended."),
                 "vm.make-template" if context.template => Some("The VM is already a template."),
                 "vm.make-template" if running => Some("Shut the VM down first."),

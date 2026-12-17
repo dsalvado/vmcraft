@@ -75,7 +75,7 @@ fn heading(group: &str) -> String {
 
 fn placeholder(kind: ParamKind) -> String {
     match kind {
-        ParamKind::Text { .. } => "<text>".into(),
+        ParamKind::Text { .. } | ParamKind::Paragraph { .. } => "<text>".into(),
         ParamKind::Path => "<path>".into(),
         ParamKind::Integer { min, max } => format!("<{min}-{max}>"),
         ParamKind::Bool => "[=true|false]".into(),

@@ -45,6 +45,16 @@ it over the REST API later.
 - The summary page's buttons follow the VM's state: power controls and snapshots for a VM
   that is running or off; Resume and Discard Saved State when suspended; Clone and
   Convert to VM for a template. Resume runs `vm.power-on`, which restores the saved state.
+  They are drawn as links down the left column (UI.5), over folding sections (craft's
+  `Section`): Devices, whose lines open Settings at the same entry (the Hardware list has
+  the summary's order; shared folders open the Options page), Description, a text field
+  that runs `vm.describe` when it loses focus (the only form of that command, so
+  `Commands::state` lets it through), and Virtual machine details (`hardware::details`
+  and `hardware::history`: `vm.info`'s `dates` and `snapshot.list`'s current snapshot,
+  read with it). When a VM's console closes, its last picture (a texture handle) is kept
+  for the eight newest VMs and shown dimmed while the VM is off.
+- Command parameters that take several lines use `ParamKind::Paragraph` (new lines and
+  tabs allowed, other control characters refused); `Text` stays one line.
 - The summary page's Network panel (`ui-egui::network`, M2.11a) reads `vm.addresses` when
   the VM's tab comes to the front, after each command, on Refresh (bound to
   `vm.addresses`), and every 5 seconds (egui's clock, so the web build works) while an

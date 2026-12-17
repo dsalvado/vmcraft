@@ -71,19 +71,6 @@ pub fn commands() -> Vec<Command> {
             "Saves a picture of the VM's screen as a PNG file.",
             "UI.4",
         ),
-        // UI.5: the summary page.
-        planned(
-            "vm.revert-current",
-            "Revert to Snapshot",
-            "Takes the VM back to its current snapshot, the one it last went back to or took.",
-            "UI.5",
-        ),
-        planned(
-            "vm.describe",
-            "Edit Description",
-            "Sets the VM's description, shown on its summary page.",
-            "UI.5",
-        ),
         // UI.7: finding VMs and upgrading them.
         planned_here(
             "vm.scan",

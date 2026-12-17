@@ -7,6 +7,8 @@ use std::fmt;
 use crate::{Arch, Firmware, MachineType, NetworkAttachment, SPEC_VERSION, VmSpec};
 
 pub const MAX_NAME_CHARS: usize = 100;
+/// The longest VM description, in characters.
+pub const MAX_DESCRIPTION_CHARS: usize = 4096;
 pub const MAX_CPUS: u32 = 1024;
 pub const MIN_MEMORY_MIB: u64 = 16;
 /// 16 TiB, far above any host today.
@@ -79,6 +81,9 @@ pub(crate) fn problems(spec: &VmSpec) -> Vec<Problem> {
         p.add("id", "must not be the nil UUID");
     }
     check_name(&mut p, &spec.name);
+    if let Err(why) = check_description(&spec.description) {
+        p.add("description", why);
+    }
     if let Some(variant) = &spec.guest.variant
         && !is_catalog_id(variant)
     {
@@ -248,6 +253,21 @@ fn is_usb_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Checks a VM description: at most [`MAX_DESCRIPTION_CHARS`], and no control
+/// characters but new lines and tabs.
+pub fn check_description(description: &str) -> Result<(), &'static str> {
+    if description.chars().count() > MAX_DESCRIPTION_CHARS {
+        return Err("must be at most 4096 characters");
+    }
+    if description
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return Err("must not contain control characters other than new lines and tabs");
+    }
+    Ok(())
 }
 
 fn check_name(p: &mut Problems, name: &str) {

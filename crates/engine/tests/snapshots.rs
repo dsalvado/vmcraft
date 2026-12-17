@@ -672,3 +672,51 @@ fn memory_saved_with_other_devices_is_left_unloaded() {
         "{reverted}"
     );
 }
+
+#[test]
+#[ignore = "needs qemu-img; run with --ignored"]
+fn revert_to_snapshot_goes_back_to_the_current_one_and_keeps_the_description() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine_with(&dir, Some(real_qemu_img()));
+    let root = vm(&registry, &mut engine, &dir);
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": root}));
+        a.extend(args(extra));
+        a
+    };
+    registry
+        .run(
+            &mut engine,
+            "vm.describe",
+            &on(json!({"description": "before"})),
+        )
+        .unwrap();
+    let taken = registry
+        .run(&mut engine, "vm.snapshot", &on(json!({})))
+        .unwrap();
+    let mut bundle = Bundle::open(&root).unwrap();
+    let mut spec = bundle.spec().clone();
+    spec.memory_mib = 4096;
+    bundle.save_spec(spec).unwrap();
+    drop(bundle);
+    registry
+        .run(
+            &mut engine,
+            "vm.describe",
+            &on(json!({"description": "after"})),
+        )
+        .unwrap();
+
+    let reverted = registry
+        .run(&mut engine, "vm.revert-current", &on(json!({})))
+        .unwrap();
+    assert_eq!(reverted["snapshot"]["id"], taken["snapshot"]["id"]);
+    let bundle = Bundle::open(&root).unwrap();
+    assert_eq!(
+        bundle.spec().memory_mib,
+        2048,
+        "the settings are the snapshot's"
+    );
+    assert_eq!(bundle.spec().description, "after", "the notes stay");
+}
