@@ -8,6 +8,9 @@
 /doc/*
 # Private documents (e.g. the technical specification); the rest of docs/ is published.
 /docs/Technical.Specification/
+# Screenshots of other VM software, used locally as a behaviour reference only:
+# they are someone else's artwork and are never published.
+/docs/behaviour/
 
 # Built packages.
 /dist/
