@@ -335,6 +335,33 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(power_on),
         },
         Command {
+            id: "vm.power-on-firmware",
+            label: "Power On to Firmware",
+            description: "Starts the shut-down VM in its firmware: the UEFI setup screen (boot order, Secure Boot keys, devices), or for a BIOS VM the boot menu, which waits a minute for Esc in the console. Not for a suspended VM, which resumes where it was.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_fresh_startable,
+            implementation: Implementation::Ready(power_on_firmware),
+        },
+        Command {
+            id: "vm.pause",
+            label: "Pause",
+            description: "Freezes the running VM where it is, in memory, without saving it to disk; again to let it run on. Unlike Suspend, the VM stays running here and a paused VM is lost if vmcraft or the host stops.",
+            shortcut: Some("Ctrl+Shift+P"),
+            params: &[BUNDLE],
+            enabled: when_running,
+            implementation: Implementation::Ready(pause),
+        },
+        Command {
+            id: "vm.reset",
+            label: "Reset",
+            description: "Restarts the VM's virtual hardware at once, without asking the guest, like a computer's reset button; unsaved work in the guest is lost.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_running,
+            implementation: Implementation::Ready(reset),
+        },
+        Command {
             id: "vm.shut-down",
             label: "Shut Down Guest",
             description: "Asks the guest OS to shut down, as pressing the power button does.",
@@ -641,6 +668,24 @@ fn when_startable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(),
     when_stopped(engine, arguments)?;
     not_template(arguments)
 }
+
+/// Startable, and not suspended: a fresh start, as Power On to Firmware needs.
+fn when_fresh_startable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+    when_startable(engine, arguments)?;
+    let suspended = arguments
+        .get("bundle")
+        .and_then(Value::as_str)
+        .and_then(|path| Bundle::open(Path::new(path)).ok())
+        .is_some_and(|bundle| matches!(bundle.suspended(), Ok(Some(_))));
+    if suspended {
+        Err(SUSPENDED_NO_FIRMWARE.into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Why a suspended VM can't start in its firmware.
+const SUSPENDED_NO_FIRMWARE: &str = "The VM is suspended: Power On resumes it where it was, or Discard Saved State lets it start afresh.";
 
 /// Running in this process, with memory that can be saved.
 fn when_suspendable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
@@ -1314,10 +1359,80 @@ fn verify(engine: &mut Engine, params: &Params) -> Output {
 }
 
 fn power_on(engine: &mut Engine, params: &Params) -> Output {
+    power_on_with(engine, params, launcher::Boot::Normal)
+}
+
+fn power_on_firmware(engine: &mut Engine, params: &Params) -> Output {
+    power_on_with(engine, params, launcher::Boot::Firmware)
+}
+
+/// Freezes the running VM in memory, or lets a frozen one run on.
+fn pause(engine: &mut Engine, params: &Params) -> Output {
+    let id = open(params)?.spec().id;
+    if engine.is_running_elsewhere(&id) {
+        return Err(CommandError::Disabled(ELSEWHERE.into()));
+    }
+    let vm = engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
+    let status = vm.status().map_err(CommandError::failed)?;
+    let paused = match status.status {
+        qmp::qapi::qmp::RunState::paused => {
+            vm.cont().map_err(CommandError::failed)?;
+            false
+        }
+        qmp::qapi::qmp::RunState::running => {
+            vm.pause().map_err(CommandError::failed)?;
+            true
+        }
+        other => {
+            return Err(CommandError::Disabled(format!(
+                "The VM can't be paused or let run on now: it is {}.",
+                serde_json::to_value(other)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "busy".into())
+            )));
+        }
+    };
+    Ok(json!({"paused": paused}))
+}
+
+/// Restarts the running VM's virtual hardware (QMP `system_reset`).
+fn reset(engine: &mut Engine, params: &Params) -> Output {
+    let id = open(params)?.spec().id;
+    if engine.is_running_elsewhere(&id) {
+        return Err(CommandError::Disabled(ELSEWHERE.into()));
+    }
+    engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?
+        .reset()
+        .map_err(CommandError::failed)?;
+    Ok(json!({"reset": true}))
+}
+
+/// Starts the VM: resumes a suspended one, else a fresh start as `boot` says.
+fn power_on_with(engine: &mut Engine, params: &Params, boot: launcher::Boot) -> Output {
     let (mut bundle, _) = open_repaired(engine, params)?;
     let id = bundle.spec().id;
     if engine.is_running(&id) {
         return Err(CommandError::Disabled("The VM is already running.".into()));
+    }
+    let to_firmware = boot == launcher::Boot::Firmware;
+    if to_firmware {
+        if bundle.suspended().map_err(CommandError::failed)?.is_some() {
+            return Err(CommandError::Disabled(SUSPENDED_NO_FIRMWARE.into()));
+        }
+        // The install's first boot presses Enter to boot its ISO; Esc would stop it.
+        let first_boot_pending = crate::windows_install::state(&bundle)
+            .map_err(CommandError::failed)?
+            .is_some_and(|state| !state.finished && !state.first_boot_done);
+        if first_boot_pending {
+            return Err(CommandError::Disabled(
+                "The VM's unattended Windows install hasn't started yet: Power On starts it, and the firmware can be opened once it has.".into(),
+            ));
+        }
     }
     let launcher::Prepared { warnings, devices } = engine
         .prepare_networks(bundle.spec())
@@ -1361,8 +1476,12 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
         spec.switch_to_virtio();
         bundle.save_spec(spec).map_err(CommandError::failed)?;
     }
-    let mut vm =
-        launcher::start_with(&bundle, &engine.host, devices).map_err(CommandError::failed)?;
+    let mut vm = if to_firmware {
+        launcher::start_to_firmware(&bundle, &engine.host, devices)
+    } else {
+        launcher::start_with(&bundle, &engine.host, devices)
+    }
+    .map_err(CommandError::failed)?;
     let pid = vm.pid();
     let tools = tools_at_start(&engine.host, bundle.spec(), &mut vm);
     // An unattended install's first boot has begun: later starts press no keys, since
@@ -1373,6 +1492,16 @@ fn power_on(engine: &mut Engine, params: &Params) -> Output {
     engine.insert_running(id, vm);
     let usb = crate::usb_attach::auto_connect(engine, &id, &bundle.spec().usb);
     let mut result = with_warnings(json!({"id": id, "pid": pid}));
+    if to_firmware && let Some(fields) = result.as_object_mut() {
+        let note = match bundle.spec().firmware {
+            spec::Firmware::Uefi { .. } => "The VM opens its UEFI setup screen in a few seconds; choose Continue there to boot.".to_owned(),
+            spec::Firmware::Bios {} => format!(
+                "Press Esc in the VM's console within {} seconds for its boot menu.",
+                launcher::BIOS_MENU_WAIT / 1000
+            ),
+        };
+        fields.insert("note".into(), json!(note));
+    }
     add_warnings(
         &mut result,
         [finish_failed, regeneralized, tools, first_boot]

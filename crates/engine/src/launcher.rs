@@ -116,6 +116,29 @@ const KEYS_SOCKET: &str = "keys.sock";
 /// The answer disk's name in the runtime folder.
 const ANSWER_DISK: &str = "answers.iso";
 
+/// How a fresh start begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Boot {
+    /// Straight to the guest.
+    Normal,
+    /// In the firmware: OVMF's setup screen (Esc is pressed until it shows), or
+    /// SeaBIOS's boot menu prompt, which waits [`BIOS_MENU_WAIT`] for the user's Esc
+    /// (SeaBIOS has no setup screen, and a second Esc closes its menu).
+    Firmware,
+}
+
+/// How long OVMF shows its boot prompt on Power On to Firmware, in milliseconds,
+/// while Esc is pressed.
+const UEFI_MENU_WAIT: u16 = 5_000;
+
+/// How long SeaBIOS waits for Esc on Power On to Firmware, in milliseconds.
+pub const BIOS_MENU_WAIT: u16 = 60_000;
+
+/// How long, and how often, Esc is pressed on Power On to Firmware: OVMF stays on its
+/// setup screen however often it is pressed there.
+const ESC_FOR: Duration = Duration::from_secs(10);
+const ESC_EVERY: Duration = Duration::from_millis(200);
+
 /// How long, from QEMU's start, Space is pressed on an install's first boot: past the
 /// firmware and Windows' "Press any key to boot from CD or DVD" (about 5 seconds), and
 /// well before Setup shows anything a key could change.
@@ -252,7 +275,19 @@ pub fn start_with(
     if bundle.suspended()?.is_some() {
         return Err(LaunchError::Suspended);
     }
-    launch(bundle, host, false, devices)
+    launch(bundle, host, false, devices, Boot::Normal)
+}
+
+/// [`start_with`], starting in the firmware ([`Boot::Firmware`]).
+pub fn start_to_firmware(
+    bundle: &Bundle,
+    host: &Host,
+    devices: AdapterDevices,
+) -> Result<RunningVm, LaunchError> {
+    if bundle.suspended()?.is_some() {
+        return Err(LaunchError::Suspended);
+    }
+    launch(bundle, host, false, devices, Boot::Firmware)
 }
 
 /// Starts the suspended VM in `bundle` from its saved state, and leaves it paused: the
@@ -304,7 +339,7 @@ pub fn start_from_state_with(
     file: &Path,
     devices: AdapterDevices,
 ) -> Result<RunningVm, LaunchError> {
-    let mut vm = launch(bundle, host, true, devices)?;
+    let mut vm = launch(bundle, host, true, devices, Boot::Normal)?;
     vm.load_state(file, bundle.spec().memory_mib)?;
     Ok(vm)
 }
@@ -314,8 +349,11 @@ fn launch(
     host: &Host,
     incoming: bool,
     devices: AdapterDevices,
+    boot: Boot,
 ) -> Result<RunningVm, LaunchError> {
     let spec = bundle.spec();
+    let uefi = matches!(spec.firmware, SpecFirmware::Uefi { .. });
+    let to_firmware = boot == Boot::Firmware && !incoming;
     if spec.template {
         return Err(LaunchError::Template);
     }
@@ -368,10 +406,17 @@ fn launch(
         None => None,
     };
     let mut answers_guard = RemoveOnDrop(answer_disk.clone());
-    let keys_socket = install
-        .as_ref()
-        .is_some_and(|state| !state.first_boot_done && !incoming)
-        .then(|| runtime_dir.join(KEYS_SOCKET));
+    // The key pressed through the second monitor: Enter on an install's first boot,
+    // Esc on a UEFI VM's Power On to Firmware.
+    let key = if to_firmware {
+        uefi.then_some("esc")
+    } else {
+        install
+            .as_ref()
+            .is_some_and(|state| !state.first_boot_done && !incoming)
+            .then_some("ret")
+    };
+    let keys_socket = key.map(|_| runtime_dir.join(KEYS_SOCKET));
 
     let swtpm = match bundle.tpm_dir() {
         Some(state) => Some(start_swtpm(host, &state, &tpm_socket, &runtime_dir)?),
@@ -455,6 +500,7 @@ fn launch(
         accel,
         sandbox: host.sandbox,
         incoming,
+        boot_menu_wait: to_firmware.then_some(if uefi { UEFI_MENU_WAIT } else { BIOS_MENU_WAIT }),
         virtiofs_sockets,
     })?;
 
@@ -531,8 +577,13 @@ fn launch(
             return Err(e);
         }
     };
-    if let Some(keys) = keys_socket {
-        std::thread::spawn(move || press_any_key(&keys));
+    if let (Some(keys), Some(key)) = (keys_socket, key) {
+        let (press_for, every) = if key == "esc" {
+            (ESC_FOR, ESC_EVERY)
+        } else {
+            (PRESS_FOR, PRESS_EVERY)
+        };
+        std::thread::spawn(move || press_key(&keys, key, press_for, every));
     }
     let disk_nodes = spec
         .disks
@@ -1085,6 +1136,14 @@ impl RunningVm {
         Ok(())
     }
 
+    /// Restarts the VM's virtual hardware at once (QMP `system_reset`), without asking
+    /// the guest: like a computer's reset button.
+    pub fn reset(&mut self) -> Result<(), LaunchError> {
+        self.qmp
+            .execute_raw("system_reset", serde_json::json!({}))?;
+        Ok(())
+    }
+
     /// Lets a paused guest run again.
     pub fn cont(&mut self) -> Result<(), LaunchError> {
         self.qmp.execute_raw("cont", serde_json::json!({}))?;
@@ -1496,13 +1555,16 @@ fn start_virtiofsd(
     }
 }
 
-/// Presses Enter every [`PRESS_EVERY`] for [`PRESS_FOR`] through QMP at `socket`,
-/// answering Windows' "Press any key to boot from CD or DVD" and then, on media that
-/// show it (Windows Server's, with the serial console's "EMS Enabled" entry), Windows
-/// Boot Manager's menu: any other key would stop its countdown and leave it waiting,
-/// while Enter starts its first entry, Setup. Stops early when QEMU goes away.
-fn press_any_key(socket: &Path) {
-    let deadline = Instant::now() + PRESS_FOR;
+/// Presses `key` (a QEMU qcode) `every` so often for `press_for` through QMP at
+/// `socket`. Stops early when QEMU goes away.
+///
+/// Enter, on an install's first boot, answers Windows' "Press any key to boot from CD
+/// or DVD" and then, on media that show it (Windows Server's, with the serial
+/// console's "EMS Enabled" entry), Windows Boot Manager's menu: any other key would
+/// stop its countdown and leave it waiting, while Enter starts its first entry, Setup.
+/// Esc, on Power On to Firmware, opens OVMF's setup screen.
+fn press_key(socket: &Path, key: &str, press_for: Duration, every: Duration) {
+    let deadline = Instant::now() + press_for;
     let mut client = None;
     while Instant::now() < deadline {
         if client.is_none() {
@@ -1511,13 +1573,13 @@ fn press_any_key(socket: &Path) {
         if let Some(qmp) = client.as_mut() {
             let pressed = qmp.execute_raw(
                 "send-key",
-                serde_json::json!({"keys": [{"type": "qcode", "data": "ret"}]}),
+                serde_json::json!({"keys": [{"type": "qcode", "data": key}]}),
             );
             if pressed.is_err() {
                 return;
             }
         }
-        std::thread::sleep(PRESS_EVERY);
+        std::thread::sleep(every);
     }
 }
 

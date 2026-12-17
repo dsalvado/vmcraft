@@ -1,0 +1,176 @@
+//! Pause, Reset and Power On to Firmware (UI.3), on real QEMU. The tests are ignored
+//! by default; run them with `cargo test -p engine -- --ignored` (CI's `qemu` job does).
+
+#![cfg(target_os = "linux")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use bundle::Bundle;
+use engine::Engine;
+use engine::commands::{Availability, Registry};
+use engine::host::Host;
+use engine::launcher::{self, AdapterDevices};
+use serde_json::{Map, Value, json};
+use tempfile::TempDir;
+
+fn args(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+/// An engine on this host's QEMU, with everything it writes under `dir`.
+fn engine(dir: &TempDir) -> (Registry, Engine) {
+    let mut host = Host::detect();
+    host.runtime_root = dir.path().join("run");
+    host.library = dir.path().join("library.json");
+    host.networks = dir.path().join("networks.json");
+    host.logs = dir.path().join("logs");
+    (Registry::default(), Engine::new(host))
+}
+
+/// A small VM with `firmware` ("bios" or "uefi"), shut down.
+fn vm(
+    registry: &Registry,
+    engine: &mut Engine,
+    dir: &TempDir,
+    firmware: &str,
+) -> Map<String, Value> {
+    let created = registry
+        .run(
+            engine,
+            "vm.create",
+            &args(
+                json!({"folder": dir.path(), "name": "Switch", "disk-gib": 1,
+                "memory-mib": 256, "cpus": 1, "cpu-model": "x86-64-v2", "firmware": firmware}),
+            ),
+        )
+        .unwrap();
+    args(json!({"bundle": created["bundle"]}))
+}
+
+fn state(registry: &Registry, engine: &mut Engine, on: &Map<String, Value>) -> Value {
+    registry.run(engine, "vm.status", on).unwrap()["state"].clone()
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn pause_freezes_the_vm_and_again_lets_it_run_on() {
+    let dir = TempDir::new().unwrap();
+    let (registry, mut engine) = engine(&dir);
+    let on = vm(&registry, &mut engine, &dir, "bios");
+    for id in ["vm.pause", "vm.reset"] {
+        assert!(
+            matches!(
+                registry.availability(&engine, id, &on),
+                Availability::Disabled(_)
+            ),
+            "{id} needs a running VM"
+        );
+    }
+    registry.run(&mut engine, "vm.power-on", &on).unwrap();
+
+    let paused = registry.run(&mut engine, "vm.pause", &on).unwrap();
+    assert_eq!(paused, json!({"paused": true}));
+    assert_eq!(state(&registry, &mut engine, &on), "paused");
+    assert_eq!(engine.running_count(), 1, "QEMU keeps the VM in memory");
+
+    let resumed = registry.run(&mut engine, "vm.pause", &on).unwrap();
+    assert_eq!(resumed, json!({"paused": false}));
+    assert_eq!(state(&registry, &mut engine, &on), "running");
+
+    let reset = registry.run(&mut engine, "vm.reset", &on).unwrap();
+    assert_eq!(reset, json!({"reset": true}));
+    assert_eq!(state(&registry, &mut engine, &on), "running");
+    assert!(
+        matches!(
+            registry.availability(&engine, "vm.power-on-firmware", &on),
+            Availability::Disabled(_)
+        ),
+        "not while it runs"
+    );
+    registry.run(&mut engine, "vm.power-off", &on).unwrap();
+}
+
+/// The share of the screen in OVMF's setup grey, from a binary PPM.
+fn grey_share(ppm: &[u8]) -> f64 {
+    // "P6", width, height, maxval, each followed by one whitespace byte.
+    let mut fields = Vec::new();
+    let mut at = 0;
+    while fields.len() < 4 {
+        let start = at;
+        while !ppm[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        fields.push(String::from_utf8(ppm[start..at].to_vec()).unwrap());
+        at += 1;
+    }
+    assert_eq!(fields[0], "P6");
+    let pixels = &ppm[at..];
+    let grey = pixels
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|&&[r, g, b]| {
+            (0x90..=0xD8).contains(&r) && r.abs_diff(g) < 16 && r.abs_diff(b) < 16
+        })
+        .count();
+    grey as f64 / (pixels.len() / 3) as f64
+}
+
+#[test]
+#[ignore = "needs QEMU and OVMF; run with --ignored"]
+fn power_on_to_firmware_opens_the_uefi_setup_screen() {
+    let dir = TempDir::new().unwrap();
+    let (registry, mut engine) = engine(&dir);
+    let on = vm(&registry, &mut engine, &dir, "uefi");
+    let root = Path::new(on["bundle"].as_str().unwrap()).to_path_buf();
+    let bundle = Bundle::open(&root).unwrap();
+    let mut vm =
+        launcher::start_to_firmware(&bundle, &engine.host, AdapterDevices::default()).unwrap();
+    // Esc is pressed for 10 seconds; the setup screen shows within a few.
+    let shot = dir.path().join("screen.ppm");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut share = 0.0;
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(2));
+        vm.qmp()
+            .execute_raw("screendump", json!({"filename": shot}))
+            .unwrap();
+        share = grey_share(&std::fs::read(&shot).unwrap());
+        if share > 0.4 {
+            break;
+        }
+    }
+    assert!(share > 0.4, "the setup screen's grey covers {share:.2}");
+    // Still there once the presses have stopped.
+    std::thread::sleep(Duration::from_secs(10));
+    vm.qmp()
+        .execute_raw("screendump", json!({"filename": shot}))
+        .unwrap();
+    let share = grey_share(&std::fs::read(&shot).unwrap());
+    assert!(share > 0.4, "after the presses: {share:.2}");
+    vm.power_off().unwrap();
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn power_on_to_firmware_through_the_command_says_what_to_do() {
+    let dir = TempDir::new().unwrap();
+    let (registry, mut engine) = engine(&dir);
+    let on = vm(&registry, &mut engine, &dir, "bios");
+    let started = registry
+        .run(&mut engine, "vm.power-on-firmware", &on)
+        .unwrap();
+    assert!(
+        started["note"].as_str().unwrap().contains("Press Esc"),
+        "{started}"
+    );
+    assert_eq!(state(&registry, &mut engine, &on), "running");
+    registry.run(&mut engine, "vm.power-off", &on).unwrap();
+}

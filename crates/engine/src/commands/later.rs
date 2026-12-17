@@ -20,25 +20,6 @@ fn planned_here(
 
 pub fn commands() -> Vec<Command> {
     vec![
-        // UI.3: power.
-        planned(
-            "vm.pause",
-            "Pause",
-            "Freezes the running VM in memory, without saving it to disk; again to let it run on.",
-            "UI.3",
-        ),
-        planned(
-            "vm.reset",
-            "Reset",
-            "Restarts the VM's virtual hardware at once, without asking the guest.",
-            "UI.3",
-        ),
-        planned(
-            "vm.power-on-firmware",
-            "Power On to Firmware",
-            "Starts the VM in its UEFI or BIOS setup screen.",
-            "UI.3",
-        ),
         // UI.4: the console.
         planned(
             "vm.screenshot",

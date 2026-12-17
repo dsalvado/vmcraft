@@ -123,6 +123,8 @@ pub struct VmTab {
     pub moved: bool,
     /// Marked as a favorite: listed first in the library.
     pub favorite: bool,
+    /// Paused (frozen in memory), as far as known.
+    pub paused: bool,
 }
 
 impl VmTab {
@@ -137,6 +139,7 @@ impl VmTab {
             suspended: false,
             moved: false,
             favorite: false,
+            paused: false,
         }
     }
 
@@ -167,6 +170,7 @@ impl VmTab {
                 .get("favorite")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            paused: false,
         })
     }
 }
@@ -426,9 +430,10 @@ impl Vmcraft {
         // Open tabs follow their VM's newer name and state.
         for tab in &mut self.tabs {
             if let Some(listed) = library.iter().find(|vm| vm.bundle == tab.bundle) {
-                let suspended = tab.suspended;
+                let (suspended, paused) = (tab.suspended, tab.paused);
                 *tab = listed.clone();
                 tab.suspended = suspended;
+                tab.paused = paused;
             }
         }
         self.library = library;
@@ -461,6 +466,7 @@ impl Vmcraft {
             can_pick: self.picker.is_some(),
             template: current.is_some_and(|tab| tab.template),
             favorite: current.is_some_and(|tab| tab.favorite),
+            paused: current.is_some_and(|tab| tab.paused),
             suspended: current.is_some_and(|tab| tab.suspended),
             console_shown: current.is_some_and(|tab| self.shows_console(tab)),
             serial_shown: current.is_some_and(|tab| self.shows_serial(tab)),
@@ -1351,7 +1357,10 @@ impl Vmcraft {
         }
         // A VM started here shows its console, as it boots.
         if done
-            && matches!(id, "vm.power-on" | "vm.power-on-connect")
+            && matches!(
+                id,
+                "vm.power-on" | "vm.power-on-connect" | "vm.power-on-firmware"
+            )
             && let Some(bundle) = &context.bundle
         {
             self.consoles_shown.insert(bundle.clone(), Page::Console);
@@ -1466,9 +1475,15 @@ impl Vmcraft {
         let mut arguments = Map::new();
         arguments.insert("bundle".into(), Value::String(tab.bundle.clone()));
         let status = self.backend.run("vm.status", &arguments).ok();
+        let state = status
+            .as_ref()
+            .and_then(|status| status.get("state").and_then(Value::as_str));
+        // A paused VM's QEMU still runs it: QMP's own `running` is off only while paused.
+        let paused = state == Some("paused");
         let running = status
             .as_ref()
-            .and_then(|status| status.get("running").and_then(Value::as_bool));
+            .and_then(|status| status.get("running").and_then(Value::as_bool))
+            .map(|running| running || paused);
         let suspended = status
             .as_ref()
             .and_then(|status| status.get("state").and_then(Value::as_str))
@@ -1479,6 +1494,7 @@ impl Vmcraft {
             == Some("moved");
         if let Some(tab) = self.tabs.get_mut(at) {
             tab.running = running;
+            tab.paused = paused;
             tab.suspended = suspended;
             tab.moved = moved;
         }
@@ -2385,6 +2401,7 @@ impl Vmcraft {
             _ if tab.moved => "Moved to another host: take the move back to use it here",
             (true, _, _) => "Template: clone it to make VMs from it",
             (_, true, _) => "Suspended",
+            _ if tab.paused => "Paused: Pause again lets it run on",
             (_, _, Some(true)) => "Running",
             (_, _, Some(false)) => "Powered off",
             (_, _, None) => "State unknown",

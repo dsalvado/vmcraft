@@ -86,6 +86,9 @@ pub struct Launch<'a> {
     /// Start paused, waiting for a saved state (`-S -incoming defer`): resuming a
     /// suspended VM. The state is loaded over QMP once QEMU is up.
     pub incoming: bool,
+    /// Show the firmware's boot menu prompt and wait this many milliseconds for a key
+    /// (`-boot menu=on,splash-time=…`): Power On to Firmware.
+    pub boot_menu_wait: Option<u16>,
     /// The vhost-user socket of each shared folder's `virtiofsd`, in spec order
     /// ([`crate::virtiofs`]). With any, the guest's memory is shared memory, which
     /// virtiofsd maps.
@@ -263,6 +266,10 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
 
     machine(&mut args, launch)?;
     cpu(&mut args, launch);
+    if let Some(wait) = launch.boot_menu_wait {
+        args.push("-boot");
+        args.push(format!("menu=on,splash-time={wait}"));
+    }
     if launch.incoming {
         args.push("-S");
         args.push("-incoming");
@@ -986,6 +993,7 @@ mod tests {
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
+            boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
         }
     }
@@ -1521,6 +1529,7 @@ mod tests {
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
+            boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
         };
         let args: Vec<String> = qemu_args(&launch)
@@ -1613,6 +1622,7 @@ mod tests {
             accel: Accel::Kvm,
             sandbox: true,
             incoming: false,
+            boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
         };
         assert_eq!(
@@ -1678,6 +1688,30 @@ mod tests {
         let device = devices.iter().find(|d| d["drive"] == "seed_ro").unwrap();
         assert_eq!(device["driver"], "virtio-blk-pci");
         assert!(device.get("bootindex").is_none());
+    }
+
+    #[test]
+    fn power_on_to_firmware_shows_the_boot_menu_and_waits() {
+        let spec = spec_with(|_| {});
+        let uefi = firmware(false);
+        let mut launch = launch_for(&spec, &uefi);
+        let plain: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        assert!(
+            !plain.iter().any(|a| a == "-boot"),
+            "a normal start has no menu"
+        );
+        launch.boot_menu_wait = Some(5000);
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        let at = args.iter().position(|a| a == "-boot").unwrap();
+        assert_eq!(args[at + 1], "menu=on,splash-time=5000");
     }
 
     #[test]

@@ -333,6 +333,8 @@ pub struct Context {
     pub suspended: bool,
     /// The selected VM is marked as a favorite.
     pub favorite: bool,
+    /// The selected VM is paused (frozen in memory).
+    pub paused: bool,
     /// The selected VM's tab shows its console.
     pub console_shown: bool,
     /// The console is fitted to its tab (rather than shown at its own size).
@@ -358,6 +360,7 @@ pub fn checked(id: &str, context: &Context) -> Option<bool> {
         "view.share-clipboard" => Some(context.clipboard_shared),
         "view.full-screen-console" => Some(context.full_screen),
         "library.favorite" => Some(context.favorite),
+        "vm.pause" => Some(context.paused),
         _ => None,
     }
 }
@@ -521,7 +524,12 @@ impl Commands {
             }
             let running = context.running == Some(true);
             let why = match id {
-                "vm.power-on" if running => Some("The VM is already running."),
+                "vm.power-on" | "vm.power-on-firmware" if running => {
+                    Some("The VM is already running.")
+                }
+                "vm.power-on-firmware" if context.suspended => Some(
+                    "The VM is suspended: Power On resumes it where it was, or Discard Saved State lets it start afresh.",
+                ),
                 "vm.shut-down"
                 | "vm.power-off"
                 | "vm.suspend"
@@ -530,11 +538,17 @@ impl Commands {
                 | "vm.send-ctrl-alt-del"
                 | "vm.serial-console"
                 | "vm.install-tools"
+                | "vm.pause"
+                | "vm.reset"
                     if context.running == Some(false) =>
                 {
                     Some("The VM is not running.")
                 }
-                "vm.power-on" | "vm.snapshot" | "vm.suspend" | "vm.revert-current"
+                "vm.power-on"
+                | "vm.power-on-firmware"
+                | "vm.snapshot"
+                | "vm.suspend"
+                | "vm.revert-current"
                     if context.template =>
                 {
                     Some(TEMPLATE)
@@ -708,5 +722,56 @@ mod tests {
             }
         }
         assert!(binding("Ctrl+Shift+C").is_some());
+    }
+
+    #[test]
+    fn pause_reset_and_power_on_to_firmware_follow_the_vm_state() {
+        let on_vm = |id: &str| CommandInfo {
+            id: id.into(),
+            label: id.into(),
+            description: String::new(),
+            shortcut: None,
+            planned: None,
+            required: vec!["bundle".into()],
+            local: false,
+        };
+        let commands = Commands::new(
+            ["vm.pause", "vm.reset", "vm.power-on-firmware"]
+                .into_iter()
+                .map(on_vm)
+                .collect(),
+        );
+        let off = Context {
+            bundle: Some("/vms/A.vmcraft".into()),
+            running: Some(false),
+            ..Context::default()
+        };
+        let running = Context {
+            running: Some(true),
+            ..off.clone()
+        };
+        let suspended = Context {
+            suspended: true,
+            ..off.clone()
+        };
+        for id in ["vm.pause", "vm.reset"] {
+            assert_eq!(
+                commands.state(id, &off),
+                Err("The VM is not running.".into())
+            );
+            assert_eq!(commands.state(id, &running), Ok(()));
+        }
+        assert_eq!(commands.state("vm.power-on-firmware", &off), Ok(()));
+        assert_eq!(
+            commands.state("vm.power-on-firmware", &running),
+            Err("The VM is already running.".into())
+        );
+        assert!(commands.state("vm.power-on-firmware", &suspended).is_err());
+        let paused = Context {
+            paused: true,
+            ..running.clone()
+        };
+        assert_eq!(checked("vm.pause", &paused), Some(true));
+        assert_eq!(checked("vm.pause", &running), Some(false));
     }
 }

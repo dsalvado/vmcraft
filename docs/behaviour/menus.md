@@ -42,7 +42,7 @@ Virtual Network Editor (done) and Preferences (planned, M9).*
 | --- | --- | --- |
 | Power ▸ | | See "Power" below |
 | Removable Devices ▸ (each CD/DVD, USB device, network adapter, sound card: connect, disconnect, settings) | | Done (Removable Devices, and the console's device bar) |
-| Pause (freeze the VM in memory, without saving it to disk) | Ctrl+Shift+P | Not planned yet |
+| Pause (freeze the VM in memory, without saving it to disk) | Ctrl+Shift+P | Done (UI.3, Ctrl+Shift+P): a check mark while paused; again lets it run on |
 | Send Ctrl+Alt+Del | | Done |
 | Grab Input (send the keyboard and mouse to the guest) | Ctrl+G | Not planned yet as a menu item; the console takes input when clicked |
 | SSH ▸ (connect to the guest by SSH) | | Done as Connect now (SSH or RDP) |
@@ -67,8 +67,8 @@ hardware.
 | Power On | | Done |
 | Power Off | | Done |
 | Suspend | | Done (vmcraft has one Suspend) |
-| Reset (a hard reset, without asking the guest) | | Not planned yet |
-| Power On to Firmware (start in the UEFI or BIOS setup screen) | | Not planned yet |
+| Reset (a hard reset, without asking the guest) | | Done (UI.3) |
+| Power On to Firmware (start in the UEFI or BIOS setup screen) | | Done (UI.3): UEFI VMs open OVMF's setup screen; BIOS VMs show SeaBIOS's boot menu prompt for a minute (SeaBIOS has no setup screen) |
 
 vmcraft also has Power On and Connect, Resume and Discard Saved State.
 
@@ -117,7 +117,7 @@ Disk. Right-clicking a VM also brings its tab to the front, so the menu acts on 
 | Restart | Ctrl+R | none |
 | Take Snapshot | none | Ctrl+M |
 | Snapshot Manager | Ctrl+M | Ctrl+Shift+M |
-| Pause | Ctrl+Shift+P | (no Pause) |
+| Pause | Ctrl+Shift+P | Ctrl+Shift+P |
 | Grab Input | Ctrl+G | (no item) |
 
 Matching them is a choice to make; shortcuts are behaviour, not artwork, so either

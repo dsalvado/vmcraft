@@ -62,6 +62,12 @@ it over the REST API later.
   `vm.rename` and `vm.delete` open a dialog first (Rename, a Confirm); after
   `vm.delete` the window closes the VM's tab and forgets its console page, last screen
   and copied-password mark.
+- Starts go through `launcher::Boot` (`Normal` or `Firmware`). The second QMP monitor
+  (`keys.sock`) presses one key for a while: Enter on an unattended install's first
+  boot, Esc on a UEFI VM's Power On to Firmware; `Launch::boot_menu_wait` puts
+  `-boot menu=on,splash-time=…` on the command line. The window treats a VM whose
+  `vm.status` state is `paused` as running (QMP's `running` is off while paused) and
+  keeps `paused` on its tab for Pause's check mark and the summary's state.
 - `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
   child that another thread is starting holds a copy of the lock file's descriptor from
   fork to exec, so a lock just let go can look held for a moment.
