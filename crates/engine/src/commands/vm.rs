@@ -281,7 +281,7 @@ pub fn commands() -> Vec<Command> {
         },
         Command {
             id: "vm.import",
-            label: "Import",
+            label: "Import VM Folder",
             description: "Copies a VM bundle from another folder, drive or host into a folder you choose.",
             shortcut: None,
             params: IMPORT_PARAMS,

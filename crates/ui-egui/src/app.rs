@@ -201,6 +201,10 @@ pub struct Vmcraft {
     bar_drive: Option<(String, String)>,
     /// The VM Move to Another Host asked a folder for.
     move_target: Option<String>,
+    /// Import VM Folder: the bundle folder picked, while the destination is asked.
+    import_source: Option<String>,
+    /// A folder to show in the file manager at the next frame.
+    to_reveal: Option<String>,
     /// The dialog open over the window, if any.
     dialog: Option<Open>,
     /// The Snapshot Manager comes back when the dialog opened from it finishes.
@@ -301,6 +305,8 @@ impl Vmcraft {
             device_bar: None,
             bar_drive: None,
             move_target: None,
+            import_source: None,
+            to_reveal: None,
             dialog: None,
             back_to_manager: false,
             back_to_editor: false,
@@ -1090,6 +1096,33 @@ impl Vmcraft {
                     );
                 }
             }
+            "vm.import" => {
+                if let Some(picker) = &mut self.picker {
+                    self.import_source = None;
+                    picker.ask(
+                        PickFor::ImportSource,
+                        "VM Folder to Import (on a drive or a share)",
+                        Pick::Folder,
+                    );
+                }
+            }
+            "vm.verify" => self.check_files(&context),
+            "vm.generalize" => {
+                if let Some(target) = self.target() {
+                    let mut arguments = Map::new();
+                    arguments.insert("bundle".into(), Value::String(target.bundle));
+                    self.dialog = Some(Open::Confirm(Confirm::new(
+                        format!("Generalize {}?", target.name),
+                        "Windows runs sysprep and shuts down. Make it a template then: each clone gets its own computer name and an answered first start. This VM itself starts with Windows' first-start questions afterwards.".into(),
+                        "Generalize",
+                        Outcome::Run {
+                            id: "vm.generalize".into(),
+                            arguments,
+                        },
+                    )));
+                }
+            }
+            "log.folder" | "vm.log-folder" => self.reveal_folder(id, &context),
             "vm.open" => {
                 if let Some(picker) = &mut self.picker {
                     picker.ask(PickFor::OpenBundle, "Open VM Bundle", Pick::Folder);
@@ -1287,6 +1320,17 @@ impl Vmcraft {
                     }
                     (PickFor::BarImage, _) => self.bar_picked(&path),
                     (PickFor::MoveFolder, _) => self.move_to(&path),
+                    (PickFor::ImportSource, _) => {
+                        self.import_source = Some(path);
+                        if let Some(picker) = &mut self.picker {
+                            picker.ask(
+                                PickFor::ImportDestination,
+                                "Folder to Copy the VM Into",
+                                Pick::Folder,
+                            );
+                        }
+                    }
+                    (PickFor::ImportDestination, _) => self.import_into(&path),
                     // The dialog that asked was closed meanwhile.
                     _ => {}
                 },
@@ -1370,6 +1414,12 @@ impl Vmcraft {
     /// Shows the window.
     pub fn ui(&mut self, ui: &mut Ui) {
         self.poll_picker();
+        if let Some(folder) = self.to_reveal.take() {
+            craft::ui::runtime::open::request_open(
+                ui.ctx(),
+                craft::ui::runtime::open::OpenRequest::Reveal(folder.into()),
+            );
+        }
         for text in std::mem::take(&mut self.to_copy) {
             let clipboard = ClipboardHandle::of(ui.ctx());
             match clipboard.offer(&[ClipItem::Text(text.as_str().into())]) {
@@ -1995,6 +2045,86 @@ impl Vmcraft {
 
     /// Starts moving the VM Move to Another Host was chosen for into a package in
     /// `folder`. The job shows in the status bar; a linked clone is flattened.
+    /// Import VM Folder, once both folders are picked: copies the bundle and shows it.
+    fn import_into(&mut self, destination: &str) {
+        let Some(source) = self.import_source.take() else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("source".into(), Value::String(source));
+        arguments.insert("destination".into(), Value::String(destination.to_owned()));
+        let Some(imported) = self.run_with("vm.import", &arguments) else {
+            return;
+        };
+        let bundle = imported.get("bundle").and_then(Value::as_str);
+        if let Some(at) = bundle.and_then(|b| self.library.iter().position(|vm| vm.bundle == b)) {
+            self.show_vm(at);
+        }
+    }
+
+    /// Check Files: says what was checked, or what is wrong.
+    fn check_files(&mut self, context: &Context) {
+        let Some(bundle) = &context.bundle else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle.clone()));
+        match self.backend.run("vm.verify", &arguments) {
+            Ok(checked) => {
+                let listed = |key: &str| {
+                    checked
+                        .get(key)
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len)
+                };
+                let (files, templates) = (listed("files"), listed("templates"));
+                let snapshots = checked
+                    .get("snapshots")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let mut note = format!(
+                    "The VM's files are all there and readable: {files} files, {snapshots} snapshots"
+                );
+                if templates > 0 {
+                    note.push_str(", and the template it is a linked clone of");
+                }
+                note.push('.');
+                self.notes.push(note);
+                if let Some(repaired) = checked.get("repaired").and_then(Value::as_str) {
+                    self.notes.push(repaired.to_owned());
+                }
+            }
+            Err(error) => self.notes.push(error),
+        }
+    }
+
+    /// Open Log Folder (vmcraft's or the VM's): shows it in the file manager.
+    fn reveal_folder(&mut self, id: &str, context: &Context) {
+        let mut arguments = Map::new();
+        if id == "vm.log-folder" {
+            let Some(bundle) = &context.bundle else {
+                return;
+            };
+            arguments.insert("bundle".into(), Value::String(bundle.clone()));
+        }
+        match self.backend.run(id, &arguments) {
+            Ok(found) => {
+                let folder = found
+                    .get("folder")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if found.get("exists").and_then(Value::as_bool) == Some(true) {
+                    self.to_reveal = Some(folder.to_owned());
+                } else {
+                    self.notes.push(format!(
+                        "There are no logs yet: {folder} is made at the first start."
+                    ));
+                }
+            }
+            Err(error) => self.notes.push(error),
+        }
+    }
+
     fn move_to(&mut self, folder: &str) {
         let Some(bundle) = self.move_target.take() else {
             return;

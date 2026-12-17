@@ -21,6 +21,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
         &[
             "vm.create",
             "vm.open",
+            "vm.import",
             "vm.import-ovf",
             SEPARATOR,
             "host.add",
@@ -74,6 +75,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             SEPARATOR,
             "vm.clone",
             "vm.make-template",
+            "vm.generalize",
             "template.to-vm",
             "vm.move",
             "vm.move-back",
@@ -81,12 +83,17 @@ pub const MENUS: &[(&str, &[&str])] = &[
             SEPARATOR,
             "vm.removable-devices",
             "vm.settings",
+            "vm.verify",
             "vm.log",
+            "vm.log-folder",
             SEPARATOR,
             "library.remove",
         ],
     ),
-    ("Help", &["help.contents", "log.read", "help.about"]),
+    (
+        "Help",
+        &["help.contents", "log.read", "log.folder", "help.about"],
+    ),
 ];
 
 /// The toolbar's commands by group.

@@ -119,7 +119,7 @@ pub fn commands() -> Vec<Command> {
         },
         Command {
             id: "vm.log-folder",
-            label: "Open Log Folder",
+            label: "Open VM Log Folder",
             description: "Gives the folder in the VM's bundle holding its logs.",
             shortcut: None,
             params: &[BUNDLE],

@@ -361,6 +361,14 @@ impl Commands {
                 Err("Not in this app yet; use `vmcraft-cli vm open <folder>`.".into())
             };
         }
+        if id == "vm.import" {
+            // The app asks for both folders itself.
+            return if context.can_pick {
+                Ok(())
+            } else {
+                Err("Not in this app yet; use `vmcraft-cli vm import`.".into())
+            };
+        }
         if id == "vm.create" {
             // The app asks for its parameters in the New Virtual Machine form.
             return Ok(());

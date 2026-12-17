@@ -425,7 +425,9 @@ impl NewVmForm {
             | PickFor::ShareFolder
             | PickFor::CdromImage
             | PickFor::BarImage
-            | PickFor::MoveFolder => {}
+            | PickFor::MoveFolder
+            | PickFor::ImportSource
+            | PickFor::ImportDestination => {}
         }
     }
 
