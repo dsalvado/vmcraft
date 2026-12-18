@@ -69,15 +69,19 @@ adapter starts with its cable out, and the device bar plugs it in.*
 ### USB controller
 
 USB compatibility (a drop-down: USB 2.0, 3.x), and "Show all USB input devices".
-*vmcraft: USB devices and rules are done (M6). The USB version choice is not planned
-yet.*
+*vmcraft: USB devices and rules are done (M6), and the USB version (UI.9): USB 3
+(the default) or USB 2.0 for guests without USB 3 drivers. "Show all USB input
+devices" has no counterpart: vmcraft lists every device in VM › Removable Devices.*
 
 ### Sound card
 
 Device status (Connected, Connect at power on), the host's sound card (default or a
 chosen one), and echo cancellation.
-*vmcraft: sound on or off and the microphone are done. Choosing the host's device is
-not planned yet.*
+*vmcraft: sound on or off and the microphone are done, and so is choosing this
+computer's output and input (UI.9), listed by the sound server's descriptions, with
+"The system's default" first. A device another computer named, or one unplugged,
+stays listed as "not on this computer now". Echo cancellation is left to the system's
+sound server.*
 
 ### Display
 

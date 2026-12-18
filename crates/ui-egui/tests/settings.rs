@@ -574,3 +574,51 @@ fn drives_and_adapters_choose_to_connect_at_power_on() {
         other => panic!("{other:?}"),
     }
 }
+
+/// The USB version and the sound devices (UI.9) change from their panes, through the
+/// engine.
+#[test]
+fn usb_version_and_sound_devices_change_from_settings() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    show_pane(&app, Pane::Usb);
+    {
+        let input = app.borrow_mut().command_input();
+        let shown = Rc::clone(&app);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+        fixture
+            .commands(input)
+            .room(Vec2::new(1400.0, 1000.0))
+            .idle(6);
+        for label in ["USB 3", "USB 2.0", "Apply USB Version"] {
+            assert!(fixture.by_label(label).is_some(), "{label} is shown");
+        }
+    }
+    act(
+        &app,
+        |s| s.usb_version_wanted = "2.0".into(),
+        NetworkSettings::set_usb_version,
+    );
+    assert_eq!(settings(&app).usb_version_wanted, "2.0");
+    assert_eq!(settings(&app).pane(), Some(Pane::Usb));
+
+    act(
+        &app,
+        |s| {
+            *s = s.clone().with_sound_devices(Ok(json!({"outputs": [
+                {"name": "alsa_output.pci-0000_00_1f.3.analog-stereo",
+                 "description": "Built-in Audio"}
+            ], "inputs": []})));
+            s.show_pane(Pane::Sound);
+            s.sound_output_wanted = "alsa_output.pci-0000_00_1f.3.analog-stereo".into();
+        },
+        NetworkSettings::set_sound_devices,
+    );
+    let back = settings(&app);
+    assert_eq!(
+        back.sound_output_wanted,
+        "alsa_output.pci-0000_00_1f.3.analog-stereo"
+    );
+    assert_eq!(back.sound_input_wanted, "", "the default");
+}

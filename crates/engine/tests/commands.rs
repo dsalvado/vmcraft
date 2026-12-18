@@ -868,7 +868,8 @@ fn the_microphone_is_off_until_turned_on() {
     let info = registry.run(&mut engine, "vm.info", &arguments).unwrap();
     assert_eq!(
         info["sound"],
-        json!({"output": "none", "microphone": false})
+        json!({"output": "none", "microphone": false,
+               "output_device": null, "input_device": null})
     );
     assert_eq!(
         info["spec"].get("microphone"),
@@ -1789,4 +1790,78 @@ fn connect_at_power_on_and_host_drives() {
         ),
         Err(CommandError::BadArguments(_))
     ));
+}
+
+/// The USB version and the sound devices (UI.9) are kept in the spec; bad names are
+/// refused, and default goes back to the system's.
+#[test]
+fn usb_version_and_sound_devices_are_kept() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": bundle.to_str().unwrap()}));
+        a.extend(args(extra));
+        a
+    };
+    let spec = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(bundle.join("vm.json")).unwrap()).unwrap()
+    };
+    registry
+        .run(
+            &mut engine,
+            "vm.set-usb-version",
+            &on(json!({"version": "2.0"})),
+        )
+        .unwrap();
+    assert_eq!(spec()["usb_version"], "usb2");
+    let info = registry
+        .run(&mut engine, "vm.info", &on(json!({})))
+        .unwrap();
+    assert_eq!(info["usb_version"], "2.0");
+    registry
+        .run(
+            &mut engine,
+            "vm.set-usb-version",
+            &on(json!({"version": "3"})),
+        )
+        .unwrap();
+    assert!(
+        spec().get("usb_version").is_none(),
+        "the default isn't written"
+    );
+
+    registry
+        .run(
+            &mut engine,
+            "vm.sound-devices",
+            &on(json!({"output": "alsa_output.pci-0000_00_1f.3.analog-stereo"})),
+        )
+        .unwrap();
+    assert_eq!(
+        spec()["sound_output"],
+        "alsa_output.pci-0000_00_1f.3.analog-stereo"
+    );
+    assert!(matches!(
+        registry.run(
+            &mut engine,
+            "vm.sound-devices",
+            &on(json!({"input": "bad,name=x"})),
+        ),
+        Err(CommandError::BadArguments(_))
+    ));
+    registry
+        .run(
+            &mut engine,
+            "vm.sound-devices",
+            &on(json!({"output": "default"})),
+        )
+        .unwrap();
+    assert!(spec().get("sound_output").is_none());
+    // Listing never fails: without pactl it says why.
+    let listed = registry
+        .run(&mut engine, "host.sound-devices", &Map::new())
+        .unwrap();
+    assert!(listed["outputs"].is_array());
 }

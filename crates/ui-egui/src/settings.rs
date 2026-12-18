@@ -83,6 +83,9 @@ pub struct SoundRow {
     /// Where QEMU plays it on this host: `pipewire`, `pulseaudio` or `none`.
     pub output: String,
     pub microphone: bool,
+    /// The devices of this host it plays to and records from; empty for the default.
+    pub output_device: String,
+    pub input_device: String,
 }
 
 /// The VM's displays.
@@ -283,6 +286,15 @@ pub struct NetworkSettings {
     pub cpu_extras_wanted: CpuExtras,
     /// The Memory slider's markers (UI.9).
     pub memory_guide: MemoryGuide,
+    /// This computer's sound outputs and inputs (name, description), and the ones the
+    /// Sound pane chose, empty for the default (UI.9).
+    pub sound_outputs: Vec<(String, String)>,
+    pub sound_inputs: Vec<(String, String)>,
+    pub sound_output_wanted: String,
+    pub sound_input_wanted: String,
+    /// The USB controller's version (`3` or `2.0`), and the one the pane chose (UI.9).
+    usb_version: String,
+    pub usb_version_wanted: String,
     /// This computer's own CD/DVD drives: each one's device path and model (UI.9).
     pub host_drives: Vec<(String, String)>,
     /// The window can show file dialogs (Add Folder's and the CD/DVD's Browse).
@@ -503,6 +515,38 @@ pub struct CdromRow {
     pub connect_at_power_on: bool,
 }
 
+/// A sound device's name in `vm.info`'s sound, empty for the default.
+fn device(sound: &Value, key: &str) -> String {
+    sound
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .chars()
+        .take(256)
+        .collect()
+}
+
+/// `vm.info`'s USB version: `2.0` or `3`.
+fn usb_word(info: &Value) -> String {
+    match info.get("usb_version").and_then(Value::as_str) {
+        Some("2.0") => "2.0".into(),
+        _ => "3".into(),
+    }
+}
+
+/// `host.sound-devices`' `outputs` or `inputs`: each name with its description.
+fn sound_list(listed: &Value, key: &str) -> Vec<(String, String)> {
+    listed
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .map(|d| (text(d, "name"), text(d, "description")))
+        .filter(|(name, _)| !name.is_empty())
+        .collect()
+}
+
 fn cdroms(spec: &Value) -> Vec<CdromRow> {
     spec.get("cdroms")
         .and_then(Value::as_array)
@@ -619,6 +663,8 @@ impl NetworkSettings {
                     .take(MAX_TEXT)
                     .collect(),
                 microphone: sound.get("microphone")?.as_bool()?,
+                output_device: device(sound, "output_device"),
+                input_device: device(sound, "input_device"),
             })
         });
         let display = info.get("display").and_then(|display| {
@@ -643,6 +689,16 @@ impl NetworkSettings {
             devices,
             disks: devices::disks(&info),
             memory_guide: MemoryGuide::read(&info),
+            sound_outputs: Vec::new(),
+            sound_inputs: Vec::new(),
+            sound_output_wanted: info
+                .get("sound")
+                .map_or_else(String::new, |s| device(s, "output_device")),
+            sound_input_wanted: info
+                .get("sound")
+                .map_or_else(String::new, |s| device(s, "input_device")),
+            usb_version: usb_word(&info),
+            usb_version_wanted: usb_word(&info),
             host_drives: Vec::new(),
             grow_text: String::new(),
             delete_image: false,
@@ -1239,6 +1295,44 @@ impl NetworkSettings {
         self
     }
 
+    /// Adds this computer's sound devices, as `host.sound-devices` lists them.
+    pub fn with_sound_devices(mut self, listed: Result<Value, String>) -> Self {
+        if let Ok(listed) = listed {
+            self.sound_outputs = sound_list(&listed, "outputs");
+            self.sound_inputs = sound_list(&listed, "inputs");
+        }
+        self
+    }
+
+    /// Plays to and records from the devices the Sound pane chose.
+    pub fn set_sound_devices(&self) -> Result<Outcome, String> {
+        self.options_locked()?;
+        let name = |chosen: &str| {
+            if chosen.is_empty() {
+                "default".to_owned()
+            } else {
+                chosen.to_owned()
+            }
+        };
+        Ok(run(
+            "vm.sound-devices",
+            json!({"bundle": self.target.bundle,
+                   "output": name(&self.sound_output_wanted),
+                   "input": name(&self.sound_input_wanted)}),
+        ))
+    }
+
+    /// Gives the VM the USB version the USB pane chose.
+    pub fn set_usb_version(&self) -> Result<Outcome, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        Ok(run(
+            "vm.set-usb-version",
+            json!({"bundle": self.target.bundle, "version": self.usb_version_wanted}),
+        ))
+    }
+
     /// Connects a CD/DVD drive or adapter at power on, or not.
     pub fn connect_at_power_on(&self, device: &str, connected: bool) -> Result<Outcome, String> {
         self.cdrom_locked()?;
@@ -1481,15 +1575,39 @@ impl NetworkSettings {
     }
 
     /// The USB devices section: the VM's rules, each with its auto-connect checkbox.
-    fn usb_section(&mut self, ui: &mut Ui) -> Option<Result<Outcome, String>> {
+    fn usb_section(&mut self, ui: &mut Ui, shut_down: bool) -> Option<Result<Outcome, String>> {
         let mut answer = None;
+        look::section(ui, "USB controller");
+        RadioGroup::new(
+            "USB compatibility",
+            Bind::bound(&mut self.usb_version_wanted),
+        )
+        .show(ui, |ui, _| {
+            Radio::new("3".to_owned())
+                .label("USB 3")
+                .detail("Takes every device. Most guests have its drivers.")
+                .enabled(shut_down)
+                .show(ui);
+            Radio::new("2.0".to_owned())
+                .label("USB 2.0")
+                .detail("For guests without USB 3 drivers, such as Windows 7 and older.")
+                .enabled(shut_down)
+                .show(ui);
+        });
+        if Button::new("Apply USB Version")
+            .enabled(shut_down && self.usb_version_wanted != self.usb_version)
+            .show(ui)
+            .clicked()
+        {
+            answer = Some(self.set_usb_version());
+        }
         let changeable = self.options_locked().is_ok();
         look::section(ui, "USB devices");
         if self.usb_rules.is_empty() {
             Text::new("None yet. Connect a device of this computer's in VM > Removable Devices, where it can also be set to connect automatically.")
                 .shade(Shade::Faint)
                 .show(ui);
-            return None;
+            return answer;
         }
         let rules = self.usb_rules.clone();
         for rule in &rules {
@@ -1704,7 +1822,52 @@ impl NetworkSettings {
             .label("Give the VM this computer's microphone")
             .enabled(changeable)
             .show(ui);
-        (self.microphone_wanted != before).then(|| self.set_microphone())
+        if self.microphone_wanted != before {
+            return Some(self.set_microphone());
+        }
+        if output == "none" {
+            return None;
+        }
+        let outputs = self.sound_outputs.clone();
+        let inputs = self.sound_inputs.clone();
+        let device_radios = |ui: &mut Ui, listed: &[(String, String)], chosen: &str| {
+            Radio::new(String::new())
+                .label("The system's default")
+                .enabled(changeable)
+                .show(ui);
+            for (name, description) in listed {
+                Radio::new(name.clone())
+                    .label(description.clone())
+                    .enabled(changeable)
+                    .show(ui);
+            }
+            // A device this computer doesn't list now (moved here, or unplugged).
+            if !chosen.is_empty() && !listed.iter().any(|(name, _)| name == chosen) {
+                Radio::new(chosen.to_owned())
+                    .label(format!("{chosen} (not on this computer now)"))
+                    .enabled(changeable)
+                    .show(ui);
+            }
+        };
+        let chosen = self.sound_output_wanted.clone();
+        RadioGroup::new("Plays to", Bind::bound(&mut self.sound_output_wanted))
+            .show(ui, |ui, _| device_radios(ui, &outputs, &chosen));
+        if self.microphone_wanted {
+            let chosen = self.sound_input_wanted.clone();
+            RadioGroup::new("Records from", Bind::bound(&mut self.sound_input_wanted))
+                .show(ui, |ui, _| device_radios(ui, &inputs, &chosen));
+        }
+        let saved = self.sound.as_ref()?;
+        let changed = self.sound_output_wanted != saved.output_device
+            || self.sound_input_wanted != saved.input_device;
+        if Button::new("Apply Sound Devices")
+            .enabled(changeable && changed)
+            .show(ui)
+            .clicked()
+        {
+            return Some(self.set_sound_devices());
+        }
+        None
     }
 
     /// The Clipboard section; what the checkbox asks, when it changed.
@@ -1769,7 +1932,7 @@ impl NetworkSettings {
             Pane::Add => self.add_section(ui, changeable),
             Pane::Memory => self.memory_section(ui, changeable),
             Pane::Processors => self.processors_section(ui, changeable),
-            Pane::Usb => self.usb_section(ui),
+            Pane::Usb => self.usb_section(ui, changeable),
             Pane::Sound => self.sound_section(ui, changeable),
             Pane::Display => {
                 if self.display.is_none() {
@@ -2286,7 +2449,9 @@ mod tests {
             dialog.sound,
             Some(SoundRow {
                 output: "pipewire".into(),
-                microphone: false
+                microphone: false,
+                output_device: String::new(),
+                input_device: String::new(),
             })
         );
         dialog.microphone_wanted = true;

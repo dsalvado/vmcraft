@@ -81,6 +81,19 @@ pub(crate) fn problems(spec: &VmSpec) -> Vec<Problem> {
         p.add("id", "must not be the nil UUID");
     }
     check_name(&mut p, &spec.name);
+    for (field, device) in [
+        ("sound_output", &spec.sound_output),
+        ("sound_input", &spec.sound_input),
+    ] {
+        if let Some(device) = device
+            && !is_sound_device(device)
+        {
+            p.add(
+                field,
+                "must be a sound device's name of 1 to 256 letters, digits, '.', '_', '-', ':', '@' or '+'",
+            );
+        }
+    }
     if let Err(why) = check_description(&spec.description) {
         p.add("description", why);
     }
@@ -297,6 +310,15 @@ pub fn check_account(account: &str) -> Result<(), &'static str> {
         return Err("must not hold control characters or any of \" / \\ [ ] : ; | = , + * ? < > @");
     }
     Ok(())
+}
+
+/// Whether `name` can be a sound server's device name: what QEMU's option parser
+/// takes as it is.
+pub fn is_sound_device(name: &str) -> bool {
+    (1..=256).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-:@+".contains(&b))
 }
 
 /// Checks a VM description: at most [`MAX_DESCRIPTION_CHARS`], and no control

@@ -55,8 +55,58 @@ const CPU_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const USB_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "version",
+        ParamKind::Choice(&["2.0", "3"]),
+        "3 (xHCI) takes every device; 2.0 (EHCI, with USB 1.1 companions) suits guests without USB 3 drivers.",
+    ),
+];
+
+const SOUND_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::optional(
+        "output",
+        ParamKind::Text { max_len: 256 },
+        "The output to play to, by name as host.sound-devices lists it; default for the system's default. Default: as it is.",
+    ),
+    ParamSpec::optional(
+        "input",
+        ParamKind::Text { max_len: 256 },
+        "The input the microphone records from, likewise. Default: as it is.",
+    ),
+];
+
 pub fn commands() -> Vec<Command> {
     vec![
+        Command {
+            id: "vm.set-usb-version",
+            label: "USB Version",
+            description: "Chooses the shut-down VM's USB controller: USB 3 (the default) or USB 2.0 for guests without USB 3 drivers.",
+            shortcut: None,
+            params: USB_PARAMS,
+            enabled: super::network::when_changeable,
+            implementation: Implementation::Ready(set_usb_version),
+        },
+        Command {
+            id: "vm.sound-devices",
+            label: "Sound Devices",
+            description: "Chooses which of this computer's sound devices the shut-down VM plays to and records from, or the system's default.",
+            shortcut: None,
+            params: SOUND_PARAMS,
+            enabled: super::network::when_changeable,
+            implementation: Implementation::Ready(set_sound_devices),
+        },
+        Command {
+            id: "host.sound-devices",
+            label: "Sound Devices of This Computer",
+            description: "Lists this computer's sound outputs and inputs, as its sound server names them, for vm.sound-devices.",
+            shortcut: None,
+            params: &[],
+            enabled: super::always,
+            implementation: Implementation::Ready(host_sound_devices),
+        },
         Command {
             id: "vm.set-memory",
             label: "Change Memory",
@@ -236,6 +286,73 @@ fn set_cpus(engine: &mut Engine, params: &Params) -> Output {
         },
         None,
     )
+}
+
+fn set_usb_version(engine: &mut Engine, params: &Params) -> Output {
+    let version = match params.text("version") {
+        Some("2.0") => spec::UsbVersion::Usb2,
+        _ => spec::UsbVersion::Usb3,
+    };
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let mut spec = bundle.spec().clone();
+    spec.usb_version = version;
+    bundle
+        .save_spec(spec.clone())
+        .map_err(|e| CommandError::Disabled(e.to_string()))?;
+    let word = usb_word(version);
+    log::info!("VM {}: USB {word}", spec.name);
+    Ok(json!({"usb_version": word}))
+}
+
+/// The USB version as commands say it.
+pub fn usb_word(version: spec::UsbVersion) -> &'static str {
+    match version {
+        spec::UsbVersion::Usb2 => "2.0",
+        spec::UsbVersion::Usb3 => "3",
+    }
+}
+
+/// A device chosen by name: `default` (or nothing) for the system's default.
+fn sound_choice(params: &Params, name: &str) -> Result<Option<Option<String>>, CommandError> {
+    match params.text(name) {
+        None => Ok(None),
+        Some("" | "default") => Ok(Some(None)),
+        Some(device) if spec::is_sound_device(device) => Ok(Some(Some(device.to_owned()))),
+        Some(_) => Err(CommandError::BadArguments(vec![format!(
+            "{name} must be a device's name as host.sound-devices lists it, or default."
+        )])),
+    }
+}
+
+fn set_sound_devices(engine: &mut Engine, params: &Params) -> Output {
+    let output = sound_choice(params, "output")?;
+    let input = sound_choice(params, "input")?;
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let mut spec = bundle.spec().clone();
+    if let Some(output) = output {
+        spec.sound_output = output;
+    }
+    if let Some(input) = input {
+        spec.sound_input = input;
+    }
+    bundle
+        .save_spec(spec.clone())
+        .map_err(|e| CommandError::Disabled(e.to_string()))?;
+    Ok(json!({"output": spec.sound_output, "input": spec.sound_input}))
+}
+
+fn host_sound_devices(engine: &mut Engine, _params: &Params) -> Output {
+    let server = engine.host.audio.as_str();
+    Ok(match crate::host_sound::list() {
+        Ok((outputs, inputs)) => json!({
+            "server": server,
+            "outputs": crate::host_sound::to_json(&outputs),
+            "inputs": crate::host_sound::to_json(&inputs),
+        }),
+        Err(why) => json!({"server": server, "outputs": [], "inputs": [], "problem": why}),
+    })
 }
 
 /// The processors in a line for the log, such as `4 (host, 2 sockets)`.

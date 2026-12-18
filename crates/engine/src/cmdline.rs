@@ -453,8 +453,24 @@ fn sound(args: &mut Args, launch: &Launch<'_>) {
     if launch.audio != crate::host::Audio::None {
         let name = escape(&spec.name);
         audiodev.push_str(&format!(",out.stream-name={name}"));
+        // A chosen device, by the sound server's name for it (checked to need no
+        // escaping); without, the system's default.
+        if let Some(device) = spec
+            .sound_output
+            .as_deref()
+            .filter(|d| spec::is_sound_device(d))
+        {
+            audiodev.push_str(&format!(",out.name={device}"));
+        }
         if spec.microphone {
             audiodev.push_str(&format!(",in.stream-name={name}"));
+            if let Some(device) = spec
+                .sound_input
+                .as_deref()
+                .filter(|d| spec::is_sound_device(d))
+            {
+                audiodev.push_str(&format!(",in.name={device}"));
+            }
         }
     }
     args.push("-audiodev");
@@ -477,6 +493,33 @@ fn sound(args: &mut Args, launch: &Launch<'_>) {
         &json!({"driver": codec, "bus": format!("{SOUND_CONTROLLER}.0"),
                 "audiodev": AUDIODEV, "id": "sound_codec"}),
     );
+}
+
+/// The USB controller: xHCI, or for USB 2 an EHCI controller with three UHCI
+/// companions for USB 1.1 devices (keyboards and tablets among them), one bus either
+/// way.
+fn usb_controller(args: &mut Args, spec: &VmSpec) {
+    match spec.usb_version {
+        spec::UsbVersion::Usb3 => args.json(
+            "-device",
+            &json!({"driver": "qemu-xhci", "id": USB_CONTROLLER}),
+        ),
+        spec::UsbVersion::Usb2 => {
+            args.json(
+                "-device",
+                &json!({"driver": "ich9-usb-ehci1", "id": USB_CONTROLLER}),
+            );
+            for (n, first) in [(1, 0), (2, 2), (3, 4)] {
+                args.json(
+                    "-device",
+                    &json!({"driver": format!("ich9-usb-uhci{n}"),
+                            "id": format!("{USB_CONTROLLER}_uhci{n}"),
+                            "masterbus": format!("{USB_CONTROLLER}.0"),
+                            "firstport": first}),
+                );
+            }
+        }
+    }
 }
 
 /// Whether the VM's display device can have several heads: virtio-gpu (virtio-vga for
@@ -526,10 +569,7 @@ fn display(args: &mut Args, launch: &Launch<'_>) {
         json!({"driver": device, "id": DISPLAY_DEVICE})
     };
     args.json("-device", &gpu);
-    args.json(
-        "-device",
-        &json!({"driver": "qemu-xhci", "id": USB_CONTROLLER}),
-    );
+    usb_controller(args, spec);
     let bus = format!("{USB_CONTROLLER}.0");
     args.json(
         "-device",
@@ -1214,6 +1254,49 @@ mod tests {
                     .any(|d| d["driver"] == "virtio-scsi-pci")
             );
         }
+    }
+
+    #[test]
+    fn usb_2_and_chosen_sound_devices() {
+        let spec = spec_with(|v| {
+            v["usb_version"] = json!("usb2");
+            v["microphone"] = json!(true);
+            v["sound_output"] = json!("alsa_output.pci-0000_00_1f.3.analog-stereo");
+            v["sound_input"] = json!("alsa_input.usb-Headset-00.mono-fallback");
+        });
+        let fw = firmware(true);
+        let mut launch = launch_for(&spec, &fw);
+        launch.audio = crate::host::Audio::PulseAudio;
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        let devices = json_values(&args, "-device");
+        assert!(!devices.iter().any(|d| d["driver"] == "qemu-xhci"));
+        let ehci = devices.iter().find(|d| d["id"] == USB_CONTROLLER).unwrap();
+        assert_eq!(ehci["driver"], "ich9-usb-ehci1");
+        let companions: Vec<_> = devices
+            .iter()
+            .filter(|d| d["masterbus"] == "usb_ctl.0")
+            .map(|d| {
+                (
+                    d["driver"].as_str().unwrap(),
+                    d["firstport"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            companions,
+            [
+                ("ich9-usb-uhci1", 0),
+                ("ich9-usb-uhci2", 2),
+                ("ich9-usb-uhci3", 4)
+            ]
+        );
+        let audiodev = values(&args, "-audiodev")[0];
+        assert!(audiodev.contains(",out.name=alsa_output.pci-0000_00_1f.3.analog-stereo"));
+        assert!(audiodev.contains(",in.name=alsa_input.usb-Headset-00.mono-fallback"));
     }
 
     #[test]

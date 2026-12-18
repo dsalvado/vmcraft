@@ -1012,6 +1012,9 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         isolation: Isolation::Regular,
         clipboard: false,
         microphone: false,
+        sound_output: None,
+        sound_input: None,
+        usb_version: spec::UsbVersion::Usb3,
         template: false,
         displays: 1,
         tools_at_start: windows_virtio,
@@ -1189,7 +1192,10 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
         "sound": {
             "output": engine.host.audio.as_str(),
             "microphone": bundle.spec().microphone,
+            "output_device": bundle.spec().sound_output,
+            "input_device": bundle.spec().sound_input,
         },
+        "usb_version": super::hardware::usb_word(bundle.spec().usb_version),
         "display": display_report(bundle.spec()),
         "disk_sizes": disk_sizes(&bundle),
         "memory_guide": super::hardware::memory_guide(

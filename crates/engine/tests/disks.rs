@@ -310,3 +310,21 @@ fn devices_not_connected_at_power_on_start_unplugged() {
     assert_eq!(status["nics"][0]["connected"], true, "{status}");
     lab.ok("vm.power-off", json!({"bundle": vm}));
 }
+
+#[test]
+#[ignore = "needs QEMU and qemu-img; run with --ignored"]
+fn usb_2_and_a_chosen_sound_device_start() {
+    let mut lab = Lab::new();
+    let vm = lab.vm("Usb2");
+    lab.ok(
+        "vm.set-usb-version",
+        json!({"bundle": vm, "version": "2.0"}),
+    );
+    let listed = lab.ok("host.sound-devices", json!({}));
+    if let Some(output) = listed["outputs"][0]["name"].as_str() {
+        lab.ok("vm.sound-devices", json!({"bundle": vm, "output": output}));
+    } else {
+        eprintln!("no sound device listed: the default is used");
+    }
+    lab.starts(&vm);
+}

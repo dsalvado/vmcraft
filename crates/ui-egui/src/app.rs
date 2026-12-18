@@ -864,6 +864,7 @@ impl Vmcraft {
             NetworkSettings::new(target, info, networks, setup, adapter.as_deref())
                 .with_shares(shares)
                 .with_host_drives(self.backend.run("host.cdrom-drives", &Map::new()))
+                .with_sound_devices(self.backend.run("host.sound-devices", &Map::new()))
                 .on_page(page)
                 .browsable(self.picker.is_some()),
         )));

@@ -35,6 +35,7 @@ pub mod encryption;
 pub mod firmware;
 pub mod guest_tools;
 pub mod host;
+pub mod host_sound;
 pub mod image_cache;
 pub mod jobs;
 #[cfg(unix)]

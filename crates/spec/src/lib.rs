@@ -23,7 +23,7 @@ pub use path::{BundlePath, BundlePathError};
 pub use validate::{
     MAX_AUTOSTART_DELAY_SECS, MAX_AUTOSTART_ORDER, MAX_CDROMS, MAX_DESCRIPTION_CHARS, MAX_DISPLAYS,
     MAX_FORWARDS, MAX_MEMORY_MIB, MAX_NAME_CHARS, MAX_SHARED_FOLDERS, MAX_USB_RULES,
-    MIN_MEMORY_MIB, Problem, check_account, check_description,
+    MIN_MEMORY_MIB, Problem, check_account, check_description, is_sound_device,
 };
 
 /// The spec version this build writes, and the newest it can read.
@@ -74,6 +74,19 @@ pub struct VmSpec {
     /// turned on. Written only when set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub microphone: bool,
+    /// The sound device of this host the guest plays to and records from, by the sound
+    /// server's name for it (such as `alsa_output.pci-0000_00_1f.3.analog-stereo`);
+    /// unset, the system's default. Another host may not have it, and then plays to its
+    /// default. Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_input: Option<String>,
+    /// The USB controller's version: USB 3 (xHCI) unless USB 2 (EHCI, with USB 1.1
+    /// companions) is chosen for guests without USB 3 drivers. Written only when not
+    /// the default.
+    #[serde(default, skip_serializing_if = "UsbVersion::is_default")]
+    pub usb_version: UsbVersion,
     /// How many displays (heads) the guest gets, 1 to [`MAX_DISPLAYS`]. Only a virtio-gpu
     /// display device has more than one, so other guests get one whatever this says.
     /// Written only when more than one.
@@ -409,6 +422,24 @@ pub enum DiskBus {
     VirtioBlk,
     Nvme,
     Sata,
+}
+
+/// The VM's USB controller.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UsbVersion {
+    /// EHCI with UHCI companions: USB 2.0 and 1.1 devices.
+    Usb2,
+    /// xHCI: USB 3 and every older device.
+    #[default]
+    Usb3,
+}
+
+impl UsbVersion {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if
+    fn is_default(&self) -> bool {
+        *self == Self::Usb3
+    }
 }
 
 /// "Report as SSD to the guest": Automatic follows the host storage under the disk.
