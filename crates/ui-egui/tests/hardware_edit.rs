@@ -254,6 +254,25 @@ fn a_disk_is_added_expanded_and_removed_from_settings() {
     assert_eq!(back.pane(), Some(Pane::Disk(1)), "back on the disk");
     assert_eq!(back.disks[1].size_bytes, Some(3 << 30));
 
+    // UI.9: Compact is offered on the disk shown, for that disk.
+    {
+        let input = app.borrow_mut().command_input();
+        let shown = Rc::clone(&app);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+        fixture
+            .commands(input)
+            .room(Vec2::new(1300.0, 1000.0))
+            .idle(20);
+        assert!(fixture.by_label("Compact").is_some(), "Compact is shown");
+    }
+    match settings(&app).compact_disk(1).unwrap() {
+        Outcome::Run { id, arguments } => {
+            assert_eq!(id, "vm.disk-compact");
+            assert_eq!(arguments["disk"], back.disks[1].id);
+        }
+        other => panic!("{other:?}"),
+    }
+
     // Removed with its image.
     let image = std::path::Path::new(&app.borrow().context().bundle.unwrap())
         .join(back.disks[1].file.clone());

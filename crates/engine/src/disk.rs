@@ -166,6 +166,45 @@ pub fn convert(qemu_img: &Path, chain: &[PathBuf], to: &Path) -> Result<(), Disk
         .arg(to))
 }
 
+/// Writes the top image of `chain` (an image, then each image under it) again into a
+/// new qcow2 image at `to`, which must not exist, leaving out what reads as zeros and
+/// what it never wrote: Compact Disk (UI.9). With an image under it, `to` keeps only
+/// what the top image holds, over the same backing image (`qemu-img convert -B`, given
+/// that image's path as vmcraft worked it out), and then stores `backing_name`, the
+/// name the top image stores, so the bundle can still move.
+pub fn compact(
+    qemu_img: &Path,
+    chain: &[PathBuf],
+    to: &Path,
+    backing_name: Option<&str>,
+) -> Result<(), DiskError> {
+    if !to.is_absolute() {
+        return Err(DiskError::NotAbsolute(to.display().to_string()));
+    }
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(DiskError::Exists(to.display().to_string()));
+    }
+    let mut command = Command::new(qemu_img);
+    command
+        .args(["convert", "-q", "-O", "qcow2"])
+        .args(["-o", "cluster_size=65536,lazy_refcounts=on"]);
+    let under = chain.get(1);
+    if let Some(under) = under {
+        if !under.is_absolute() {
+            return Err(DiskError::NotAbsolute(under.display().to_string()));
+        }
+        command.arg("-B").arg(under).args(["-F", "qcow2"]);
+    }
+    run(command.arg(chain_json(chain)?).arg(to))?;
+    if let (Some(_), Some(name)) = (under, backing_name)
+        && let Err(e) = set_backing_name(qemu_img, to, name)
+    {
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Merges into the image at the top of `old` (the image and each image under it)
 /// whatever `old` provides and `new` (the new base and each image under it) doesn't, and
 /// bases it on `new` (`qemu-img rebase` in safe mode, with both chains handed over

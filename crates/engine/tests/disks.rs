@@ -328,3 +328,86 @@ fn usb_2_and_a_chosen_sound_device_start() {
     }
     lab.starts(&vm);
 }
+
+/// The space a file takes on its disk.
+fn allocated(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).unwrap().blocks() * 512
+}
+
+/// Writes `pattern` over the first `mib` MiB of the qcow2 image at `file` with qemu-io.
+fn fill(file: &Path, pattern: u8, mib: u64) -> bool {
+    let Ok(output) = Command::new("qemu-io")
+        .args(["-f", "qcow2", "-c"])
+        .arg(format!("write -P {pattern} 0 {mib}M"))
+        .arg(file)
+        .output()
+    else {
+        return false;
+    };
+    assert!(output.status.success(), "{output:?}");
+    true
+}
+
+/// UI.9: Compact Disk gives back what reads as zeros: on a plain disk, on a snapshot's
+/// overlay (keeping its backing name, and the data under it), and on an encrypted
+/// disk; the VM starts after each.
+#[test]
+#[ignore = "needs QEMU, qemu-img and qemu-io; run with --ignored"]
+fn disks_are_compacted() {
+    let mut lab = Lab::new();
+    let vm = lab.vm("Compact");
+    let image = vm.join(spec(&vm)["disks"][0]["file"].as_str().unwrap());
+    if !fill(&image, 0, 64) {
+        eprintln!("qemu-io is not installed: skipped");
+        return;
+    }
+    let before = allocated(&image);
+    assert!(before >= 64 << 20, "{before}");
+    lab.job("vm.disk-compact", &vm);
+    let after = allocated(&image);
+    assert!(after < 8 << 20, "{before} -> {after}");
+    lab.starts(&vm);
+
+    // A snapshot's overlay: data under it, zeros written over part of it.
+    fill(&image, 0xaa, 16);
+    lab.ok("vm.snapshot", json!({"bundle": vm, "name": "Data"}));
+    let top = vm.join(spec(&vm)["disks"][0]["file"].as_str().unwrap());
+    assert_ne!(top, image, "the VM writes to an overlay now");
+    let stored = bundle::read_header(&top).unwrap().backing_file;
+    let zeros = Command::new("qemu-io")
+        .args(["-f", "qcow2", "-c", "write -P 0 32M 32M"])
+        .arg(&top)
+        .output()
+        .unwrap();
+    assert!(zeros.status.success());
+    let copy = lab.dir.path().join("before.qcow2");
+    let qemu_img = lab.engine.host.qemu_img.clone().unwrap();
+    assert!(
+        Command::new(&qemu_img)
+            .args(["convert", "-O", "qcow2"])
+            .arg(&top)
+            .arg(&copy)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let before = allocated(&top);
+    lab.job("vm.disk-compact", &vm);
+    assert!(allocated(&top) < before, "{before} -> {}", allocated(&top));
+    assert_eq!(bundle::read_header(&top).unwrap().backing_file, stored);
+    let same = Command::new(&qemu_img)
+        .arg("compare")
+        .arg(&copy)
+        .arg(&top)
+        .output()
+        .unwrap();
+    assert!(same.status.success(), "{same:?}");
+    lab.starts(&vm);
+
+    // An encrypted disk, with its key.
+    let sealed = lab.vm("Compact Sealed");
+    lab.job("vm.encrypt", &sealed);
+    lab.job("vm.disk-compact", &sealed);
+    lab.starts(&sealed);
+}

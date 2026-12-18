@@ -41,8 +41,10 @@ size, whether space is preallocated and whether it is split into several files.
 Utilities: Defragment, Expand… (grow the disk), Compact (give unused space back).
 Advanced… (the bus and the disk mode).
 *vmcraft: done (HW.2 and HW.5): each disk has a pane with its image, size, Expand (a new
-size in GiB, never smaller) and Remove Disk, with a choice to delete the image too. Report as SSD and discard are vmcraft extras. Compact is planned
-(UI.9); Defragment has no QEMU counterpart.*
+size in GiB, never smaller) and Remove Disk, with a choice to delete the image too. Report as SSD and discard are vmcraft extras. Compact is done (UI.9): a button on the
+disk's pane that rewrites the disk's current image without what reads as zeros, as a
+job (snapshots' images and a linked clone's template stay as they are). Defragment has
+no QEMU counterpart.*
 
 ### CD/DVD
 

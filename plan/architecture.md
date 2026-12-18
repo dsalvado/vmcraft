@@ -105,6 +105,11 @@ it over the REST API later.
   Removing never deletes an image a snapshot's spec names.
 - `engine::commands::nics` (HW.3): `vm.nic-add`, `vm.nic-remove`; what an adapter
   connects to is resolved by `network::attachment`, shared with `vm.network`.
+- `ui-egui::settings::processors` and `ui-egui::settings::memory` (UI.9): the
+  Processors pane's cores, nesting and counters, and the Memory slider's markers.
+  `engine::host_sound` (UI.9) lists this computer's sound devices by running `pactl`.
+  `vm.disk-compact` (UI.9, in `engine::commands::disks`) rewrites a disk's current
+  image through `engine::disk::compact` (or `encryption::compact`) as a job.
 - `ui-egui::settings::devices` (HW.5): Settings › Hardware's Add Hardware pane, Remove,
   and each disk's pane (Expand, Remove Disk); they only run `vm.disk-*`, `vm.cdrom-*` and
   `vm.nic-*`.

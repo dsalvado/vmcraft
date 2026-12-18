@@ -180,6 +180,30 @@ pub fn convert(
     }
 }
 
+/// Writes the encrypted image `from` again into a new encrypted image `to`, with the
+/// same key from `key_file`, leaving out what reads as zeros and what was never
+/// written: Compact Disk (UI.9) on an encrypted disk, which never has a backing image.
+pub fn compact(qemu_img: &Path, key_file: &Path, from: &Path, to: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(to).is_ok() || !to.is_absolute() {
+        return Err(format!("{} can't be made", to.display()));
+    }
+    let done = run(Command::new(qemu_img)
+        .args(["convert", "-q", "--object"])
+        .arg(secret_object(key_file)?)
+        .arg(keyed(from)?)
+        .args([
+            "-O",
+            "qcow2",
+            "-o",
+            &format!("cluster_size=65536,lazy_refcounts=on,encrypt.format=luks,encrypt.key-secret={SECRET_ID}"),
+        ])
+        .arg(to));
+    if done.is_err() {
+        let _ = fs::remove_file(to);
+    }
+    done
+}
+
 /// Runs `qemu-img` as `command` says, with its error output as the error.
 fn run(command: &mut Command) -> Result<(), String> {
     let output = command.output().map_err(|e| e.to_string())?;

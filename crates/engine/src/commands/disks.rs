@@ -83,8 +83,26 @@ const GROW_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const COMPACT_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::optional(
+        "disk",
+        ParamKind::Text { max_len: 64 },
+        "The disk's id, such as disk1. Default: every disk.",
+    ),
+];
+
 pub fn commands() -> Vec<Command> {
     vec![
+        Command {
+            id: "vm.disk-compact",
+            label: "Compact Disk",
+            description: "Gives the shut-down VM's unused disk space back to this computer, as a job: each disk's current image is written again without what reads as zeros or was never written (a guest that trims, or zeroes its free space first, frees the most). Snapshots' images and a linked clone's template stay as they are.",
+            shortcut: None,
+            params: COMPACT_PARAMS,
+            enabled: super::network::when_changeable,
+            implementation: Implementation::Ready(compact),
+        },
         Command {
             id: "vm.disk-add",
             label: "Add Disk",
@@ -374,4 +392,119 @@ fn disks(bundle: &Bundle, spec: &VmSpec) -> Value {
             })
             .collect(),
     )
+}
+
+/// One disk to compact: its id, its whole chain (current image first), the backing
+/// name its image stores, and whether it is encrypted.
+struct ToCompact {
+    id: String,
+    chain: Vec<PathBuf>,
+    backing_name: Option<String>,
+    encrypted: bool,
+}
+
+fn compact(engine: &mut Engine, params: &Params) -> Output {
+    let (bundle, _) = open_repaired(engine, params)?;
+    let spec = bundle.spec().clone();
+    let qemu_img = qemu_img(engine)?;
+    bundle.verify_files().map_err(CommandError::failed)?;
+    let chains =
+        crate::linked::full_chains(&bundle, &engine.host.library).map_err(CommandError::failed)?;
+    let wanted = params.text("disk");
+    let mut todo = Vec::new();
+    for (disk, chain) in spec.disks.iter().zip(chains) {
+        if wanted.is_some_and(|id| id != disk.id) {
+            continue;
+        }
+        let top = chain
+            .first()
+            .ok_or_else(|| CommandError::Failed(format!("disk {} has no image", disk.id)))?;
+        let backing_name = bundle::read_header(top)
+            .map_err(CommandError::failed)?
+            .backing_file;
+        todo.push(ToCompact {
+            id: disk.id.clone(),
+            chain,
+            backing_name,
+            encrypted: disk.encrypted,
+        });
+    }
+    if todo.is_empty() {
+        return Err(CommandError::Disabled(match wanted {
+            Some(id) => format!("The VM has no disk {id:?}."),
+            None => "The VM has no disks to compact.".into(),
+        }));
+    }
+    let keys = key_file(engine, &spec)?;
+    let root = bundle.root().to_path_buf();
+    let job = engine
+        .jobs()
+        .start(
+            "vm.disk-compact",
+            format!("Compacting the disks of {}", spec.name),
+            Some(bundle.root()),
+            Box::new(move |ticket| {
+                let key = keys
+                    .as_ref()
+                    .map(|folder| folder.path().join(encryption::KEY_FILE));
+                let total = u64::try_from(todo.len()).unwrap_or(u64::MAX);
+                let mut results = Vec::new();
+                for (done, disk) in todo.iter().enumerate() {
+                    if ticket.cancelled() {
+                        return Err("cancelled".into());
+                    }
+                    ticket.phase(format!("Compacting {}", disk.id), Some(total));
+                    ticket.progress(u64::try_from(done).unwrap_or(0));
+                    results.push(compact_one(&qemu_img, &root, disk, key.as_deref())?);
+                }
+                drop(keys);
+                Ok(crate::jobs::Outcome::Done(json!({"compacted": results})))
+            }),
+        )
+        .map_err(CommandError::Disabled)?;
+    Ok(json!({"job": job.id()}))
+}
+
+/// The space a file takes on its disk, in bytes.
+fn allocated(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map_or(0, |m| m.blocks().saturating_mul(512))
+}
+
+/// Writes one disk's current image again beside it, and puts it in its place when it
+/// takes less space; says how much it took before and after.
+fn compact_one(
+    qemu_img: &Path,
+    root: &Path,
+    disk: &ToCompact,
+    key: Option<&Path>,
+) -> Result<Value, String> {
+    let image = disk
+        .chain
+        .first()
+        .ok_or_else(|| format!("disk {} has no image", disk.id))?;
+    let staged = encryption::staging(image);
+    let _ = std::fs::remove_file(&staged);
+    if disk.encrypted {
+        let key = key.ok_or("no key for the encrypted disk")?;
+        encryption::compact(qemu_img, key, image, &staged)?;
+    } else {
+        crate::disk::compact(qemu_img, &disk.chain, &staged, disk.backing_name.as_deref())
+            .map_err(|e| e.to_string())?;
+    }
+    let before = allocated(image);
+    let after = allocated(&staged);
+    if after >= before {
+        let _ = std::fs::remove_file(&staged);
+        return Ok(json!({"disk": disk.id, "before_bytes": before, "after_bytes": before}));
+    }
+    let bundle = Bundle::open(root).map_err(|e| e.to_string())?;
+    let _lock = bundle.lock().map_err(|e| e.to_string())?;
+    std::fs::rename(&staged, image).map_err(|e| format!("{}: {e}", image.display()))?;
+    log::info!(
+        "VM {}: disk {} compacted from {before} to {after} bytes",
+        bundle.spec().name,
+        disk.id
+    );
+    Ok(json!({"disk": disk.id, "before_bytes": before, "after_bytes": after}))
 }

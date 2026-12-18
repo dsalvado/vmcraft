@@ -1611,6 +1611,9 @@ fn disk_commands_say_what_they_need() {
         std::fs::read_to_string(bundle.join("vm.json")).unwrap(),
         before
     );
+    // Compact (UI.9) needs qemu-img before anything else.
+    let no_tool = why(registry.run(&mut engine, "vm.disk-compact", &on(json!({}))));
+    assert!(no_tool.contains("qemu-img"), "{no_tool}");
     for (id, extra) in [
         ("vm.disk-remove", json!({"disk": "disk7"})),
         ("vm.disk-grow", json!({"disk": "disk7", "size-gib": 2})),

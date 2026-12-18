@@ -203,7 +203,19 @@ impl NetworkSettings {
         ))
     }
 
-    /// The hard disk shown: its image, size, Expand, and Remove with its image.
+    /// Compacts the disk at `at` (UI.9), as a job.
+    pub fn compact_disk(&self, at: usize) -> Result<Outcome, String> {
+        let disk = self
+            .disks
+            .get(at)
+            .ok_or("The disk is gone; close Settings and open it again.")?;
+        Ok(run(
+            "vm.disk-compact",
+            json!({"bundle": self.target.bundle, "disk": disk.id}),
+        ))
+    }
+
+    /// The hard disk shown: its image, size, Expand, Compact, and Remove with its image.
     pub(super) fn disk_section(
         &mut self,
         ui: &mut Ui,
@@ -240,6 +252,17 @@ impl NetworkSettings {
             .clicked()
         {
             answer = Some(self.grow_disk(at));
+        }
+        look::section(ui, "Compact");
+        Text::new("Gives the disk's unused space back to this computer. The guest frees the most when it trims, or fills its free space with zeros first.")
+            .shade(Shade::Faint)
+            .show(ui);
+        if Button::new("Compact")
+            .enabled(changeable)
+            .show(ui)
+            .clicked()
+        {
+            answer = Some(self.compact_disk(at));
         }
         look::section(ui, "Remove");
         Checkbox::new(Bind::bound(&mut self.delete_image))
