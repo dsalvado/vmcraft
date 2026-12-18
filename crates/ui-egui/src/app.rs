@@ -10,7 +10,7 @@ use craft::behavior::{ColumnWidth, IconId};
 use craft::menu::{ItemState, LayoutOptions, MenuBar, MenuBarUi, Target, apply_state};
 use craft::theme::variant::{Emphasis, Tone, Variant};
 use craft::ui::bars::{BarItem, BarItems, ItemDisplay};
-use craft::ui::buttons::{Button, SplitButton, SplitMenu};
+use craft::ui::buttons::{Button, IconButton, SplitButton, SplitMenu};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry};
 use craft::ui::contract::{
@@ -57,6 +57,7 @@ use crate::dialogs::{
 };
 use crate::editor::NetworkEditor;
 use crate::frame;
+use crate::library;
 use crate::look;
 use crate::menus;
 use crate::network;
@@ -89,7 +90,7 @@ struct ToolsPanel {
 }
 
 /// The library's least width, in points.
-const LIBRARY_WIDTH: f32 = 220.0;
+const LIBRARY_WIDTH: f32 = 290.0;
 
 /// How wide the summary page's live copy of the console is, in points.
 const THUMBNAIL_WIDTH: f32 = 320.0;
@@ -224,6 +225,8 @@ pub struct Vmcraft {
     menu: Tracked<MenuBar>,
     /// The menu bar laid out for this platform, and the revision of `menu` it was laid out from.
     laid_out: Option<(Revision, Tracked<MenuBar>)>,
+    /// Whether the library's "This computer" shows its VMs.
+    library_open: bool,
     states: Tracked<CommandStates>,
     /// The context the states were built for.
     states_for: Option<Context>,
@@ -369,6 +372,7 @@ impl Vmcraft {
             env: RootEnv::default(),
             menu,
             laid_out: None,
+            library_open: true,
             states: Tracked::default(),
             states_for: None,
             library_shown: true,
@@ -2025,7 +2029,6 @@ impl Vmcraft {
     }
 
     fn library(&mut self, ui: &mut Ui) {
-        ui.set_min_width(LIBRARY_WIDTH);
         let shown = self.current().map(|tab| tab.bundle.clone());
         // The library's positions of the VMs listed, after the search and the filter.
         let listed: Vec<usize> = self
@@ -2037,35 +2040,37 @@ impl Vmcraft {
             })
             .map(|(at, _)| at)
             .collect();
-        let entries: Vec<look::Entry> = listed
+        let rows: Vec<library::Row> = listed
             .iter()
             .filter_map(|&at| self.library.get(at))
             .map(|vm| {
                 let (icon, state) = match (vm.present, vm.running) {
-                    (false, _) => ("warning", Some("missing")),
-                    (true, Some(true)) => ("play", Some("running")),
-                    _ if vm.template => ("layers", Some("template")),
-                    _ => ("monitor", None),
+                    (false, _) => (library::RowIcon::Named("warning"), Some("missing")),
+                    _ if vm.template => (library::RowIcon::Named("layers"), Some("template")),
+                    (true, running) => (
+                        library::RowIcon::Vm {
+                            running: running == Some(true),
+                        },
+                        None,
+                    ),
                 };
-                let state = match (state, vm.favorite) {
+                let value = match (state, vm.favorite) {
                     (Some(state), true) => Some(format!("favorite, {state}")),
                     (None, true) => Some("favorite".to_owned()),
                     (state, false) => state.map(str::to_owned),
                 };
-                let entry = look::Entry::new(icon, vm.name.clone());
-                match state {
-                    Some(state) => entry.value(state),
-                    None => entry,
+                library::Row {
+                    icon,
+                    name: vm.name.clone(),
+                    value,
                 }
             })
             .collect();
-        let picked = shown
-            .and_then(|bundle| {
-                listed
-                    .iter()
-                    .position(|&at| self.library.get(at).is_some_and(|vm| vm.bundle == bundle))
-            })
-            .unwrap_or(usize::MAX);
+        let picked = shown.and_then(|bundle| {
+            listed
+                .iter()
+                .position(|&at| self.library.get(at).is_some_and(|vm| vm.bundle == bundle))
+        });
         let filters = [
             Entry::new(LibraryFilter::All, "All"),
             Entry::new(LibraryFilter::Running, "Running"),
@@ -2074,52 +2079,75 @@ impl Vmcraft {
         ];
         let mut opened = None;
         let mut menu = None;
-        Stack::new()
-            .pad(Pad::Regular)
-            .gap(Gap::Stack)
-            .show(ui, |ui, _| {
-                look::section(ui, "Library");
-                if let Some(error) = &self.library_error {
-                    Text::new(error.clone()).shade(Shade::Muted).show(ui);
-                    return;
-                }
-                if self.library.is_empty() {
-                    Text::new("No VMs yet").shade(Shade::Muted).show(ui);
-                    return;
-                }
-                TextField::search("Search the library", Bind::bound(&mut self.library_search))
-                    .placeholder("Type to search")
-                    .show(ui);
-                Segmented::new("Show", Bind::bound(&mut self.library_filter), &filters).show(ui);
-                if entries.is_empty() {
-                    Text::new("No VM matches").shade(Shade::Muted).show(ui);
-                    return;
-                }
-                let list = look::pick_list_with_menu(ui, "Library", &entries, picked);
-                opened = list.picked.and_then(|at| listed.get(at).copied());
-                if let Some(at) = list.menu.and_then(|at| listed.get(at).copied()) {
-                    menu = Some(at);
-                    let commands = &self.commands;
-                    let preview = self.preview;
-                    let _ = Menu::context("VM", &list.response).show(ui, |ui, _| {
-                        let groups = menus::LIBRARY_MENU.iter().map(|group| {
-                            group
-                                .iter()
-                                .filter(|id| menus::shown(commands, id, preview))
-                                .collect::<Vec<_>>()
+        let mut close = false;
+        let room = egui::vec2(LIBRARY_WIDTH, ui.available_height());
+        let layout = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(room, layout, |ui| {
+            ui.set_width(LIBRARY_WIDTH);
+            Stack::new()
+                .pad(Pad::Regular)
+                .gap(Gap::Stack)
+                .show(ui, |ui, _| {
+                    ui.horizontal(|ui| {
+                        Text::new("Library").show(ui);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if IconButton::new(IconSpec::svg(IconId::new("close")))
+                                .label("Close the library")
+                                .show(ui)
+                                .clicked()
+                            {
+                                close = true;
+                            }
                         });
-                        let groups: Vec<_> = groups.filter(|group| !group.is_empty()).collect();
-                        for (n, group) in groups.iter().enumerate() {
-                            if n > 0 {
-                                Divider::horizontal().show(ui);
-                            }
-                            for id in group {
-                                MenuItem::command(**id).show(ui);
-                            }
-                        }
                     });
-                }
-            });
+                    if let Some(error) = &self.library_error {
+                        Text::new(error.clone()).shade(Shade::Muted).show(ui);
+                        return;
+                    }
+                    if self.library.is_empty() {
+                        Text::new("No VMs yet").shade(Shade::Muted).show(ui);
+                        return;
+                    }
+                    TextField::search("Search the library", Bind::bound(&mut self.library_search))
+                        .placeholder("Type here to search")
+                        .sizing(craft::ui::contract::Sizing::FillWidth)
+                        .show(ui);
+                    Segmented::new("Show", Bind::bound(&mut self.library_filter), &filters)
+                        .show(ui);
+                    if rows.is_empty() {
+                        Text::new("No VM matches").shade(Shade::Muted).show(ui);
+                        return;
+                    }
+                    let list =
+                        library::tree(ui, "This computer", &rows, picked, &mut self.library_open);
+                    opened = list.picked.and_then(|at| listed.get(at).copied());
+                    if let Some(at) = list.menu.and_then(|at| listed.get(at).copied()) {
+                        menu = Some(at);
+                        let commands = &self.commands;
+                        let preview = self.preview;
+                        let _ = Menu::context("VM", &list.response).show(ui, |ui, _| {
+                            let groups = menus::LIBRARY_MENU.iter().map(|group| {
+                                group
+                                    .iter()
+                                    .filter(|id| menus::shown(commands, id, preview))
+                                    .collect::<Vec<_>>()
+                            });
+                            let groups: Vec<_> = groups.filter(|group| !group.is_empty()).collect();
+                            for (n, group) in groups.iter().enumerate() {
+                                if n > 0 {
+                                    Divider::horizontal().show(ui);
+                                }
+                                for id in group {
+                                    MenuItem::command(**id).show(ui);
+                                }
+                            }
+                        });
+                    }
+                });
+        });
+        if close {
+            self.fire("view.library");
+        }
         // A right-click shows the VM, so the menu's commands act on it.
         if let Some(at) = menu
             && self.library.get(at).map(|vm| &vm.bundle) != self.current().map(|tab| &tab.bundle)

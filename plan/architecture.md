@@ -110,6 +110,8 @@ it over the REST API later.
 - `ui-egui::frame` (UI.10b): the window's top row, vmcraft's mark and the power button's
   glyphs (drawn in code, `Glyph`); the row itself is `Vmcraft::menu_ui` and `toolbar`,
   from `menus::TOOLBAR_POWER`, `TOOLBAR` and `TOOLBAR_END`.
+- `ui-egui::library` (UI.10c): the library's tree ("This computer" over its VMs, craft's
+  list as a tree) and vmcraft's VM icon (`VmGlyph`, with the running marker).
 - `ui-egui::settings::processors` and `ui-egui::settings::memory` (UI.9): the
   Processors pane's cores, nesting and counters, and the Memory slider's markers.
   `engine::host_sound` (UI.9) lists this computer's sound devices by running `pactl`.

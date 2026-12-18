@@ -206,3 +206,31 @@ fn a_scan_offers_the_vms_it_found_for_the_library() {
     assert_eq!(names.len(), 2, "{names:?}");
     assert!(names.contains(&"Debian".to_owned()) && names.contains(&"Fedora".to_owned()));
 }
+
+#[test]
+fn the_library_is_a_tree_under_this_computer_and_closes() {
+    let dir = TempDir::new().unwrap();
+    let folder = bundle_elsewhere(&dir, "Debian");
+    let picker = Picker::default();
+    let app = Rc::new(RefCell::new(
+        Vmcraft::new(Box::new(backend(&dir)), BuildInfo::UNKNOWN, false)
+            .with_picker(Box::new(picker.clone())),
+    ));
+    app.borrow_mut().fire("vm.open");
+    picker
+        .answers
+        .borrow_mut()
+        .push((PickFor::OpenBundle, Ok(Some(folder))));
+    let mut fixture = draw(Rc::clone(&app));
+    assert!(
+        fixture.by_label("This computer").is_some(),
+        "the host's node"
+    );
+    assert!(fixture.by_label("Debian").is_some(), "the VM under it");
+    let close = fixture
+        .by_label("Close the library")
+        .expect("the library's close button");
+    fixture.click(&close).idle(2);
+    assert!(!app.borrow().context().library_shown);
+    assert!(fixture.by_label("This computer").is_none());
+}

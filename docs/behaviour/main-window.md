@@ -30,8 +30,12 @@
   here to search") with a drop-down for filters, and a tree. The tree's root is "My
   Computer" with the VMs beneath it. *vmcraft: done (UI.2, 17 Dec 2026): a search box
   over the names and folders, and filters as a row of choices (All, Running, Favorites,
-  Templates) under it rather than a drop-down; favorites are listed first. The list is
-  flat, with no "My Computer" root.*
+  Templates) under it rather than a drop-down; favorites are listed first. Since UI.10c
+  (18 Dec 2026) the list is a tree in a white bordered box: "This computer" (vmcraft's
+  name for the root) opens and closes, its VMs under it with vmcraft's own VM icon,
+  drawn green with a green start marker while the VM runs. The title is small, with a
+  close button that hides the library. The box is as tall as its rows rather than
+  reaching the pane's foot.*
 - **Tabs** across the top of the work area: Home, then one tab per open VM. Each tab
   has a close button. A VM tab's icon shows when the VM is running.
   *vmcraft: done.*
