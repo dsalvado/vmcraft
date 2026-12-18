@@ -1836,7 +1836,11 @@ impl Vmcraft {
         }
         if !(self.full_screen && self.full_screen_ui(ui)) {
             self.full_screen = false;
-            self.shell(ui);
+            // UI.10a: the window, and every menu and dialog opened from it, in the
+            // mockup's look.
+            Stack::new()
+                .theme(crate::look::theme::scope())
+                .show(ui, |ui, _| self.shell(ui));
         }
         let now = ui.input(|input| input.time);
         self.sync_heads(ui.ctx(), now);

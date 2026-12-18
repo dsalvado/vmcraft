@@ -11,6 +11,8 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::style::TypeRole;
 use egui::Ui;
 
+pub mod theme;
+
 /// A section's title with a rule under it.
 pub fn section(ui: &mut Ui, title: &str) {
     Stack::new().gap(Gap::Tight).fill_width().show(ui, |ui, _| {

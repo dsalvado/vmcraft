@@ -1,0 +1,55 @@
+{
+  "schema": "craft-design-theme",
+  "schema_version": 1,
+  "id": "vm.desktop",
+  "name": "Desktop",
+  "version": 1,
+  "variants": "light",
+  "contrast_intent": "standard",
+  "seeds": {
+    "accent": "#2f78c8",
+    "neutral": "#8e8e8e",
+    "status": {
+      "bad": "#c42b1c",
+      "good": "#2e9e46",
+      "info": "#0a64c8",
+      "warn": "#e07b1a"
+    }
+  },
+  "shape": {
+    "edge": "flat",
+    "radius": {
+      "button": 2.0,
+      "control": 1.0,
+      "panel": 2.0,
+      "surface": 2.0,
+      "window": 0.0
+    }
+  },
+  "light": {
+    "accent.solid": "#0a64c8",
+    "line.border": "#adadad",
+    "line.control_edge": "#ababab",
+    "line.divider": "#d9d9d9",
+    "line.focus": "#0a64c8",
+    "line.frame": "#ababab",
+    "line.outline": "#adadad",
+    "state.disabled_fill": "#efefef",
+    "state.hover": "#e1ecf8",
+    "state.pressed": "#dce6f2",
+    "state.selected": "#0a64c8",
+    "state.selected_hover": "#0a64c8",
+    "surface.background": "#ededed",
+    "surface.canvas": "#ededed",
+    "surface.chrome": "#ffffff",
+    "surface.control": "#e9e9e9",
+    "surface.panel": "#f0f0f0",
+    "surface.raised": "#ffffff",
+    "surface.sunken": "#ffffff",
+    "text.disabled": "#8a8a8a",
+    "text.faint": "#6a6a6a",
+    "text.muted": "#5a5a5a",
+    "text.normal": "#1a1a1a",
+    "text.on_selected": "#ffffff"
+  }
+}

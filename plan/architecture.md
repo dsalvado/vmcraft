@@ -105,6 +105,8 @@ it over the REST API later.
   Removing never deletes an image a snapshot's spec names.
 - `engine::commands::nics` (HW.3): `vm.nic-add`, `vm.nic-remove`; what an adapter
   connects to is resolved by `network::attachment`, shared with `vm.network`.
+- `ui-egui::look::theme` (UI.10a): the window's own theme (`look/theme.json`, craft's
+  theme format), scoped over the whole window.
 - `ui-egui::settings::processors` and `ui-egui::settings::memory` (UI.9): the
   Processors pane's cores, nesting and counters, and the Memory slider's markers.
   `engine::host_sound` (UI.9) lists this computer's sound devices by running `pactl`.
