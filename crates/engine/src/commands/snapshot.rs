@@ -106,6 +106,9 @@ fn here_or_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<()
 
 pub(super) fn take(engine: &mut Engine, params: &Params) -> Output {
     let (mut bundle, _) = open_repaired(engine, params)?;
+    if let Some(why) = crate::encryption::blocker(bundle.spec()) {
+        return Err(CommandError::Disabled(why.into()));
+    }
     let new = NewSnapshot {
         name: params.text("name").map(str::to_owned),
         description: params.text("description").unwrap_or_default().to_owned(),

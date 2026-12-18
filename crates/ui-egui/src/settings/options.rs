@@ -56,6 +56,8 @@ pub struct OptionsForm {
     pub autologin: String,
     /// The password typed for it (never read back: it is only in the keyring).
     pub password: String,
+    /// Some of the VM's disks are encrypted.
+    pub encrypted: bool,
 }
 
 impl OptionsForm {
@@ -110,6 +112,14 @@ impl OptionsForm {
                 .take(spec_max_account())
                 .collect(),
             password: String::new(),
+            encrypted: spec
+                .get("disks")
+                .and_then(Value::as_array)
+                .is_some_and(|disks| {
+                    disks
+                        .iter()
+                        .any(|disk| disk.get("encrypted").and_then(Value::as_bool) == Some(true))
+                }),
         }
     }
 }
@@ -429,6 +439,53 @@ impl NetworkSettings {
             object.insert("password".into(), json!(form.password));
         }
         Ok(run("vm.autologin", arguments))
+    }
+
+    /// The Encryption pane: encrypt the shut-down VM's disks, or take it off.
+    pub(super) fn encryption_section(
+        &mut self,
+        ui: &mut Ui,
+        changeable: bool,
+    ) -> Option<Result<Outcome, String>> {
+        let mut answer = None;
+        look::section(ui, "Encryption");
+        let encrypted = self.options.encrypted;
+        Text::new(if encrypted {
+            "The VM's disks are encrypted. Their key is in your keyring."
+        } else {
+            "The VM's disks aren't encrypted."
+        })
+        .show(ui);
+        if !changeable {
+            Text::new("Shut the VM down to change this.")
+                .shade(Shade::Muted)
+                .show(ui);
+        }
+        if encrypted {
+            if Button::new("Remove Encryption")
+                .enabled(changeable)
+                .show(ui)
+                .clicked()
+            {
+                answer = Some(self.set_encryption(false));
+            }
+        } else if Button::new("Encrypt")
+            .enabled(changeable)
+            .show(ui)
+            .clicked()
+        {
+            answer = Some(self.set_encryption(true));
+        }
+        Text::new("The disks are encrypted with a random key kept only in your keyring: if it is lost, the disks can't be read. While encrypted, the VM can't be suspended, snapshotted, cloned, made a template or moved. Encrypting takes a while for large disks; it runs as a job.")
+            .shade(Shade::Faint)
+            .show(ui);
+        answer
+    }
+
+    /// What Encrypt (`on`) or Remove Encryption runs.
+    pub fn set_encryption(&self, on: bool) -> Result<Outcome, String> {
+        let id = if on { "vm.encrypt" } else { "vm.decrypt" };
+        Ok(run(id, json!({"bundle": self.target.bundle})))
     }
 
     /// The Advanced pane: the firmware, and where the VM's files are.

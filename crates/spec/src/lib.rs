@@ -370,6 +370,10 @@ pub struct Disk {
     /// is an overlay on that disk's images, which stay in the template's own bundle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<TemplateDisk>,
+    /// The image is encrypted (qcow2 with LUKS, UI.8); the key is only in the OS
+    /// keyring, never in the bundle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
 }
 
 /// A disk of a template, by the template's id and the disk's id: never by host path,

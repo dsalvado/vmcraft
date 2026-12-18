@@ -95,6 +95,11 @@ it over the REST API later.
   stores the password as the LSA secret `DefaultPassword`, sets Winlogon, and deletes
   itself. The password stays on the host only in the keyring (`autologin-password-<id>`,
   removed with the VM).
+- `engine::encryption` (UI.8): an encrypted disk is qcow2 with LUKS (`Disk::encrypted`);
+  the VM's random key is only in the keyring (`disk-key-<id>`) and reaches `qemu-img`
+  and QEMU as a private file (a `secret` object with `file=`), never on a command line.
+  `vm.encrypt`/`vm.decrypt` (`commands::encrypt`) are jobs that save the spec after
+  each disk. `encryption::blocker` refuses what would need plain images.
 - `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
   child that another thread is starting holds a copy of the lock file's descriptor from
   fork to exec, so a lock just let go can look held for a moment.

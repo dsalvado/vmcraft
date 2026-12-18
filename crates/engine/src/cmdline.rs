@@ -93,6 +93,9 @@ pub struct Launch<'a> {
     /// ([`crate::virtiofs`]). With any, the guest's memory is shared memory, which
     /// virtiofsd maps.
     pub virtiofs_sockets: Vec<PathBuf>,
+    /// The key of the VM's encrypted disks ([`crate::encryption`]), a private file in
+    /// its runtime folder, removed once QEMU has read it.
+    pub disk_key: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -685,6 +688,17 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
         Ok(format!("ide.{port}"))
     };
 
+    if spec.disks.iter().any(|disk| disk.encrypted) {
+        let file = launch
+            .disk_key
+            .as_deref()
+            .ok_or(CmdlineError::Internal("no key for the encrypted disks"))?;
+        args.json(
+            "-object",
+            &json!({"qom-type": "secret", "id": crate::encryption::SECRET_ID,
+                    "file": utf8(file)?}),
+        );
+    }
     for (index, disk) in spec.disks.iter().enumerate() {
         let chain = launch
             .disk_chains
@@ -722,6 +736,14 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
                 && let Some(object) = format.as_object_mut()
             {
                 object.insert("detect-zeroes".into(), json!("unmap"));
+            }
+            if disk.encrypted
+                && let Some(object) = format.as_object_mut()
+            {
+                object.insert(
+                    "encrypt".into(),
+                    json!({"format": "luks", "key-secret": crate::encryption::SECRET_ID}),
+                );
             }
             args.json("-blockdev", &file_options);
             args.json("-blockdev", &format);
@@ -955,6 +977,41 @@ mod tests {
         }
     }
 
+    /// An encrypted disk's qcow2 node takes the key secret, whose object reads the key
+    /// file; without a key file the VM doesn't start.
+    #[test]
+    fn encrypted_disks_take_the_key_from_a_file() {
+        let spec = spec_with(|v| v["disks"][0]["encrypted"] = json!(true));
+        let firmware = firmware(false);
+        assert!(qemu_args(&launch_for(&spec, &firmware)).is_err());
+        let mut launch = launch_for(&spec, &firmware);
+        launch.disk_key = Some(PathBuf::from("/run/vm/disk-key"));
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        let objects = json_values(&args, "-object");
+        assert!(objects.iter().any(|o| o["qom-type"] == "secret"
+            && o["id"] == "disk-key"
+            && o["file"] == "/run/vm/disk-key"
+            && o.get("format").is_none()));
+        let blockdevs = json_values(&args, "-blockdev");
+        let qcow2 = blockdevs.iter().find(|b| b["driver"] == "qcow2").unwrap();
+        assert_eq!(
+            qcow2["encrypt"],
+            json!({"format": "luks", "key-secret": "disk-key"})
+        );
+        // Plain disks have neither.
+        let plain = spec_with(|_| {});
+        let args = args_for(&plain, &firmware, Accel::Kvm).unwrap();
+        assert!(
+            !json_values(&args, "-object")
+                .iter()
+                .any(|o| o["qom-type"] == "secret")
+        );
+    }
+
     fn args_for(
         spec: &VmSpec,
         firmware: &Firmware,
@@ -995,6 +1052,7 @@ mod tests {
             incoming: false,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
+            disk_key: None,
         }
     }
 
@@ -1531,6 +1589,7 @@ mod tests {
             incoming: false,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
+            disk_key: None,
         };
         let args: Vec<String> = qemu_args(&launch)
             .unwrap()
@@ -1624,6 +1683,7 @@ mod tests {
             incoming: false,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
+            disk_key: None,
         };
         assert_eq!(
             qemu_args(&launch),

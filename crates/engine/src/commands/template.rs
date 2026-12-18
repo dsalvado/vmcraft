@@ -111,6 +111,9 @@ fn sentence(text: &str) -> String {
 
 fn make(engine: &mut Engine, params: &Params) -> Output {
     let (mut bundle, _) = open_repaired(engine, params)?;
+    if let Some(why) = crate::encryption::blocker(bundle.spec()) {
+        return Err(CommandError::Disabled(why.into()));
+    }
     let flatten = params.flag("flatten").unwrap_or(false);
     let made = make_template(
         &mut bundle,

@@ -64,6 +64,9 @@ fn when_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), S
 
 fn clone(engine: &mut Engine, params: &Params) -> Output {
     let (source, _) = open_repaired(engine, params)?;
+    if let Some(why) = crate::encryption::blocker(source.spec()) {
+        return Err(CommandError::Disabled(why.into()));
+    }
     let name = match params.text("name") {
         Some(name) => name.to_owned(),
         None => default_name(&source.spec().name),

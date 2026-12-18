@@ -162,6 +162,7 @@ pub enum Pane {
     Isolation,
     GuestTools,
     Autologin,
+    Encryption,
     Advanced,
 }
 
@@ -709,7 +710,7 @@ impl NetworkSettings {
                 ),
                 (
                     Pane::Isolation,
-                    Entry::new("lock", "Guest isolation").value(if o.drag_and_drop {
+                    Entry::new("hand", "Guest isolation").value(if o.drag_and_drop {
                         "Drag and drop"
                     } else {
                         "Isolated"
@@ -756,6 +757,14 @@ impl NetworkSettings {
                     ),
                 ));
             }
+            panes.push((
+                Pane::Encryption,
+                Entry::new("lock", "Encryption").value(if self.options.encrypted {
+                    "Encrypted"
+                } else {
+                    "Off"
+                }),
+            ));
             let firmware = match self.options.firmware.as_str() {
                 "bios" => "BIOS",
                 _ => "UEFI",
@@ -1602,6 +1611,7 @@ impl NetworkSettings {
             Pane::Isolation => self.isolation_section(ui),
             Pane::GuestTools => self.guest_tools_section(ui),
             Pane::Autologin => self.autologin_section(ui),
+            Pane::Encryption => self.encryption_section(ui, changeable),
             Pane::Advanced => self.advanced_section(ui, changeable),
         }
     }

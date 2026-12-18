@@ -194,7 +194,7 @@ pub fn commands() -> Vec<Command> {
 
 /// Opens the VM for a change of its hardware: shut down here and elsewhere, and not
 /// suspended (its saved state needs the hardware it was saved with).
-fn open_shut_down(engine: &Engine, params: &Params) -> Result<Bundle, CommandError> {
+pub(super) fn open_shut_down(engine: &Engine, params: &Params) -> Result<Bundle, CommandError> {
     let bundle = open(params)?;
     let id = bundle.spec().id;
     if engine.is_running(&id) {
@@ -292,6 +292,11 @@ fn on_power_off(_engine: &mut Engine, params: &Params) -> Output {
         Some("ask") => PowerOffAction::Ask,
         _ => PowerOffAction::PowerOff,
     };
+    if action == PowerOffAction::Snapshot
+        && let Some(why) = crate::encryption::blocker(bundle.spec())
+    {
+        return Err(CommandError::Disabled(why.into()));
+    }
     change(&mut bundle, |spec| spec.options.on_power_off = action)?;
     Ok(json!({"action": action.as_str()}))
 }
@@ -305,6 +310,11 @@ fn auto_snapshots(_engine: &mut Engine, params: &Params) -> Output {
         (Ok(every_hours), Ok(keep)) => Some(AutoSnapshots { every_hours, keep }),
         _ => return Err(CommandError::BadArguments(vec!["out of range".into()])),
     };
+    if auto.is_some()
+        && let Some(why) = crate::encryption::blocker(bundle.spec())
+    {
+        return Err(CommandError::Disabled(why.into()));
+    }
     change(&mut bundle, |spec| spec.options.auto_snapshots = auto)?;
     Ok(json!({"auto_snapshots": auto}))
 }

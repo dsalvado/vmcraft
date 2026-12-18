@@ -382,3 +382,32 @@ fn a_windows_vm_offers_autologin_while_it_runs() {
         other => panic!("{other:?}"),
     }
 }
+
+/// The Encryption pane offers Encrypt for a shut-down VM, and asks the backend for the
+/// job; an encrypted VM offers Remove Encryption.
+#[test]
+fn the_encryption_pane_offers_encrypt_and_remove() {
+    let dir = TempDir::new().unwrap();
+    let (app, _) = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    act(&app, |s| s.page = OPTIONS, |_| Err("nothing to run".into()));
+    shows(
+        &app,
+        Pane::Encryption,
+        &["Encryption", "The VM's disks aren't encrypted.", "Encrypt"],
+    );
+    let opened = settings(&app);
+    assert!(!opened.options.encrypted);
+    for (on, want) in [(true, "vm.encrypt"), (false, "vm.decrypt")] {
+        match opened.set_encryption(on).unwrap() {
+            Outcome::Run { id, arguments } => {
+                assert_eq!(id, want);
+                assert_eq!(arguments["bundle"], json!(opened.target.bundle));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // A spec saying a disk is encrypted reads as encrypted.
+    let spec = json!({"disks": [{"id": "disk0", "encrypted": true}]});
+    assert!(ui_egui::settings::OptionsForm::read(&spec).encrypted);
+}

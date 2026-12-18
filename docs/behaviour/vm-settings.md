@@ -140,8 +140,10 @@ drag and drop off is done (UI.8).*
 
 "This virtual machine is not encrypted. You can protect this virtual machine's data
 and configuration with a password." An Encrypt… button.
-*vmcraft: planned (UI.8, next): QEMU's own LUKS disk encryption, with the key in the
-OS keyring.*
+*vmcraft: done (UI.8): QEMU's own LUKS disk encryption of a shut-down VM, with a random
+key kept only in the OS keyring, and Remove Encryption. Unlike the reference it uses no
+password of its own; the VM's settings stay readable. While encrypted, Suspend,
+snapshots, clones, templates and moves are refused with the reason shown.*
 
 ### Guest tools
 

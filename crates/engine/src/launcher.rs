@@ -32,6 +32,9 @@ const LOG_TAIL: u64 = 4096;
 pub enum LaunchError {
     #[error(transparent)]
     Bundle(#[from] BundleError),
+    /// The encrypted disks' key couldn't be had.
+    #[error("{0}")]
+    Encryption(String),
     #[error(transparent)]
     Cmdline(#[from] CmdlineError),
     #[error(transparent)]
@@ -455,6 +458,19 @@ fn launch(
         }
     }
 
+    // Encrypted disks: their key from the keyring, in a private file QEMU reads at its
+    // start, removed when this function returns (QEMU has read it by then) or fails.
+    let disk_key = if crate::encryption::encrypted(spec) {
+        let key = crate::encryption::key(host, spec).map_err(LaunchError::Encryption)?;
+        let path = runtime_dir.join(crate::encryption::KEY_FILE);
+        let _ = std::fs::remove_file(&path);
+        crate::encryption::write_key_file(&path, &key).map_err(|e| io(&path, &e))?;
+        Some(path)
+    } else {
+        None
+    };
+    let _key_guard = RemoveOnDrop(disk_key.clone());
+
     // A linked clone's chains go on into its template's bundle.
     let disk_chains = crate::linked::full_chains(bundle, &host.library)?;
     let disk_ssd: Vec<bool> = spec
@@ -502,6 +518,7 @@ fn launch(
         incoming,
         boot_menu_wait: to_firmware.then_some(if uefi { UEFI_MENU_WAIT } else { BIOS_MENU_WAIT }),
         virtiofs_sockets,
+        disk_key,
     })?;
 
     // The run's own log in the VM's folder, opened before QEMU starts so a start that

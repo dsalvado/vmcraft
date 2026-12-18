@@ -18,6 +18,7 @@ mod catalog;
 mod cdrom;
 mod clone;
 mod devices;
+mod encrypt;
 mod hardware;
 mod host;
 mod jobs;
@@ -135,6 +136,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(organize::commands());
     commands.extend(machine::commands());
     commands.extend(options::commands());
+    commands.extend(encrypt::commands());
     commands.extend(screen::commands());
     commands.extend(snapshot::commands());
     commands.extend(template::commands());

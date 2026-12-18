@@ -7,13 +7,6 @@ use super::vm::planned;
 
 pub fn commands() -> Vec<Command> {
     vec![
-        // UI.8: Settings › Options.
-        planned(
-            "vm.encrypt",
-            "Encrypt",
-            "Encrypts the VM's disks (QEMU's LUKS), with the key in the OS keyring.",
-            "UI.8",
-        ),
         // UI.9: Settings › Hardware extras.
         planned(
             "vm.disk-compact",

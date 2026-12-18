@@ -195,6 +195,7 @@ fn forget_secrets(engine: &Engine, id: &uuid::Uuid) -> Result<(), String> {
         password,
         key,
         crate::autologin::secret_name(id),
+        crate::encryption::secret_name(id),
     ] {
         store.remove(&name).map_err(|e| e.to_string())?;
     }

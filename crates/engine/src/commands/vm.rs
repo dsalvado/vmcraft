@@ -708,6 +708,12 @@ fn when_suspendable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(
 /// saved, the VM carries on running as if nothing happened.
 fn suspend(engine: &mut Engine, params: &Params) -> Output {
     let bundle = open(params)?;
+    if crate::encryption::encrypted(bundle.spec()) {
+        return Err(CommandError::Disabled(
+            "Can't be suspended: the VM's disks are encrypted, and its saved memory wouldn't be."
+                .into(),
+        ));
+    }
     let id = bundle.spec().id;
     let qemu = engine
         .host
@@ -953,6 +959,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             discard: true,
             boot_order: Some(1),
             base: None,
+            encrypted: false,
         });
     }
     let spec = VmSpec {

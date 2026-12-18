@@ -106,6 +106,9 @@ fn when_moved(_: &Engine, arguments: &Map<String, Value>) -> Result<(), String> 
 
 fn move_vm(engine: &mut Engine, params: &Params) -> Output {
     let (bundle, _) = open_repaired(engine, params)?;
+    if let Some(why) = crate::encryption::blocker(bundle.spec()) {
+        return Err(CommandError::Disabled(why.into()));
+    }
     let folder = params
         .path("folder")
         .ok_or_else(|| CommandError::Failed("folder is required".into()))?;

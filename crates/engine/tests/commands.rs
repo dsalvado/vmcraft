@@ -1550,3 +1550,35 @@ fn autologin_says_what_it_needs() {
         "nothing recorded: {spec}"
     );
 }
+
+/// Encrypting is refused, with why, for a VM without disks or with automatic snapshots
+/// on, and removing it for a VM that isn't encrypted; nothing is kept in the keyring.
+#[test]
+fn encrypting_says_what_it_needs() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    engine.host.secrets = engine::host::Secrets::Folder(dir.path().join("secrets"));
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = args(json!({"bundle": bundle.to_str().unwrap()}));
+    let why = |result: Result<Value, CommandError>| match result {
+        Err(CommandError::Disabled(why)) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let none = why(registry.run(&mut engine, "vm.encrypt", &on));
+    assert!(none.contains("no disks"), "{none}");
+    let mut auto = on.clone();
+    auto.extend(args(json!({"every-hours": 4})));
+    registry
+        .run(&mut engine, "vm.auto-snapshots", &auto)
+        .unwrap();
+    let busy = why(registry.run(&mut engine, "vm.encrypt", &on));
+    assert!(busy.contains("automatic snapshots"), "{busy}");
+    let plain = why(registry.run(&mut engine, "vm.decrypt", &on));
+    assert!(plain.contains("aren't encrypted"), "{plain}");
+    let secrets = dir.path().join("secrets");
+    assert!(
+        !secrets.exists() || std::fs::read_dir(&secrets).unwrap().next().is_none(),
+        "no key kept"
+    );
+}
