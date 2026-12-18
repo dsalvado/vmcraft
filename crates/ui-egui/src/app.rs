@@ -1097,6 +1097,14 @@ impl Vmcraft {
                     && let Some(picker) = &mut self.picker
                 {
                     match purpose {
+                        PickFor::DiskImage => picker.ask(
+                            purpose,
+                            "Disk Image",
+                            Pick::File {
+                                filter: "Disk images",
+                                extensions: &["qcow2", "img", "raw"],
+                            },
+                        ),
                         PickFor::CdromImage => picker.ask(
                             purpose,
                             "Disc Image",
@@ -1675,8 +1683,14 @@ impl Vmcraft {
                     (PickFor::ShareFolder, Some(Open::Settings(settings))) => {
                         settings.picked_share_folder(&path);
                     }
+                    (PickFor::CdromImage, Some(Open::Settings(settings))) if settings.adding => {
+                        settings.picked_add_image(&path);
+                    }
                     (PickFor::CdromImage, Some(Open::Settings(settings))) => {
                         settings.picked_cdrom_image(&path);
+                    }
+                    (PickFor::DiskImage, Some(Open::Settings(settings))) => {
+                        settings.picked_add_image(&path);
                     }
                     (PickFor::BarImage, _) => self.bar_picked(&path),
                     (PickFor::MoveFolder, _) => self.move_to(&path),

@@ -105,6 +105,9 @@ it over the REST API later.
   Removing never deletes an image a snapshot's spec names.
 - `engine::commands::nics` (HW.3): `vm.nic-add`, `vm.nic-remove`; what an adapter
   connects to is resolved by `network::attachment`, shared with `vm.network`.
+- `ui-egui::settings::devices` (HW.5): Settings › Hardware's Add Hardware pane, Remove,
+  and each disk's pane (Expand, Remove Disk); they only run `vm.disk-*`, `vm.cdrom-*` and
+  `vm.nic-*`.
 - `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
   child that another thread is starting holds a copy of the lock file's descriptor from
   fork to exec, so a lock just let go can look held for a moment.

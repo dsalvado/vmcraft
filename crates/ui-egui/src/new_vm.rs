@@ -424,6 +424,7 @@ impl NewVmForm {
             PickFor::OpenBundle
             | PickFor::ShareFolder
             | PickFor::CdromImage
+            | PickFor::DiskImage
             | PickFor::BarImage
             | PickFor::MoveFolder
             | PickFor::ImportSource

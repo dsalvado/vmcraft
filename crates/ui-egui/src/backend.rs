@@ -88,6 +88,8 @@ pub enum PickFor {
     ShareFolder,
     /// VM Settings' disc image for a CD/DVD drive.
     CdromImage,
+    /// VM Settings' Add Hardware: a disk image to copy.
+    DiskImage,
     /// The console's device bar: a disc image for a CD/DVD drive.
     BarImage,
     /// Move to Another Host: the folder the package goes to.

@@ -343,7 +343,7 @@ change the ISO, add a disk and add adapters; done after M7, before M8.
 | HW.2 | Disks: `vm.disk-add` (a new qcow2 of a size, or a copy of an existing image; bus; Report as SSD and discard) and `vm.disk-remove` (keeping or deleting the file) while shut down; `vm.disk-grow`. Snapshots and linked clones are respected (no removing a disk a snapshot needs). Done 18 Dec 2026 (as `vm.disk-grow`, "Expand Disk"; the frozen images of snapshots always stay; encrypted VMs' new disks encrypted; real tests with snapshots and encryption). | M1 |
 | HW.3 | Network adapters: `vm.nic-add` (model, MAC made or given, network: its own NAT, a host-only, NAT, bridged or private network) and `vm.nic-remove`, while shut down. Done 18 Dec 2026 (a VM with added adapters starts on real QEMU). | M2 |
 | HW.4 | Memory and processors: `vm.set-memory` and `vm.set-cpus` (and CPU model) while shut down, checked against the host. Done 16 Dec 2026, ahead of M7 (Settings' Memory and Processors panes too). | M0 |
-| HW.5 | Settings › Hardware: Add and Remove in the device list, a pane for each new device kind, the CD/DVD's Browse, and the summary's device list following. Real tests. | HW.1 to HW.4 |
+| HW.5 | Settings › Hardware: Add and Remove in the device list, a pane for each new device kind, the CD/DVD's Browse, and the summary's device list following. Real tests. Done 18 Dec 2026 (UI tests over a real engine add a CD/DVD drive and an adapter and remove the adapter; a real test adds, expands and removes a disk with qemu-img). | HW.1 to HW.4 |
 
 ## Interface from the behaviour notes (decided 17 Dec 2026)
 

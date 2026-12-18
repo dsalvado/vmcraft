@@ -35,7 +35,9 @@ use crate::dialogs::{Outcome, Target};
 use crate::hardware::Device;
 use crate::look::{self, Entry};
 
+mod devices;
 mod options;
+pub use devices::{AddForm, DiskRow};
 pub use options::OptionsForm;
 
 /// The longest text kept from a backend answer.
@@ -149,6 +151,10 @@ pub enum Pane {
     Adapter(usize),
     /// A CD/DVD drive, by index among the drives.
     Cdrom(usize),
+    /// A hard disk, by index among the disks (HW.5).
+    Disk(usize),
+    /// Add Hardware (HW.5).
+    Add,
     Usb,
     Sound,
     Display,
@@ -270,6 +276,13 @@ pub struct NetworkSettings {
     /// The VM's options as it has them, and as the Options panes' fields say.
     pub options: OptionsForm,
     pub options_wanted: OptionsForm,
+    /// The VM's disks, Expand's size, and whether Remove deletes the image (HW.5).
+    pub disks: Vec<DiskRow>,
+    pub grow_text: String,
+    pub delete_image: bool,
+    /// Add Hardware is listed and shown, with its fields.
+    pub adding: bool,
+    pub add: AddForm,
     /// Browse was pressed: for a folder to share, or a disc image.
     browse: Option<crate::backend::PickFor>,
     open: bool,
@@ -607,6 +620,11 @@ impl NetworkSettings {
         let devices = crate::hardware::devices(&info);
         Self {
             devices,
+            disks: devices::disks(&info),
+            grow_text: String::new(),
+            delete_image: false,
+            adding: false,
+            add: AddForm::default(),
             options_wanted: options.clone(),
             options,
             entry: 0,
@@ -777,7 +795,9 @@ impl NetworkSettings {
         }
         let mut adapter = 0;
         let mut cdrom = 0;
-        self.devices
+        let mut disk = 0;
+        let mut panes: Vec<(Pane, Entry)> = self
+            .devices
             .iter()
             .enumerate()
             .map(|(at, device)| {
@@ -795,6 +815,10 @@ impl NetworkSettings {
                     "layers" => Pane::Memory,
                     "gauge" => Pane::Processors,
                     "monitor" => Pane::Display,
+                    "drive" => {
+                        disk += 1;
+                        Pane::Disk(disk - 1)
+                    }
                     _ => Pane::Readout(at),
                 };
                 (
@@ -802,7 +826,11 @@ impl NetworkSettings {
                     Entry::new(device.icon, device.label.clone()).value(device.value.clone()),
                 )
             })
-            .collect()
+            .collect();
+        if self.adding {
+            panes.push((Pane::Add, Entry::new("plus", "Add Hardware").value("New")));
+        }
+        panes
     }
 
     /// The pane of the entry shown.
@@ -1591,6 +1619,8 @@ impl NetworkSettings {
             }
             Pane::Adapter(_) => self.network_pane(ui, changeable, saved, current),
             Pane::Cdrom(at) => self.cdrom_section(ui, at),
+            Pane::Disk(at) => self.disk_section(ui, at, changeable),
+            Pane::Add => self.add_section(ui, changeable),
             Pane::Memory => self.memory_section(ui, changeable),
             Pane::Processors => self.processors_section(ui, changeable),
             Pane::Usb => self.usb_section(ui),
@@ -1778,7 +1808,14 @@ impl NetworkSettings {
                             } else {
                                 "Devices"
                             };
-                            picked_entry = look::pick_list(ui, name, &entries, self.entry);
+                            Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+                                picked_entry = look::pick_list(ui, name, &entries, self.entry);
+                                if self.page == HARDWARE
+                                    && let Some(asked) = self.list_buttons(ui, changeable)
+                                {
+                                    answer.get_or_insert(asked);
+                                }
+                            });
                             Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
                                 if let Some(asked) = self.pane_ui(
                                     ui,

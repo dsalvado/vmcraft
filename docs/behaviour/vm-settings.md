@@ -5,8 +5,9 @@ tab has a list on the left with two columns (name and summary) and the selected 
 pane on the right, in boxed groups with titles. Along the bottom: OK, Cancel and Help.
 Under the Hardware list: Add… and Remove (Remove is greyed out for devices that can't
 be removed, such as memory and processors).
-*vmcraft: the dialog, both pages and the two-column list are done. Add and Remove are
-planned (HW.5).*
+*vmcraft: the dialog, both pages and the two-column list are done, and so are Add
+Hardware… and Remove (HW.5), greyed out unless the VM is shut down. Remove works on hard
+disks, CD/DVD drives and network adapters.*
 
 ## Hardware
 
@@ -34,8 +35,8 @@ The disk's file (read only), its current size, the host's free space and its max
 size, whether space is preallocated and whether it is split into several files.
 Utilities: Defragment, Expand… (grow the disk), Compact (give unused space back).
 Advanced… (the bus and the disk mode).
-*vmcraft: adding, removing and expanding disks are done in the engine (HW.2); the pane's
-buttons come with HW.5. Report as SSD and discard are vmcraft extras. Compact is planned
+*vmcraft: done (HW.2 and HW.5): each disk has a pane with its image, size, Expand (a new
+size in GiB, never smaller) and Remove Disk, with a choice to delete the image too. Report as SSD and discard are vmcraft extras. Compact is planned
 (UI.9); Defragment has no QEMU counterpart.*
 
 ### CD/DVD
@@ -55,7 +56,7 @@ shared with the host), Custom (a specific virtual network from a list), or a LAN
 segment (from a list). Buttons: LAN Segments… and Advanced… (MAC address, bandwidth).
 *vmcraft: done, with vmcraft's own modes (the VM's own NAT, shared NAT, host-only,
 bridged, private networks) and port forwards; adding and removing adapters is done in the
-engine (HW.3), with the buttons in HW.5. Connect at power on is planned (UI.9) (vmcraft plugs every adapter in at
+engine (HW.3) and from Settings (HW.5). Connect at power on is planned (UI.9) (vmcraft plugs every adapter in at
 start; the device bar pulls cables).*
 
 ### USB controller
@@ -85,7 +86,9 @@ A small wizard: "What type of hardware do you want to install?" A list of types 
 icons on the left and an explanation on the right ("Add a hard disk."): hard disk,
 CD/DVD drive, floppy drive, network adapter, USB controller, sound card, parallel port,
 serial port, generic SCSI device, trusted platform module. Back, Next and Cancel.
-*vmcraft: planned (HW.5) for disks, CD/DVD drives and network adapters. Floppy,
+*vmcraft: done (HW.5) as an Add Hardware pane in the list rather than a wizard: a choice
+of hard disk (a new size or an image to copy, and the bus), CD/DVD drive (an optional
+image) or network adapter (what it connects to). Floppy,
 parallel and generic SCSI are left out; vmcraft's serial port and TPM are set at
 creation.*
 
