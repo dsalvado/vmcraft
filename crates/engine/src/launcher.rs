@@ -194,6 +194,8 @@ pub struct RunningVm {
     /// The Hyper-V enlightenment set it started with ([`cmdline::HYPERV_SET`]), which
     /// a saved state records.
     hyperv: u32,
+    /// How QEMU does each disk's I/O, by disk id: a snapshot's overlay gets the same.
+    disk_io: Vec<(String, cmdline::DiskIo)>,
     /// The adapters whose cable is pulled out ([`RunningVm::set_link`]), by id.
     links_down: Vec<String>,
     /// The VM's own log for this run ([`crate::vm_log`]); `Drop` writes its end.
@@ -496,6 +498,12 @@ fn launch(
                 .unwrap_or(false),
         })
         .collect();
+    let disk_io = vec![
+        cmdline::DiskIo {
+            io_uring: host.io_uring,
+        };
+        spec.disks.len()
+    ];
     let chosen_firmware = firmware;
     let ssd_reported = disk_ssd.clone();
     let accel = host.accel_for(spec.arch);
@@ -505,6 +513,7 @@ fn launch(
         spec,
         disk_chains,
         disk_ssd,
+        disk_io: disk_io.clone(),
         firmware,
         uefi_vars,
         tpm_socket: spec.tpm.then(|| tpm_socket.clone()),
@@ -635,6 +644,12 @@ fn launch(
         usb: Vec::new(),
         accel,
         hyperv,
+        disk_io: spec
+            .disks
+            .iter()
+            .map(|disk| disk.id.clone())
+            .zip(disk_io)
+            .collect(),
         links_down: Vec::new(),
         stopping: false,
         runtime_dir,
@@ -1067,6 +1082,15 @@ impl RunningVm {
     /// state saved now records it.
     pub fn hyperv(&self) -> u32 {
         self.hyperv
+    }
+
+    /// How QEMU does disk `id`'s I/O ([`cmdline::DiskIo`]).
+    pub fn disk_io(&self, id: &str) -> cmdline::DiskIo {
+        self.disk_io
+            .iter()
+            .find(|(disk, _)| disk == id)
+            .map(|(_, io)| *io)
+            .unwrap_or_default()
     }
 
     /// Plugs adapter `nic`'s cable in (`up`) or pulls it out (QMP `set_link`): the guest

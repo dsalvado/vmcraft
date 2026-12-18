@@ -359,13 +359,17 @@ fn switch_paused(
         };
         let node = format!("d{index}s{short}");
         let discard = if disk.discard { "unmap" } else { "ignore" };
+        let mut file = json!({"driver": "file", "node-name": format!("{node}f"),
+                              "filename": utf8(&bundle.path_of(&disk.file))?,
+                              "discard": discard});
+        vm.disk_io(&disk.id).apply(&mut file);
         let mut options = json!({
             "driver": "qcow2",
             "node-name": node,
-            "file": {"driver": "file", "node-name": format!("{node}f"),
-                     "filename": utf8(&bundle.path_of(&disk.file))?, "discard": discard},
+            "file": file,
             "backing": null,
             "discard": discard,
+            "l2-cache-size": crate::cmdline::L2_CACHE_BYTES,
         });
         if disk.discard
             && let Some(object) = options.as_object_mut()

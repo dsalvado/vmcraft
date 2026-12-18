@@ -433,7 +433,14 @@ fn a_running_snapshot_moves_every_disk_onto_its_overlay() {
         map.as_array()
             .unwrap()
             .iter()
-            .any(|extent| extent["start"] == 0 && extent["data"] == true && extent["depth"] == 0)
+            // New disks have their metadata preallocated: their clusters are there but
+            // read as zeros, so only data that isn't zeros counts.
+            .any(|extent| {
+                extent["start"] == 0
+                    && extent["data"] == true
+                    && extent["zero"] == false
+                    && extent["depth"] == 0
+            })
     };
     let bundle = Bundle::open(bundle.root()).unwrap();
     let chain = bundle.disk_chains().unwrap()[0].clone();

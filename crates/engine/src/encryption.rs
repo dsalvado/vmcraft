@@ -231,7 +231,7 @@ pub fn create(qemu_img: &Path, key_file: &Path, file: &Path, size: u64) -> Resul
         .arg(secret_object(key_file)?)
         .args([
             "-o",
-            &format!("cluster_size=65536,lazy_refcounts=on,encrypt.format=luks,encrypt.key-secret={SECRET_ID}"),
+            &format!("cluster_size=65536,lazy_refcounts=on,preallocation=metadata,encrypt.format=luks,encrypt.key-secret={SECRET_ID}"),
         ])
         .arg(file)
         .arg(size.to_string()))

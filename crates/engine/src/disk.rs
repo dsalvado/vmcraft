@@ -362,7 +362,7 @@ pub fn create_disk(qemu_img: &Path, file: &Path, size_bytes: u64) -> Result<(), 
             "-f",
             "qcow2",
             "-o",
-            "cluster_size=65536,lazy_refcounts=on",
+            "cluster_size=65536,lazy_refcounts=on,preallocation=metadata",
         ])
         .arg(file)
         .arg(size.to_string())

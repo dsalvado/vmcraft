@@ -43,6 +43,8 @@ pub struct Launch<'a> {
     pub disk_chains: Vec<Vec<PathBuf>>,
     /// Whether each disk is reported to the guest as an SSD, in spec order.
     pub disk_ssd: Vec<bool>,
+    /// How QEMU reads and writes each disk's images, in spec order ([`DiskIo`]).
+    pub disk_io: Vec<DiskIo>,
     /// The firmware, for UEFI VMs.
     pub firmware: Option<&'a Firmware>,
     /// The VM's own UEFI variables file, for UEFI VMs.
@@ -286,6 +288,39 @@ pub const CLIPBOARD_PORT: &str = "com.redhat.spice.0";
 /// The QEMU node name of the disk at `index` in the spec, as the VM starts. Node names
 /// are made from the disk's place, not its id: QEMU allows 31 characters and a disk id
 /// may have 32. The device keeps the id.
+/// How QEMU reads and writes a disk's image files (PERF.2): with io_uring where this
+/// QEMU and kernel have it, else with QEMU's thread pool. Either way through the
+/// host's page cache (QEMU's default, which honours the guest's flushes): measured
+/// against direct I/O (`cache.direct`) on the same guest, it was faster at every test,
+/// so direct I/O is not the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DiskIo {
+    /// QEMU and the kernel can use io_uring ([`crate::host::Host::io_uring`]).
+    pub io_uring: bool,
+}
+
+impl DiskIo {
+    /// The `file` node's options for this way of doing I/O, merged into `options`.
+    pub fn apply(self, options: &mut Value) {
+        if self.io_uring
+            && let Some(object) = options.as_object_mut()
+        {
+            object.insert("aio".into(), json!("io_uring"));
+        }
+    }
+}
+
+/// The L2 table cache of a disk's own image: 128 MiB maps a 1 TiB disk of 64 KiB
+/// clusters whole, so random reads never wait for the table. QEMU keeps only what
+/// the image needs (32 MiB by default, a 256 GiB disk's).
+pub const L2_CACHE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// The I/O thread of a virtio disk or of the SCSI controller, by its device's node:
+/// the disk's work leaves QEMU's main thread.
+pub fn iothread_id(node: &str) -> String {
+    format!("io-{node}")
+}
+
 pub fn disk_node(index: usize) -> String {
     format!("d{index}")
 }
@@ -790,9 +825,11 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
     // drive of Linux and BSD guests.
     let needs_scsi = spec.disks.iter().any(|d| d.bus == DiskBus::VirtioScsi) || tools_on_scsi(spec);
     if needs_scsi {
+        let iothread = iothread_id("scsi0");
+        args.json("-object", &json!({"qom-type": "iothread", "id": iothread}));
         args.json(
             "-device",
-            &json!({"driver": "virtio-scsi-pci", "id": "scsi0"}),
+            &json!({"driver": "virtio-scsi-pci", "id": "scsi0", "iothread": iothread}),
         );
     }
     let mut sata_port = 0_usize;
@@ -830,6 +867,7 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
             .filter(|chain| !chain.is_empty())
             .ok_or(CmdlineError::Internal("missing disk file"))?;
         let ssd = launch.disk_ssd.get(index).copied().unwrap_or(false);
+        let io = launch.disk_io.get(index).copied().unwrap_or_default();
         let node = disk_node(index);
         let discard = if disk.discard { "unmap" } else { "ignore" };
         // From the base up, so each layer's backing node already exists. Every layer
@@ -844,6 +882,7 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
             let file_node = format!("{name}f");
             let mut file_options =
                 json!({"driver": "file", "node-name": file_node, "filename": utf8(file)?});
+            io.apply(&mut file_options);
             let mut format = json!({"driver": "qcow2", "node-name": name, "file": file_node,
                                     "backing": below});
             for options in [&mut file_options, &mut format] {
@@ -856,10 +895,12 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
                 }
             }
             if layer == 0
-                && disk.discard
                 && let Some(object) = format.as_object_mut()
             {
-                object.insert("detect-zeroes".into(), json!("unmap"));
+                object.insert("l2-cache-size".into(), json!(L2_CACHE_BYTES));
+                if disk.discard {
+                    object.insert("detect-zeroes".into(), json!("unmap"));
+                }
             }
             if disk.encrypted
                 && let Some(object) = format.as_object_mut()
@@ -880,7 +921,11 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
             DiskBus::VirtioScsi => {
                 json!({"driver": "scsi-hd", "bus": "scsi0.0", "drive": node, "id": id})
             }
-            DiskBus::VirtioBlk => json!({"driver": "virtio-blk-pci", "drive": node, "id": id}),
+            DiskBus::VirtioBlk => {
+                let iothread = iothread_id(node);
+                args.json("-object", &json!({"qom-type": "iothread", "id": iothread}));
+                json!({"driver": "virtio-blk-pci", "drive": node, "id": id, "iothread": iothread})
+            }
             DiskBus::Nvme => json!({"driver": "nvme", "drive": node, "id": id, "serial": id}),
             DiskBus::Sata => json!({"driver": "ide-hd", "bus": next_sata(&disk.id)?,
                                     "drive": node, "id": id}),
@@ -1162,6 +1207,7 @@ mod tests {
                 .map(|d| vec![PathBuf::from(format!("/vms/My, VM.vmcraft/{}", d.file))])
                 .collect(),
             disk_ssd: vec![true; spec.disks.len()],
+            disk_io: vec![DiskIo { io_uring: true }; spec.disks.len()],
             firmware: Some(firmware),
             uefi_vars: Some("/vms/My, VM.vmcraft/nvram/uefi-vars.fd".into()),
             tpm_socket: Some("/run/vm,1/swtpm.sock".into()),
@@ -1223,8 +1269,8 @@ mod tests {
             .map(|s| s.into_string().unwrap())
             .collect();
         assert_eq!(
-            values(&args, "-object"),
-            ["memory-backend-memfd,id=shared_mem,size=8192M,share=on"]
+            values(&args, "-object")[0],
+            "memory-backend-memfd,id=shared_mem,size=8192M,share=on"
         );
         assert!(values(&args, "-machine")[0].contains(",memory-backend=shared_mem"));
         let chardevs = values(&args, "-chardev");
@@ -1240,7 +1286,11 @@ mod tests {
 
         // Without shared folders, ordinary memory.
         let plain = args_for(&spec_with(|_| {}), &fw, Accel::Kvm).unwrap();
-        assert!(values(&plain, "-object").is_empty());
+        assert!(
+            !values(&plain, "-object")
+                .iter()
+                .any(|o| o.contains("memory-backend"))
+        );
         assert!(!values(&plain, "-machine")[0].contains("memory-backend"));
     }
 
@@ -1820,6 +1870,63 @@ mod tests {
     }
 
     #[test]
+    fn disks_get_io_uring_io_threads_and_a_large_l2_cache() {
+        let spec = spec_with(|v| {
+            v["disks"][0]["bus"] = json!("virtio-blk");
+        });
+        let fw = firmware(true);
+        let mut launch = launch_for(&spec, &fw);
+        let strings = |launch: &Launch<'_>| -> Vec<String> {
+            qemu_args(launch)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect()
+        };
+        let args = strings(&launch);
+        let blockdevs = json_values(&args, "-blockdev");
+        let file = blockdevs.iter().find(|b| b["node-name"] == "d0f").unwrap();
+        assert_eq!(file["aio"], "io_uring");
+        assert!(file.get("cache").is_none(), "through the host's page cache");
+        let qcow2 = blockdevs.iter().find(|b| b["node-name"] == "d0").unwrap();
+        assert_eq!(qcow2["l2-cache-size"], L2_CACHE_BYTES);
+        let objects = json_values(&args, "-object");
+        assert!(
+            objects
+                .iter()
+                .any(|o| o["qom-type"] == "iothread" && o["id"] == "io-d0")
+        );
+        let devices = json_values(&args, "-device");
+        let disk = devices
+            .iter()
+            .find(|d| d["driver"] == "virtio-blk-pci")
+            .unwrap();
+        assert_eq!(disk["iothread"], "io-d0");
+
+        // Without io_uring, QEMU's threads.
+        launch.disk_io = vec![DiskIo::default()];
+        let args = strings(&launch);
+        let blockdevs = json_values(&args, "-blockdev");
+        let file = blockdevs.iter().find(|b| b["node-name"] == "d0f").unwrap();
+        assert!(file.get("aio").is_none() && file.get("cache").is_none());
+
+        // SCSI disks share their controller's I/O thread.
+        let scsi = spec_with(|v| v["disks"][0]["bus"] = json!("virtio-scsi"));
+        let args = strings(&launch_for(&scsi, &fw));
+        let devices = json_values(&args, "-device");
+        let controller = devices
+            .iter()
+            .find(|d| d["driver"] == "virtio-scsi-pci")
+            .unwrap();
+        assert_eq!(controller["iothread"], "io-scsi0");
+        assert!(
+            json_values(&args, "-object")
+                .iter()
+                .any(|o| o["id"] == "io-scsi0")
+        );
+    }
+
+    #[test]
     fn disks_follow_trim_and_ssd_settings() {
         let spec = spec_with(|v| {
             v["disks"][0]["discard"] = json!(false);
@@ -1851,6 +1958,7 @@ mod tests {
                 "/vm/disks/disk0.qcow2".into(),
             ]],
             disk_ssd: vec![false],
+            disk_io: Vec::new(),
             firmware: Some(&uefi),
             uefi_vars: Some("/vm/nvram/uefi-vars.fd".into()),
             tpm_socket: Some("/run/swtpm.sock".into()),
@@ -1947,6 +2055,7 @@ mod tests {
             spec: &spec,
             disk_chains: vec![Vec::new()],
             disk_ssd: vec![false],
+            disk_io: Vec::new(),
             firmware: Some(&uefi),
             uefi_vars: Some("/vm/nvram/uefi-vars.fd".into()),
             tpm_socket: Some("/run/swtpm.sock".into()),

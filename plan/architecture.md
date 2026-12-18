@@ -933,7 +933,16 @@ first with `backing: null`, every layer under the VM's own image read-only, and 
 layer's `backing` naming the node below. QEMU therefore never opens a file named inside
 a qcow2 header, even if one changes after `verify_files`; linked clones (M1.8) rely on
 this for bases outside the bundle. Node names come from the disk's place (`d0`, `d0f`,
-`d0b1`, ...), within QEMU's 31-character limit; devices keep the disk's id. QEMU runs under
+`d0b1`, ...), within QEMU's 31-character limit; devices keep the disk's id. Disk I/O
+(PERF.2, `cmdline::DiskIo`): every image file is read and written with `aio=io_uring`
+when `qemu-img` could open a file that way at host detection (`host::has_io_uring`),
+else with QEMU's thread pool, always through the host's page cache (direct I/O was
+measured slower and is not used); each virtio-blk disk has an I/O thread of its own
+(`io-d0`, ...) and the SCSI controller one for its disks and drives (`io-scsi0`); the
+VM's own image gets a 128 MiB L2 cache (`cmdline::L2_CACHE_BYTES`, which QEMU trims to
+what the image needs); a snapshot's overlay, added while the VM runs, gets the same
+options (`RunningVm::disk_io`). New empty disks are made with metadata preallocation.
+QEMU runs under
 `-sandbox` (seccomp: no spawning, no privilege changes), with its display as described in
 "Console" below. Bridged,
 host-only and private networks are refused until M2; NAT uses QEMU's user networking

@@ -21,6 +21,9 @@ pub struct Host {
     /// Debian and Ubuntu it comes in `qemu-system-modules-opengl`; without it VMs run
     /// headless.
     pub dbus_display: bool,
+    /// Whether QEMU can do disk I/O with io_uring ([`has_io_uring`]); else it uses its
+    /// thread pool.
+    pub io_uring: bool,
     /// Where QEMU plays the guests' sound: the sound server this user runs, when QEMU
     /// can talk to it.
     pub audio: Audio,
@@ -111,6 +114,9 @@ impl Host {
         Self {
             qemu_version: qemu_x86_64.as_deref().and_then(qemu_version),
             dbus_display: qemu_x86_64.as_deref().is_some_and(has_dbus_display),
+            io_uring: find_program("qemu-img")
+                .as_deref()
+                .is_some_and(has_io_uring),
             audio: qemu_x86_64.as_deref().map_or(Audio::None, |program| {
                 pick_audio(
                     &audio_drivers(program),
@@ -200,6 +206,7 @@ impl Host {
             qemu_img: None,
             qemu_version: None,
             dbus_display: false,
+            io_uring: false,
             audio: Audio::None,
             swtpm: None,
             virtiofsd: None,
@@ -481,6 +488,25 @@ pub fn is_on_ssd(file: &Path) -> Option<bool> {
 #[cfg(not(target_os = "linux"))]
 pub fn is_on_ssd(_file: &Path) -> Option<bool> {
     None
+}
+
+/// Whether `qemu_img`'s block layer, and the kernel under it, can do I/O with
+/// io_uring: it opens the program's own file that way, read-only. QEMU and qemu-img
+/// come from one build, so QEMU can too.
+pub fn has_io_uring(qemu_img: &Path) -> bool {
+    let Some(file) = qemu_img.to_str() else {
+        return false;
+    };
+    if file.contains(',') {
+        return false;
+    }
+    Command::new(qemu_img)
+        .args(["info", "-U", "--image-opts"])
+        .arg(format!(
+            "driver=raw,file.driver=file,file.filename={file},file.aio=io_uring"
+        ))
+        .output()
+        .is_ok_and(|output| output.status.success())
 }
 
 /// Linux's encoding of a device number into major and minor.
