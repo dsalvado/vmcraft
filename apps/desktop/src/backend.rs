@@ -180,6 +180,13 @@ impl ui_egui::backend::PathPicker for NativePicker {
             ui_egui::backend::Pick::File { filter, extensions } => {
                 FileDialog::open().filter(filter, extensions)
             }
+            ui_egui::backend::Pick::Save {
+                filter,
+                extensions,
+                name,
+            } => FileDialog::save()
+                .filter(filter, extensions)
+                .file_name(name),
         };
         self.dialogs.ask(dialog.title(title), purpose);
     }

@@ -1009,6 +1009,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         shared_folders: Vec::new(),
         usb: Vec::new(),
         description: String::new(),
+        tools_reminder_off: false,
     };
 
     // The folder is made when missing, such as the New VM form's default (~/vmcraft).

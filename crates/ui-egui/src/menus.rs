@@ -123,6 +123,7 @@ pub const TOOLBAR: &[&[&str]] = &[
     &["vm.power-on", "vm.suspend", "vm.shut-down", "vm.restart"],
     &["vm.snapshot", "vm.revert-current", "vm.snapshot-manager"],
     &["vm.connect", "vm.console", "vm.settings"],
+    &["view.thumbnail-bar", "view.stretch-free"],
 ];
 
 /// The Home tab's buttons.
@@ -155,8 +156,11 @@ pub const CONSOLE: &[&str] = &[
     "view.summary",
     "view.full-screen-console",
     "view.fit-console",
+    "view.stretch-free",
     "view.autofit-guest",
     "vm.send-ctrl-alt-del",
+    "vm.grab-input",
+    "vm.screenshot",
     "vm.snapshot",
     "vm.serial-console",
     "vm.shut-down",

@@ -427,7 +427,8 @@ impl NewVmForm {
             | PickFor::BarImage
             | PickFor::MoveFolder
             | PickFor::ImportSource
-            | PickFor::ImportDestination => {}
+            | PickFor::ImportDestination
+            | PickFor::Screenshot => {}
         }
     }
 

@@ -1144,6 +1144,20 @@ impl RunningVm {
         Ok(())
     }
 
+    /// Has QEMU write a PNG picture of the VM's first display to `file` (QMP
+    /// `screendump`); QEMU itself creates the file, so it goes in the VM's private
+    /// runtime folder first.
+    pub fn screendump(&mut self, file: &Path) -> Result<(), LaunchError> {
+        let filename = file
+            .to_str()
+            .ok_or_else(|| LaunchError::BadPath(file.to_owned(), "the path is not UTF-8"))?;
+        self.qmp.execute_raw(
+            "screendump",
+            serde_json::json!({"filename": filename, "format": "png"}),
+        )?;
+        Ok(())
+    }
+
     /// Lets a paused guest run again.
     pub fn cont(&mut self) -> Result<(), LaunchError> {
         self.qmp.execute_raw("cont", serde_json::json!({}))?;

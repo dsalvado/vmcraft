@@ -39,6 +39,9 @@ pub struct Capture {
     motion: Vec2,
     /// Ctrl+Alt+Enter asked for full screen (or out of it).
     full_screen: bool,
+    /// Grab Input took the keyboard while the pointer may be off the screen (on the
+    /// menu): an absolute pointer keeps the capture until it first comes onto it.
+    grabbed_off_screen: bool,
 }
 
 /// Where the screen is and what the guest takes.
@@ -79,6 +82,13 @@ impl Capture {
         self.captured
     }
 
+    /// Sends the keyboard and pointer to the guest from now (Grab Input).
+    pub fn grab(&mut self) {
+        self.captured = true;
+        self.release_chord = false;
+        self.grabbed_off_screen = true;
+    }
+
     /// Whether Ctrl+Alt+Enter was pressed since the last call: the window's, never the
     /// guest's, as the window's shortcuts are off while captured.
     pub fn take_full_screen(&mut self) -> bool {
@@ -97,6 +107,7 @@ impl Capture {
             down: false,
         }));
         self.captured = false;
+        self.grabbed_off_screen = false;
         self.ctrl.clear();
         self.alt.clear();
         self.release_chord = false;
@@ -111,11 +122,18 @@ impl Capture {
         for event in events {
             match event {
                 Event::PointerMoved(pos) => match area.pixel(*pos) {
-                    Some((x, y)) if area.absolute => out.push(Input::Absolute { x, y }),
-                    None if area.absolute && self.captured => out.extend(self.release()),
+                    Some((x, y)) if area.absolute => {
+                        self.grabbed_off_screen = false;
+                        out.push(Input::Absolute { x, y });
+                    }
+                    None if area.absolute && self.captured && !self.grabbed_off_screen => {
+                        out.extend(self.release())
+                    }
                     _ => {}
                 },
-                Event::PointerGone if area.absolute && self.captured => {
+                Event::PointerGone
+                    if area.absolute && self.captured && !self.grabbed_off_screen =>
+                {
                     out.extend(self.release());
                 }
                 Event::WindowFocused(false) if self.captured => out.extend(self.release()),
@@ -426,6 +444,27 @@ mod tests {
             qnum: 0x11,
             down: false
         }));
+    }
+
+    #[test]
+    fn grab_input_holds_until_the_pointer_has_been_on_the_screen() {
+        let mut capture = Capture::default();
+        capture.grab();
+        assert!(capture.captured());
+        // The pointer is still on the menu that asked.
+        capture.handle(&[Event::PointerMoved(Pos2::new(50.0, 50.0))], area(true));
+        assert!(capture.captured(), "a grab from the menu holds");
+        let out = capture.handle(&[key(Key::W, true)], area(true));
+        assert!(out.contains(&Input::Key {
+            qnum: 0x11,
+            down: true
+        }));
+        capture.handle(&[Event::PointerMoved(Pos2::new(200.0, 200.0))], area(true));
+        capture.handle(&[Event::PointerMoved(Pos2::new(50.0, 50.0))], area(true));
+        assert!(
+            !capture.captured(),
+            "then leaving the screen releases, as before"
+        );
     }
 
     #[test]

@@ -30,11 +30,11 @@ Virtual Network Editor (done) and Preferences (planned, M9).*
 | --- | --- | --- |
 | Full Screen | Ctrl+Alt+Enter | Done (Ctrl+Alt+Enter) |
 | Console View (the guest's screen without the summary) | | Done (Open Console) |
-| Stretch Guest ▸ keep aspect ratio, or free | | Not planned yet |
+| Stretch Guest ▸ keep aspect ratio, or free | | Done (UI.4): Fit to Window and Stretch Freely |
 | Fit Guest Now (resize the guest's screen to the window) | | Done as a setting (Autofit Guest) |
 | Fit Window Now (resize the window to the guest's screen) | | Done (Fit Console) |
 | Autosize ▸ (when to fit automatically) | | Done as Autofit Guest |
-| Customize ▸ (show or hide the library, thumbnail bar, toolbar, status bar) | | The library is done (Show Library); the rest is not planned yet |
+| Customize ▸ (show or hide the library, thumbnail bar, toolbar, status bar) | | The library and the thumbnail bar are done; the toolbar and status bar come with UI.6 |
 
 ## VM
 
@@ -44,10 +44,10 @@ Virtual Network Editor (done) and Preferences (planned, M9).*
 | Removable Devices ▸ (each CD/DVD, USB device, network adapter, sound card: connect, disconnect, settings) | | Done (Removable Devices, and the console's device bar) |
 | Pause (freeze the VM in memory, without saving it to disk) | Ctrl+Shift+P | Done (UI.3, Ctrl+Shift+P): a check mark while paused; again lets it run on |
 | Send Ctrl+Alt+Del | | Done |
-| Grab Input (send the keyboard and mouse to the guest) | Ctrl+G | Not planned yet as a menu item; the console takes input when clicked |
+| Grab Input (send the keyboard and mouse to the guest) | Ctrl+G | Done (UI.4), Ctrl+G; a click on the screen also does it |
 | SSH ▸ (connect to the guest by SSH) | | Done as Connect now (SSH or RDP) |
 | Snapshot ▸ Take Snapshot…, Revert to Snapshot, Snapshot Manager | Snapshot Manager: Ctrl+M | Take Snapshot (Ctrl+M) and Snapshot Manager (Ctrl+Shift+M) are done; Revert to the current snapshot in one step is not planned yet |
-| Capture Screen (save a picture of the guest's screen) | Ctrl+Alt+PrtScn | Not planned yet |
+| Capture Screen (save a picture of the guest's screen) | Ctrl+Alt+PrtScn | Done (UI.4), no shortcut: Ctrl+Alt belongs to the console's release keys |
 | Manage ▸ | | See "Manage" below |
 | Install (guest tools)… | | Done (Install Guest Tools) |
 | Settings… | Ctrl+D | Done (Ctrl+D) |
@@ -118,7 +118,7 @@ Disk. Right-clicking a VM also brings its tab to the front, so the menu acts on 
 | Take Snapshot | none | Ctrl+M |
 | Snapshot Manager | Ctrl+M | Ctrl+Shift+M |
 | Pause | Ctrl+Shift+P | Ctrl+Shift+P |
-| Grab Input | Ctrl+G | (no item) |
+| Grab Input | Ctrl+G | Ctrl+G |
 
 Matching them is a choice to make; shortcuts are behaviour, not artwork, so either
 way is allowed.

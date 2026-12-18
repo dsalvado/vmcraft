@@ -185,14 +185,14 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "Stretch Freely",
         "Stretches the VM's screen to fill its tab, without keeping its shape.",
         None,
-        Some("UI.4"),
+        None,
     ),
     (
         "view.thumbnail-bar",
         "Thumbnail Bar",
-        "Shows a strip of small live pictures of the open VMs' screens.",
+        "Shows a strip along the bottom with a small picture of each open VM's screen (live for the VM in front); clicking one shows its tab.",
         None,
-        Some("UI.4"),
+        None,
     ),
     (
         "view.toolbar",
@@ -211,9 +211,9 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     (
         "vm.grab-input",
         "Grab Input",
-        "Sends the keyboard and mouse to the VM's console until the release keys are pressed.",
+        "Sends the keyboard and mouse to the VM's console until Ctrl+Alt is pressed and released.",
+        Some("Ctrl+G"),
         None,
-        Some("UI.4"),
     ),
     (
         "tabs.next",
@@ -349,6 +349,10 @@ pub struct Context {
     pub console_autofit: bool,
     /// The clipboard is shared with the guest.
     pub clipboard_shared: bool,
+    /// The console is stretched to fill its tab (Stretch Freely).
+    pub console_stretched: bool,
+    /// The thumbnail bar shows.
+    pub thumbnail_bar: bool,
 }
 
 /// Whether toggle `id` is on, for the toggles; `None` for other commands.
@@ -361,6 +365,8 @@ pub fn checked(id: &str, context: &Context) -> Option<bool> {
         "view.full-screen-console" => Some(context.full_screen),
         "library.favorite" => Some(context.favorite),
         "vm.pause" => Some(context.paused),
+        "view.stretch-free" => Some(context.console_stretched),
+        "view.thumbnail-bar" => Some(context.thumbnail_bar),
         _ => None,
     }
 }
@@ -466,6 +472,22 @@ impl Commands {
             }
             return Ok(());
         }
+        if id == "vm.screenshot" {
+            // The app asks where the picture goes; the engine checks the VM runs.
+            if context.bundle.is_none() {
+                return Err("Select a VM first.".into());
+            }
+            if context.sample {
+                return Err("This is the preview's sample VM, not a real one.".into());
+            }
+            if context.running != Some(true) {
+                return Err("The VM is not running.".into());
+            }
+            if !context.can_pick {
+                return Err("Not in this app yet; use `vmcraft-cli vm screenshot`.".into());
+            }
+            return Ok(());
+        }
         if id == "vm.move" {
             // The app asks for the folder itself; the engine checks the VM.
             if context.bundle.is_none() {
@@ -483,6 +505,9 @@ impl Commands {
             return match id {
                 "file.close-tab" if context.bundle.is_none() => Err("No VM tab is open.".into()),
                 "view.full-screen-console" if !context.console_shown && !context.full_screen => {
+                    Err("Open the VM's console first.".into())
+                }
+                "vm.grab-input" if !context.console_shown => {
                     Err("Open the VM's console first.".into())
                 }
                 "view.summary" if !context.console_shown && !context.serial_shown => {

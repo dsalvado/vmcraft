@@ -17,10 +17,10 @@
 
   Every button has a tooltip naming what it does ("Take a snapshot of this virtual
   machine"). Buttons that can't act are greyed out.
-  *vmcraft: power, snapshot, snapshot manager, Connect now, console and settings
-  buttons are done. Not planned yet: Revert to the current snapshot as one click, the
-  thumbnail bar, and the stretch drop-down (vmcraft fits the console to the window, or
-  resizes the guest to fit).*
+  *vmcraft: power, snapshot, revert to the current snapshot (UI.5), snapshot manager,
+  Connect now, console and settings buttons are done, and so are the thumbnail bar and
+  Stretch Freely (UI.4, 17 Dec 2026) as toolbar toggles rather than a drop-down: Fit to
+  Window keeps the shape, Stretch Freely fills the tab.*
 - **Library** on the left: a "Library" title with a close button, a search box ("Type
   here to search") with a drop-down for filters, and a tree. The tree's root is "My
   Computer" with the VMs beneath it. *vmcraft: done (UI.2, 17 Dec 2026): a search box
@@ -33,7 +33,8 @@
 - **Status bar** along the bottom: hints ("To direct input to this VM, click inside or
   press Ctrl+G") on the left, and small device icons on the right while a VM runs.
   *vmcraft: the status bar shows jobs and notes, and the console's device bar shows the
-  devices (LOG.5). The input hint is not planned yet.*
+  devices (LOG.5). The input hint is done (UI.4, 17 Dec 2026): "To send the keyboard
+  and pointer to the VM, click its screen or press Ctrl+G."*
 
 ## Home tab
 
@@ -69,7 +70,7 @@ Devices, Description and Virtual machine details sections, device lines that ope
 Settings at that device, a description edited in place (`vm.describe`), the details
 (state, preset, guest OS, machine, the bundle's folder, created on, last powered on, the
 current snapshot), and a powered-off VM's last screen, dimmed (kept in memory while the
-app runs; a saved copy waits for Capture Screen, UI.4).*
+app runs; Capture Screen, UI.4, saves a picture to a file the user chooses).*
 
 ## A VM's tab, while the VM runs (the console)
 
@@ -80,14 +81,19 @@ app runs; a saved copy waits for Capture Screen, UI.4).*
   "Click in the virtual screen to send keystrokes".
 - The status bar shows the input hint and the device icons.
 
-*vmcraft: the console, its device bar and Install Guest Tools are done. Not planned
-yet: the tools banner with "remind me later" and "never".*
+*vmcraft: the console, its device bar and Install Guest Tools are done, and so is the
+tools banner (UI.4, 17 Dec 2026), shown while the tools are missing or out of date:
+Install Tools, Remind Me Later (until the window closes) and Never Remind Me (kept
+with the VM). Its note says what the tools bring rather than how to type into the
+VM, which the status bar says.*
 
 ## Thumbnail bar
 
 When turned on, a strip under the work area shows a small live picture of each open
 VM's screen with its name; clicking one opens its tab. It has its own close button.
-*vmcraft: not planned yet.*
+*vmcraft: done (UI.4, 17 Dec 2026). The picture is live for the VM in front; the
+others show their last screen, dimmed, or a dark box. View › Thumbnail Bar or the
+toolbar closes it.*
 
 ## Full screen
 

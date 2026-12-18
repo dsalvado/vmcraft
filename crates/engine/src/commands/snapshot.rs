@@ -206,14 +206,17 @@ fn revert_inner(engine: &mut Engine, params: &Params, target: Uuid) -> Output {
         vm.power_off().map_err(CommandError::failed)?;
     }
     let description = bundle.spec().description.clone();
+    let reminder_off = bundle.spec().tools_reminder_off;
     let reverted = revert(&mut bundle, engine.host.qemu_img.as_deref(), target)
         .map_err(CommandError::failed)?;
-    // The description is notes about the VM, not a setting: the current one stays.
+    // The description and the guest tools reminder are about the VM, not settings:
+    // the current ones stay.
     let mut after = Bundle::open(bundle.root()).map_err(CommandError::failed)?;
-    if after.spec().description != description {
+    if after.spec().description != description || after.spec().tools_reminder_off != reminder_off {
         let _lock = after.lock().map_err(CommandError::failed)?;
         let mut spec = after.spec().clone();
         spec.description = description;
+        spec.tools_reminder_off = reminder_off;
         after.save_spec(spec).map_err(CommandError::failed)?;
     }
     let bundle = after;

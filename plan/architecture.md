@@ -68,6 +68,14 @@ it over the REST API later.
   `-boot menu=on,splash-time=…` on the command line. The window treats a VM whose
   `vm.status` state is `paused` as running (QMP's `running` is off while paused) and
   keeps `paused` on its tab for Pause's check mark and the summary's state.
+- The console's commands (UI.4) are in `engine::commands::screen`: `vm.screenshot` has
+  QEMU write its PNG (`Running::screendump`) inside the VM's private runtime folder,
+  then the engine reads it back (checked: PNG signature, at most a 16384² screen) and
+  writes the user's file through a temporary file renamed over it. `vm.tools-reminder`
+  sets the spec's `tools_reminder_off`, which snapshot reverts keep, like the
+  description. In the window, `Scale::Stretch` fills the room; `Capture::grab` starts a
+  capture without a click; `Pick::Save` asks the native Save dialog; the thumbnail bar
+  is the shell's bottom slot.
 - `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
   child that another thread is starting holds a copy of the lock file's descriptor from
   fork to exec, so a lock just let go can look held for a moment.

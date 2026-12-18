@@ -96,10 +96,12 @@ pub enum PickFor {
     ImportSource,
     /// Import VM Folder: the folder the copy goes in.
     ImportDestination,
+    /// Capture Screen: the PNG file the picture goes to.
+    Screenshot,
 }
 
 /// What kind of path a dialog picks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     /// A folder.
     Folder,
@@ -108,6 +110,12 @@ pub enum Pick {
     File {
         filter: &'static str,
         extensions: &'static [&'static str],
+    },
+    /// Where to save a new file: `name` suggested, shown filtered to `extensions`.
+    Save {
+        filter: &'static str,
+        extensions: &'static [&'static str],
+        name: String,
     },
 }
 

@@ -1214,3 +1214,50 @@ fn delete_never_follows_a_link_to_the_folder() {
     assert!(refused.is_err(), "{refused:?}");
     assert!(bundle.join("vm.json").is_file(), "the real folder stays");
 }
+
+#[test]
+fn never_remind_me_is_kept_in_the_spec_until_asked_again() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": bundle.to_str().unwrap()}));
+        a.extend(args(extra));
+        a
+    };
+    let off = |engine: &mut Engine| {
+        registry.run(engine, "vm.info", &on(json!({}))).unwrap()["spec"]["tools_reminder_off"]
+            .clone()
+    };
+    assert_eq!(off(&mut engine), Value::Null, "written only when set");
+    registry
+        .run(&mut engine, "vm.tools-reminder", &on(json!({})))
+        .unwrap();
+    assert_eq!(off(&mut engine), json!(true));
+    registry
+        .run(
+            &mut engine,
+            "vm.tools-reminder",
+            &on(json!({"remind": true})),
+        )
+        .unwrap();
+    assert_eq!(off(&mut engine), Value::Null);
+}
+
+#[test]
+fn capture_screen_needs_a_running_vm_here() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let refused = registry.run(
+        &mut engine,
+        "vm.screenshot",
+        &args(json!({"bundle": bundle, "path": dir.path().join("shot.png")})),
+    );
+    assert!(
+        matches!(refused, Err(CommandError::Disabled(_))),
+        "{refused:?}"
+    );
+}

@@ -174,3 +174,54 @@ fn power_on_to_firmware_through_the_command_says_what_to_do() {
     assert_eq!(state(&registry, &mut engine, &on), "running");
     registry.run(&mut engine, "vm.power-off", &on).unwrap();
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn capture_screen_saves_a_png_of_the_running_vm() {
+    let dir = TempDir::new().unwrap();
+    let (registry, mut engine) = engine(&dir);
+    let on = vm(&registry, &mut engine, &dir, "bios");
+    let shot = dir.path().join("Switch.png");
+    let mut asked = on.clone();
+    asked.insert("path".into(), json!(shot));
+    assert!(
+        matches!(
+            registry.availability(&engine, "vm.screenshot", &asked),
+            Availability::Disabled(_)
+        ),
+        "Capture Screen needs a running VM"
+    );
+    registry.run(&mut engine, "vm.power-on", &on).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    // Also while paused.
+    registry.run(&mut engine, "vm.pause", &on).unwrap();
+    let saved = registry.run(&mut engine, "vm.screenshot", &asked).unwrap();
+    assert_eq!(saved["path"], json!(shot));
+    let picture = std::fs::read(&shot).unwrap();
+    assert!(picture.starts_with(b"\x89PNG\r\n\x1a\n"), "a PNG file");
+    assert_eq!(saved["bytes"], json!(picture.len()));
+    // QEMU's own copy in the runtime folder is gone.
+    let leftovers: Vec<_> = walk(&dir.path().join("run"))
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "png"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    // Anything but a PNG file in a folder that exists is refused.
+    let mut wrong = on.clone();
+    wrong.insert("path".into(), json!(dir.path().join("Switch.jpg")));
+    assert!(registry.run(&mut engine, "vm.screenshot", &wrong).is_err());
+    registry.run(&mut engine, "vm.power-off", &on).unwrap();
+}
+
+fn walk(folder: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}

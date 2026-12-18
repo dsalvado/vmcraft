@@ -65,6 +65,8 @@ pub enum Scale {
     Fit,
     /// One guest pixel per screen pixel, scrolled when larger than the room.
     Actual,
+    /// All the room, whatever the screen's shape (Stretch Freely).
+    Stretch,
 }
 
 /// The size the screen is drawn at, in points: `frame` is its size in guest pixels,
@@ -82,6 +84,8 @@ pub fn drawn_size(frame: [u32; 2], room: Vec2, scale: Scale, pixels_per_point: f
     let actual = Vec2::new(width / ppp, height / ppp);
     match scale {
         Scale::Actual => actual,
+        Scale::Stretch if room.x > 0.0 && room.y > 0.0 && room.is_finite() => room,
+        Scale::Stretch => Vec2::ZERO,
         Scale::Fit => {
             if !(room.x > 0.0 && room.y > 0.0) {
                 return Vec2::ZERO;
@@ -526,8 +530,18 @@ impl ConsoleView {
         Some(if self.captured() {
             "Press and release Ctrl+Alt to give the keyboard and pointer back."
         } else {
-            "Click the screen to type into the VM."
+            "To send the keyboard and pointer to the VM, click its screen or press Ctrl+G."
         })
+    }
+
+    /// Sends the keyboard and pointer to the guest (Grab Input), until Ctrl+Alt, or
+    /// for a guest taking absolute positions until the pointer leaves the screen.
+    pub fn grab_input(&mut self) {
+        #[cfg(target_os = "linux")]
+        if matches!(self.state, State::Open(_)) && self.size().is_some() {
+            self.capture.grab();
+        }
+        self.update_lock();
     }
 
     /// Gives the keyboard and pointer back, releasing whatever the guest holds down.
@@ -803,7 +817,7 @@ impl ConsoleView {
         let _ = fit_guest;
         let size = drawn_size(self.size, room, scale, ppp);
         let (rect, clip) = match scale {
-            Scale::Fit => {
+            Scale::Fit | Scale::Stretch => {
                 let (area, _) = ui.allocate_exact_size(room, Sense::hover());
                 (Rect::from_center_size(area.center(), size), area)
             }
@@ -1016,6 +1030,12 @@ mod tests {
             "a nonsense density counts as 1"
         );
         assert_eq!(drawn_size([0, 480], room, Scale::Actual, 1.0), Vec2::ZERO);
+        // Stretch Freely fills the room whatever the screen's shape.
+        assert_eq!(drawn_size([640, 480], room, Scale::Stretch, 2.0), room);
+        assert_eq!(
+            drawn_size([640, 480], Vec2::ZERO, Scale::Stretch, 1.0),
+            Vec2::ZERO
+        );
     }
 
     #[test]

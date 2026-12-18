@@ -1334,3 +1334,105 @@ fn a_clipboard_that_never_answers_holds_nothing_up() {
     setup.fixture.idle(4);
     assert!(setup.clips.lock().unwrap().is_empty());
 }
+
+#[test]
+fn grab_input_and_stretch_freely() {
+    let mut setup = setup();
+    setup.fixture.idle(1);
+    let _display = setup
+        .displays
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let listener = setup
+        .listeners
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    send(
+        &listener,
+        "Scanout",
+        &(4_u32, 2_u32, 16_u32, XRGB, vec![0_u8; 32]),
+    );
+    setup.app.borrow_mut().fire("view.autofit-guest");
+    {
+        let app = setup.app.borrow();
+        assert!(
+            app.commands()
+                .state("vm.grab-input", &app.context())
+                .is_err(),
+            "Grab Input needs the console"
+        );
+    }
+    setup.app.borrow_mut().fire("vm.console");
+    until(&mut setup, "the screen is drawn", |app| {
+        app.console()
+            .is_some_and(|view| view.drawn().is_some() && view.absolute())
+    });
+    // The status bar (drawn before the page) says how to give the VM the keyboard.
+    setup.fixture.idle(1);
+    assert!(
+        setup
+            .fixture
+            .by_label(
+                "To send the keyboard and pointer to the VM, click its screen or press Ctrl+G."
+            )
+            .is_some()
+    );
+
+    // Ctrl+G, with the pointer off the screen: the keys after it go to the guest.
+    let ctrl = egui::Modifiers::CTRL;
+    typed(
+        &mut setup,
+        vec![
+            key(egui::Key::ControlLeft, true, ctrl),
+            key(egui::Key::G, true, ctrl),
+        ],
+    );
+    assert!(setup.app.borrow().context().console_captured);
+    typed(
+        &mut setup,
+        vec![
+            key(egui::Key::G, false, ctrl),
+            key(egui::Key::ControlLeft, false, egui::Modifiers::NONE),
+            egui::Event::PointerMoved(egui::pos2(1.0, 1.0)),
+            key(egui::Key::W, true, egui::Modifiers::NONE),
+            key(egui::Key::W, false, egui::Modifiers::NONE),
+        ],
+    );
+    logged(&mut setup, &["key 0x11 down", "key 0x11 up"]);
+    assert!(setup.app.borrow().context().console_captured);
+    assert!(
+        setup
+            .fixture
+            .by_label("Press and release Ctrl+Alt to give the keyboard and pointer back.")
+            .is_some()
+    );
+    let both = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+    typed(
+        &mut setup,
+        vec![
+            key(egui::Key::ControlLeft, true, ctrl),
+            key(egui::Key::AltLeft, true, both),
+            key(egui::Key::AltLeft, false, ctrl),
+        ],
+    );
+    assert!(!setup.app.borrow().context().console_captured);
+    setup.fixture.idle(2);
+    setup.log.lock().unwrap().clear();
+
+    // Stretch Freely fills the room; the 2:1 screen no longer keeps its shape.
+    let fitted = setup.app.borrow().console().unwrap().drawn().unwrap();
+    assert!((fitted.width() / fitted.height() - 2.0).abs() < 0.01);
+    setup.app.borrow_mut().fire("view.stretch-free");
+    {
+        let app = setup.app.borrow();
+        assert!(app.context().console_stretched);
+        assert!(!app.context().console_fit);
+    }
+    setup.fixture.idle(2);
+    let stretched = setup.app.borrow().console().unwrap().drawn().unwrap();
+    assert!((stretched.width() / stretched.height() - 2.0).abs() > 0.1);
+    assert!(stretched.width() >= fitted.width() && stretched.height() >= fitted.height());
+    // Fit to Window takes the screen back to its shape.
+    setup.app.borrow_mut().fire("view.fit-console");
+    assert!(setup.app.borrow().context().console_fit);
+}

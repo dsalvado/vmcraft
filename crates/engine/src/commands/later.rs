@@ -20,13 +20,6 @@ fn planned_here(
 
 pub fn commands() -> Vec<Command> {
     vec![
-        // UI.4: the console.
-        planned(
-            "vm.screenshot",
-            "Capture Screen",
-            "Saves a picture of the VM's screen as a PNG file.",
-            "UI.4",
-        ),
         // UI.7: finding VMs and upgrading them.
         planned_here(
             "vm.scan",

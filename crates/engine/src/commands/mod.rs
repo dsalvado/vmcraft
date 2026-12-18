@@ -29,6 +29,7 @@ mod network;
 mod organize;
 mod params;
 mod release;
+mod screen;
 mod shares;
 mod snapshot;
 mod template;
@@ -130,6 +131,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(moves::commands());
     commands.extend(later::commands());
     commands.extend(organize::commands());
+    commands.extend(screen::commands());
     commands.extend(snapshot::commands());
     commands.extend(template::commands());
     commands.extend(clone::commands());
@@ -163,6 +165,7 @@ pub const READS_ONLY: &[&str] = &[
     "vm.open-folder",
     "vm.cdrom-status",
     "vm.device-status",
+    "vm.screenshot",
 ];
 
 /// Refuses command `id` when it would change the VM a job is working on.

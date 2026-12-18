@@ -75,7 +75,8 @@ not planned yet.*
 3D graphics (accelerate 3D), monitors (use the host's setting, or a number of
 monitors and a maximum resolution), and stretch mode (keep aspect ratio, or free).
 *vmcraft: displays (number of monitors) are done. 3D waits on the GL decision (see
-CLAUDE.md, open question 6). Stretch is not planned yet.*
+CLAUDE.md, open question 6). Stretch is in the View menu and the toolbar (UI.4: Fit to
+Window keeps the shape, Stretch Freely fills), for all VMs rather than per VM.*
 
 ### Add Hardware
 

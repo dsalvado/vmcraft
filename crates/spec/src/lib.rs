@@ -112,6 +112,11 @@ pub struct VmSpec {
     /// when there is one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The console stops suggesting the guest tools for this VM (Never Remind Me). A
+    /// preference, not a setting, so reverting to a snapshot keeps the current one.
+    /// Written only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tools_reminder_off: bool,
 }
 
 /// Starting with the host: when, and in which order.

@@ -206,6 +206,12 @@ fn matches_search(vm: &VmTab, search: &str) -> bool {
 
 /// The height kept under the console for the device bar.
 const BAR_HEIGHT: f32 = 40.0;
+/// The room the guest tools banner takes under the console.
+const BANNER_HEIGHT: f32 = 44.0;
+/// How wide each picture in the thumbnail bar is.
+const THUMB_WIDTH: f32 = 160.0;
+/// What the guest tools banner says.
+const BANNER_TEXT: &str = "This VM doesn't have vmcraft's guest tools yet: they bring its drivers and the guest agent, which vmcraft uses to see its addresses and copy files in.";
 
 /// The main window's state.
 pub struct Vmcraft {
@@ -310,6 +316,13 @@ pub struct Vmcraft {
     copies: crate::copies::Copies,
     /// Long commands running in the background, for the status bar.
     jobs: crate::jobs::Jobs,
+    /// The thumbnail bar shows along the bottom.
+    thumbnail_bar: bool,
+    /// The VM whose screen Capture Screen saves, while its file dialog is open.
+    screenshot_of: Option<String>,
+    /// The VMs whose guest tools banner was put off with Remind Me Later, until the
+    /// window closes.
+    tools_later: std::collections::HashSet<String>,
 }
 
 /// A dialog open over the window ([`crate::dialogs`]).
@@ -391,6 +404,9 @@ impl Vmcraft {
             full_screen_applied: false,
             copies: crate::copies::Copies::default(),
             jobs: crate::jobs::Jobs::default(),
+            thumbnail_bar: false,
+            screenshot_of: None,
+            tools_later: std::collections::HashSet::new(),
         };
         app.refresh_library();
         app
@@ -471,6 +487,8 @@ impl Vmcraft {
             console_shown: current.is_some_and(|tab| self.shows_console(tab)),
             serial_shown: current.is_some_and(|tab| self.shows_serial(tab)),
             console_fit: self.scale == Scale::Fit,
+            console_stretched: self.scale == Scale::Stretch,
+            thumbnail_bar: self.thumbnail_bar,
             console_captured: self.captured(),
             full_screen: self.full_screen,
             console_autofit: self.autofit,
@@ -1138,8 +1156,35 @@ impl Vmcraft {
             "view.fit-console" => {
                 self.scale = match self.scale {
                     Scale::Fit => Scale::Actual,
-                    Scale::Actual => Scale::Fit,
+                    Scale::Actual | Scale::Stretch => Scale::Fit,
                 };
+            }
+            "view.stretch-free" => {
+                self.scale = match self.scale {
+                    Scale::Stretch => Scale::Fit,
+                    Scale::Fit | Scale::Actual => Scale::Stretch,
+                };
+            }
+            "view.thumbnail-bar" => self.thumbnail_bar = !self.thumbnail_bar,
+            "vm.grab-input" => {
+                if let Some(view) = &mut self.console {
+                    view.grab_input();
+                }
+            }
+            "vm.screenshot" => {
+                let target = self.target();
+                if let (Some(picker), Some(target)) = (&mut self.picker, target) {
+                    self.screenshot_of = Some(target.bundle);
+                    picker.ask(
+                        PickFor::Screenshot,
+                        "Save the Screen As",
+                        Pick::Save {
+                            filter: "PNG pictures",
+                            extensions: &["png"],
+                            name: screenshot_name(&target.name),
+                        },
+                    );
+                }
             }
             "vm.console" => self.open_console(&context),
             "vm.serial-console" => self.open_page(&context, "vm.serial-console", Page::Serial),
@@ -1453,6 +1498,7 @@ impl Vmcraft {
                         }
                     }
                     (PickFor::ImportDestination, _) => self.import_into(&path),
+                    (PickFor::Screenshot, _) => self.save_screen(&path),
                     // The dialog that asked was closed meanwhile.
                     _ => {}
                 },
@@ -1657,6 +1703,13 @@ impl Vmcraft {
                 |_| None,
                 |ui, _, app: &mut Vmcraft| app.library(ui),
             )
+            .bottom(
+                Slot::new("thumbnails")
+                    .size(SlotSize::Content)
+                    .visible(self.thumbnail_bar),
+                |_| None,
+                |ui, _, app: &mut Vmcraft| app.thumbnails(ui),
+            )
             .status(true, |_| None, |ui, _, app: &mut Vmcraft| app.status(ui))
             .body_label("vmcraft")
             .body(|ui, cx, app: &mut Vmcraft| app.body(ui, cx))
@@ -1807,7 +1860,15 @@ impl Vmcraft {
         let devices = self.devices_line.clone();
         let jobs = self.jobs.rows().to_vec();
         let mut cancel = None;
+        let hint = self
+            .current()
+            .filter(|tab| self.shows_console(tab))
+            .and(self.console.as_ref())
+            .and_then(ConsoleView::hint);
         Row::new().show(ui, |ui, _| {
+            if let Some(hint) = hint {
+                Text::new(hint).show(ui);
+            }
             Text::new(text.clone()).shade(Shade::Muted).show(ui);
             for job in jobs.iter().take(crate::jobs::SHOWN) {
                 Text::new(job.line()).show(ui);
@@ -2146,9 +2207,6 @@ impl Vmcraft {
             }
         });
         let scale = self.scale;
-        if let Some(hint) = self.console.as_ref().and_then(ConsoleView::hint) {
-            Text::new(hint).shade(Shade::Muted).show(ui);
-        }
         if self.autofit
             && let Some(why) = self.console.as_ref().and_then(ConsoleView::fit_refused)
         {
@@ -2160,8 +2218,10 @@ impl Vmcraft {
         self.copies_line(ui);
         let autofit = self.autofit;
         let mut toggle = false;
-        // The console fills what the device bar leaves.
-        let room = ui.available_size() - egui::vec2(0.0, BAR_HEIGHT);
+        let banner = self.tools_banner_due();
+        // The console fills what the device bar (and the tools banner) leave.
+        let below = BAR_HEIGHT + if banner { BANNER_HEIGHT } else { 0.0 };
+        let room = ui.available_size() - egui::vec2(0.0, below);
         let mut dropped = Vec::new();
         ui.allocate_ui(room.max(egui::Vec2::ZERO), |ui| match &mut self.console {
             Some(view) => {
@@ -2176,6 +2236,9 @@ impl Vmcraft {
             }
         });
         self.drop_files(dropped);
+        if banner && let Some(id) = self.tools_banner(ui) {
+            self.answer_tools_banner(id);
+        }
         self.device_bar(ui);
         self.offer_host_clipboard(ui.ctx());
         if toggle {
@@ -2767,6 +2830,185 @@ struct DescriptionDraft {
     bundle: String,
     text: String,
     saved: String,
+}
+
+/// The suggested file name for a picture of `vm`'s screen: its name, with characters
+/// file systems refuse replaced.
+fn screenshot_name(vm: &str) -> String {
+    let name: String = vm
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => '-',
+            c => c,
+        })
+        .collect();
+    let name = name.trim().trim_start_matches('.');
+    if name.is_empty() {
+        "screen.png".into()
+    } else {
+        format!("{name}.png")
+    }
+}
+
+impl Vmcraft {
+    /// Capture Screen's answer: saves the VM's screen to `path`.
+    fn save_screen(&mut self, path: &str) {
+        let Some(bundle) = self.screenshot_of.take() else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle));
+        arguments.insert("path".into(), Value::String(path.to_owned()));
+        if self.run_with("vm.screenshot", &arguments).is_some() {
+            self.notes.push(format!("Saved the screen to {path}."));
+        }
+    }
+
+    /// Whether the console of the VM in front shows the guest tools banner: the tools
+    /// are missing or out of date, and the user hasn't put the banner off.
+    fn tools_banner_due(&mut self) -> bool {
+        let Some(tab) = self.current().cloned() else {
+            return false;
+        };
+        if tab.sample
+            || tab.template
+            || self.tools_later.contains(&tab.bundle)
+            || !menus::shown(&self.commands, "vm.install-tools", self.preview)
+        {
+            return false;
+        }
+        if self.tools.as_ref().map(|panel| &panel.bundle) != Some(&tab.bundle) {
+            self.refresh_tools();
+        }
+        let wanted = self.tools.as_ref().is_some_and(|panel| {
+            panel.report.as_ref().is_ok_and(|report| {
+                matches!(report.state.as_str(), "missing" | "outdated") && !report.installing()
+            })
+        });
+        if !wanted {
+            return false;
+        }
+        let info = self.hardware_of(&tab.bundle);
+        let off = info
+            .pointer("/spec/tools_reminder_off")
+            .and_then(Value::as_bool);
+        off == Some(false) || (off.is_none() && !info.is_null())
+    }
+
+    /// The guest tools banner under the console; returns the button pressed.
+    fn tools_banner(&mut self, ui: &mut Ui) -> Option<&'static str> {
+        let mut pressed = None;
+        Row::new().wrap(true).show(ui, |ui, _| {
+            Icon::new(IconSpec::svg(IconId::new("info"))).show(ui);
+            Text::new(BANNER_TEXT).show(ui);
+            if Button::new("Install Tools").show(ui).clicked() {
+                pressed = Some("vm.install-tools");
+            }
+            if Button::new("Remind Me Later").show(ui).clicked() {
+                pressed = Some("later");
+            }
+            if Button::new("Never Remind Me").show(ui).clicked() {
+                pressed = Some("vm.tools-reminder");
+            }
+        });
+        pressed
+    }
+
+    /// Does what a guest tools banner button asked.
+    fn answer_tools_banner(&mut self, id: &str) {
+        let Some(bundle) = self.current().map(|tab| tab.bundle.clone()) else {
+            return;
+        };
+        match id {
+            "later" => {
+                self.tools_later.insert(bundle);
+            }
+            "vm.tools-reminder" => {
+                let mut arguments = Map::new();
+                arguments.insert("bundle".into(), Value::String(bundle));
+                if self.run_with(id, &arguments).is_some() {
+                    self.notes.push(
+                        "The console won't suggest the guest tools for this VM again; Install Guest Tools in the VM menu still installs them.".into(),
+                    );
+                }
+                self.hardware = None;
+            }
+            _ => self.fire(id),
+        }
+    }
+
+    /// The thumbnail bar: a small picture of each open VM's screen with its name, live
+    /// for the VM in front; clicking one shows its tab.
+    fn thumbnails(&mut self, ui: &mut Ui) {
+        let mut picked = None;
+        Row::new().wrap(true).show(ui, |ui, _| {
+            if self.tabs.is_empty() {
+                Text::new("Open a VM to see its screen here.")
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            for (at, tab) in self.tabs.iter().enumerate() {
+                Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                    let live = self
+                        .console
+                        .as_ref()
+                        .filter(|view| view.bundle() == tab.bundle && view.size().is_some());
+                    let clicked = match live {
+                        Some(view) => view.thumbnail(ui, THUMB_WIDTH),
+                        None => {
+                            let kept = self
+                                .last_screens
+                                .iter()
+                                .find(|(bundle, ..)| *bundle == tab.bundle);
+                            thumb_ui(ui, kept.map(|(_, texture, size)| (texture, *size)))
+                        }
+                    };
+                    if clicked {
+                        picked = Some(at + 1);
+                    }
+                    if Button::new(tab.name.clone())
+                        .variant(Variant::look(Emphasis::Ghost, Tone::Accent))
+                        .show(ui)
+                        .clicked()
+                    {
+                        picked = Some(at + 1);
+                    }
+                });
+            }
+        });
+        if let Some(at) = picked {
+            self.selected = at;
+            self.refresh_status();
+        }
+    }
+}
+
+/// A thumbnail of a VM with no live console: its last screen dimmed, or a dark box;
+/// returns whether it was clicked.
+fn thumb_ui(ui: &mut Ui, kept: Option<(&egui::TextureHandle, [u32; 2])>) -> bool {
+    let height = THUMB_WIDTH * 3.0 / 4.0;
+    let size = match kept {
+        Some((_, [w, h])) if w > 0 && h > 0 => {
+            egui::Vec2::new(THUMB_WIDTH, THUMB_WIDTH * h as f32 / w as f32)
+        }
+        _ => egui::Vec2::new(THUMB_WIDTH, height),
+    };
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    match kept {
+        Some((texture, _)) => {
+            let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+            ui.painter()
+                .image(texture.id(), rect, whole, egui::Color32::from_gray(110));
+        }
+        None => {
+            ui.painter()
+                .rect_filled(rect, 2.0, egui::Color32::from_gray(30));
+        }
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 /// A powered-off VM's last screen, dimmed, with a line saying what it is.
