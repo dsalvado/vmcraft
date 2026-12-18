@@ -11,13 +11,18 @@ use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Ui, vec2};
 
 use crate::look::Picked;
 
-/// The room left under the box, above the pane's foot.
-const FOOT: f32 = 6.0;
+/// The room left under the box, above the status bar.
+const FOOT: f32 = 0.0;
 /// The box's least height, for a short window.
 const MIN_HEIGHT: f32 = 80.0;
-/// The box's fill and edge: the theme's sunken surface and border (`look/theme.json`).
+/// The library pane's grey: the theme's panel (`look/theme.json`).
+pub const PANE: Color32 = Color32::from_rgb(0xf0, 0xf0, 0xf0);
+/// The box's fill: the theme's sunken surface.
 const BOX_FILL: Color32 = Color32::WHITE;
-const BOX_EDGE: Color32 = Color32::from_rgb(0xab, 0xab, 0xab);
+/// The box's sunken edge: darker along its top and left, lighter along its bottom and
+/// right, so it looks set into the pane.
+const EDGE_SHADOW: Color32 = Color32::from_rgb(0x82, 0x87, 0x90);
+const EDGE_LIGHT: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd4);
 
 /// A running VM's green.
 const GREEN: Color32 = Color32::from_rgb(0x2e, 0x9e, 0x46);
@@ -56,6 +61,18 @@ impl Glyph for VmGlyph {
             painter.add(Shape::convex_polygon(marker, GREEN, Stroke::NONE));
         }
     }
+}
+
+/// Paints a white box over `frame` with a sunken edge.
+fn inset(painter: &Painter, frame: Rect) {
+    painter.rect_filled(frame, 0.0, BOX_FILL);
+    let edge = frame.shrink(0.5);
+    let shadow = Stroke::new(1.0, EDGE_SHADOW);
+    let light = Stroke::new(1.0, EDGE_LIGHT);
+    painter.line_segment([edge.left_bottom(), edge.left_top()], shadow);
+    painter.line_segment([edge.left_top(), edge.right_top()], shadow);
+    painter.line_segment([edge.right_top(), edge.right_bottom()], light);
+    painter.line_segment([edge.right_bottom(), edge.left_bottom()], light);
 }
 
 /// The icon of a VM's row.
@@ -133,13 +150,7 @@ pub fn tree(
     let width = ui.available_width();
     let height = (ui.available_height() - FOOT).max(MIN_HEIGHT);
     let (frame, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
-    ui.painter().rect(
-        frame,
-        0.0,
-        BOX_FILL,
-        Stroke::new(1.0, BOX_EDGE),
-        egui::StrokeKind::Inside,
-    );
+    inset(ui.painter(), frame);
     let inside = frame.shrink(1.0);
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(inside));
     let shown = List::<usize>::new("Library")

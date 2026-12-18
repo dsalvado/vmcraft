@@ -2082,11 +2082,15 @@ impl Vmcraft {
         let mut close = false;
         let room = egui::vec2(LIBRARY_WIDTH, ui.available_height());
         let layout = egui::Layout::top_down(egui::Align::Min);
+        // The pane is the window's grey, as the behaviour notes have it; the search box and
+        // the tree stand on it in white.
+        let pane = egui::Rect::from_min_size(ui.cursor().min, room);
+        ui.painter().rect_filled(pane, 0.0, library::PANE);
         ui.allocate_ui_with_layout(room, layout, |ui| {
             ui.set_width(LIBRARY_WIDTH);
             Stack::new()
-                .pad(Pad::Regular)
-                .gap(Gap::Stack)
+                .pad(Pad::Control)
+                .gap(Gap::Tight)
                 .show(ui, |ui, _| {
                     ui.horizontal(|ui| {
                         Text::new("Library").show(ui);
