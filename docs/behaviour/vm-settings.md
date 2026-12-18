@@ -34,8 +34,9 @@ The disk's file (read only), its current size, the host's free space and its max
 size, whether space is preallocated and whether it is split into several files.
 Utilities: Defragment, Expand… (grow the disk), Compact (give unused space back).
 Advanced… (the bus and the disk mode).
-*vmcraft: planned (HW.2: add, remove and grow disks); Report as SSD and discard are
-vmcraft extras. Compact is not planned yet; Defragment has no QEMU counterpart.*
+*vmcraft: adding, removing and expanding disks are done in the engine (HW.2); the pane's
+buttons come with HW.5. Report as SSD and discard are vmcraft extras. Compact is planned
+(UI.9); Defragment has no QEMU counterpart.*
 
 ### CD/DVD
 

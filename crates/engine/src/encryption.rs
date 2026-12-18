@@ -180,6 +180,48 @@ pub fn convert(
     }
 }
 
+/// Runs `qemu-img` as `command` says, with its error output as the error.
+fn run(command: &mut Command) -> Result<(), String> {
+    let output = command.output().map_err(|e| e.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "qemu-img failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .chars()
+            .take(1000)
+            .collect::<String>()
+    ))
+}
+
+/// Creates a new, empty encrypted qcow2 image of `size` bytes at `file` (which must not
+/// exist), with the key in `key_file`.
+pub fn create(qemu_img: &Path, key_file: &Path, file: &Path, size: u64) -> Result<(), String> {
+    if fs::symlink_metadata(file).is_ok() || !file.is_absolute() {
+        return Err(format!("{} can't be made", file.display()));
+    }
+    run(Command::new(qemu_img)
+        .args(["create", "-q", "-f", "qcow2", "--object"])
+        .arg(secret_object(key_file)?)
+        .args([
+            "-o",
+            &format!("cluster_size=65536,lazy_refcounts=on,encrypt.format=luks,encrypt.key-secret={SECRET_ID}"),
+        ])
+        .arg(file)
+        .arg(size.to_string()))
+}
+
+/// Grows the encrypted image at `file` to `size` bytes, with the key in `key_file`.
+pub fn resize(qemu_img: &Path, key_file: &Path, file: &Path, size: u64) -> Result<(), String> {
+    run(Command::new(qemu_img)
+        .args(["resize", "-q", "--object"])
+        .arg(secret_object(key_file)?)
+        .arg(keyed(file)?)
+        .arg(size.to_string()))
+}
+
 /// Where a disk's image is rewritten before it takes the image's place.
 pub fn staging(image: &Path) -> PathBuf {
     let mut name = image.file_name().unwrap_or_default().to_os_string();

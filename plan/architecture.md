@@ -100,6 +100,9 @@ it over the REST API later.
   and QEMU as a private file (a `secret` object with `file=`), never on a command line.
   `vm.encrypt`/`vm.decrypt` (`commands::encrypt`) are jobs that save the spec after
   each disk. `encryption::blocker` refuses what would need plain images.
+- `engine::commands::disks` (HW.2): `vm.disk-add`, `vm.disk-remove`, `vm.disk-grow`
+  on a shut-down VM. A disk's id is `diskN`; its image `disks/<id>.qcow2` (a free name).
+  Removing never deletes an image a snapshot's spec names.
 - `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
   child that another thread is starting holds a copy of the lock file's descriptor from
   fork to exec, so a lock just let go can look held for a moment.

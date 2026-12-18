@@ -1582,3 +1582,39 @@ fn encrypting_says_what_it_needs() {
         "no key kept"
     );
 }
+
+/// Disk commands say what they need: a size or an image, a disk that exists, and
+/// qemu-img; a refused add leaves the spec as it was.
+#[test]
+fn disk_commands_say_what_they_need() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": bundle.to_str().unwrap()}));
+        a.extend(args(extra));
+        a
+    };
+    let why = |result: Result<Value, CommandError>| match result {
+        Err(CommandError::Disabled(why)) => why,
+        Err(CommandError::BadArguments(whys)) => whys.join(" "),
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let before = std::fs::read_to_string(bundle.join("vm.json")).unwrap();
+    let no_size = why(registry.run(&mut engine, "vm.disk-add", &on(json!({}))));
+    assert!(no_size.contains("size"), "{no_size}");
+    let no_tool = why(registry.run(&mut engine, "vm.disk-add", &on(json!({"size-gib": 1}))));
+    assert!(no_tool.contains("qemu-img"), "{no_tool}");
+    assert_eq!(
+        std::fs::read_to_string(bundle.join("vm.json")).unwrap(),
+        before
+    );
+    for (id, extra) in [
+        ("vm.disk-remove", json!({"disk": "disk7"})),
+        ("vm.disk-grow", json!({"disk": "disk7", "size-gib": 2})),
+    ] {
+        let none = why(registry.run(&mut engine, id, &on(extra)));
+        assert!(none.contains("no disk"), "{id}: {none}");
+    }
+}

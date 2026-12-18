@@ -341,3 +341,23 @@ pub fn create_disk(qemu_img: &Path, file: &Path, size_bytes: u64) -> Result<(), 
         ))
     }
 }
+
+/// Grows the qcow2 image at `file` to `size_bytes` (rounded up to whole 512-byte
+/// sectors); never shrinks it.
+pub fn grow(qemu_img: &Path, file: &Path, size_bytes: u64) -> Result<(), DiskError> {
+    if !file.is_absolute() {
+        return Err(DiskError::NotAbsolute(file.display().to_string()));
+    }
+    let header = bundle::read_header(file).map_err(|e| DiskError::Image(e.to_string()))?;
+    let size = size_bytes.div_ceil(512).saturating_mul(512);
+    if size <= header.size {
+        return Err(DiskError::Image(format!(
+            "the disk is already {} bytes",
+            header.size
+        )));
+    }
+    run(Command::new(qemu_img)
+        .args(["resize", "-q", "-f", "qcow2"])
+        .arg(file)
+        .arg(size.to_string()))
+}
