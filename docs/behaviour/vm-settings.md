@@ -94,8 +94,9 @@ creation.*
 
 The VM's name; the guest OS (a family by radio buttons, and a version from a list);
 the working folder, where suspend and snapshot files go, with Browse….
-*vmcraft: not planned yet (renaming, changing the guest OS after creation, and a
-separate folder for suspend and snapshot files).*
+*vmcraft: done (UI.8): the guest OS family and version change while the VM is shut
+down; the pane shows the name, renamed from the VM menu. A separate folder for suspend
+and snapshot files is left out: everything stays in the VM's folder.*
 
 ### Power
 
@@ -103,7 +104,9 @@ Enter full screen after powering on; close after powering off or suspending; rep
 battery information to the guest. "Power controls": what each toolbar power button
 does (shut down or power off the guest, suspend, start up, restart), one drop-down
 each.
-*vmcraft: not planned yet.*
+*vmcraft: done (UI.8): full screen after powering on, and closing the tab after
+powering off or suspending. Battery information and per-button power controls are
+left out.*
 
 ### Shared folders
 
@@ -116,33 +119,37 @@ Always enabled, or Enabled until the next power off or suspend; a list of folder
 
 "When powering off": just power off, revert to the snapshot, take a new snapshot, or
 ask.
-*vmcraft: not planned yet.*
+*vmcraft: done (UI.8): the engine reverts or takes the snapshot when the VM stops;
+"ask" is a question in the window with Revert to Snapshot, Take Snapshot and Just
+Power Off.*
 
 ### Automatic snapshots
 
 Turn on automatic snapshots, with an interval (daily and so on) and the most automatic
 snapshots to keep.
-*vmcraft: not planned yet.*
+*vmcraft: done (UI.8): every 1 to 720 hours while the VM runs, keeping the newest 1
+to 100 automatic snapshots (others are never touched); disk-only snapshots.*
 
 ### Guest isolation
 
 Enable drag and drop; enable copy and paste.
-*vmcraft: Share Clipboard is done, and files can be dropped on the console. A switch to
-turn drag and drop off is not planned yet.*
+*vmcraft: Share Clipboard is done, and files can be dropped on the console; turning
+drag and drop off is done (UI.8).*
 
 ### Encryption
 
 "This virtual machine is not encrypted. You can protect this virtual machine's data
 and configuration with a password." An Encrypt… button.
-*vmcraft: not planned yet. QEMU's own LUKS disk encryption, with the key in the OS
-keyring, would fit.*
+*vmcraft: planned (UI.8, next): QEMU's own LUKS disk encryption, with the key in the
+OS keyring.*
 
 ### Guest tools
 
 Synchronize the guest's time with the host; how the guest tools update (by hand,
 automatically, or the application's default).
-*vmcraft: the guest tools are done (M4). A time-sync switch is not planned yet. Tools
-updates by themselves are left out: vmcraft never updates software by itself.*
+*vmcraft: the guest tools are done (M4); the time-sync switch is done (UI.8), through
+the guest agent at each start and resume and every ten minutes. Tools updates by
+themselves are left out: vmcraft never updates software by itself.*
 
 ### VNC connections
 
@@ -160,7 +167,7 @@ Notes (free text); version, author, an appliance's web port, and the creation da
 
 Log on to a Windows guest automatically. Not available for other guests ("you must be
 running Windows 2000 or later").
-*vmcraft: not planned yet; the password would stay in the OS keyring.*
+*vmcraft: planned (UI.8, next); the password stays in the OS keyring.*
 
 ### Advanced
 
@@ -170,5 +177,6 @@ linked clone template; side-channel mitigations for one kind of host; firmware t
 (BIOS or UEFI, and Secure Boot, with a warning that changing it may stop the guest
 booting); where the VM's settings file and log are.
 *vmcraft: templates are done (Make Template); the VM's logs are done (LOG.2).
-Changing the firmware and Secure Boot after creation, and showing where the files are,
-are not planned yet. The rest has no counterpart.*
+Changing the firmware and Secure Boot after creation (with the warning; the UEFI
+variables start afresh) and showing where the files are are done (UI.8). The rest has
+no counterpart.*

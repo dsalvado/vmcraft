@@ -312,6 +312,8 @@ pub struct Vmcraft {
     /// The console fills the display, and whether the window was told so.
     full_screen: bool,
     full_screen_applied: bool,
+    /// The open tabs' VMs last seen running, to notice when they stop (UI.8).
+    seen_running: std::collections::HashSet<String>,
     /// Files dropped on a console, on their way into the guest.
     copies: crate::copies::Copies,
     /// Long commands running in the background, for the status bar.
@@ -342,6 +344,7 @@ pub enum Open {
     Rename(Rename),
     Scan(crate::dialogs::ScanResults),
     Confirm(Confirm),
+    Choose(crate::dialogs::Choose),
     Settings(Box<NetworkSettings>),
     Editor(NetworkEditor),
     NewVm(Box<NewVmForm>),
@@ -410,6 +413,7 @@ impl Vmcraft {
             clipboard_agent: None,
             full_screen: false,
             full_screen_applied: false,
+            seen_running: std::collections::HashSet::new(),
             copies: crate::copies::Copies::default(),
             jobs: crate::jobs::Jobs::default(),
             thumbnail_bar: false,
@@ -822,6 +826,10 @@ impl Vmcraft {
             Some(Open::Rename(form)) => Ok(form.accept()),
             Some(Open::Scan(form)) => Ok(form.accept()),
             Some(Open::Confirm(confirm)) => Ok(confirm.outcome.clone()),
+            Some(Open::Choose(choose)) => Ok(choose
+                .answers
+                .first()
+                .map_or(Outcome::Closed, |(_, outcome)| outcome.clone())),
             Some(Open::Manager(_) | Open::Settings(_) | Open::Editor(_) | Open::Devices(_))
             | None => return,
         };
@@ -1082,6 +1090,7 @@ impl Vmcraft {
             Some(Open::Rename(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Scan(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
+            Some(Open::Choose(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Settings(dialog)) => {
                 let answer = dialog.show(ui);
                 if let Some(purpose) = dialog.take_browse()
@@ -1505,6 +1514,94 @@ impl Vmcraft {
             && let Some(bundle) = &context.bundle
         {
             self.consoles_shown.insert(bundle.clone(), Page::Console);
+            if self
+                .vm_options(bundle)
+                .is_some_and(|options| options.full_screen)
+            {
+                self.full_screen = true;
+            }
+        }
+    }
+
+    /// The options (Settings › Options) of the VM at `bundle`, read afresh.
+    fn vm_options(&mut self, bundle: &str) -> Option<crate::settings::OptionsForm> {
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle.to_owned()));
+        let info = self.backend.run("vm.info", &arguments).ok()?;
+        Some(crate::settings::OptionsForm::read(info.get("spec")?))
+    }
+
+    /// Notices the open tabs' VMs that stopped since they were seen running, and does
+    /// what their options say ([`Self::stopped_here`]).
+    fn notice_stops(&mut self) {
+        let stopped: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.running == Some(false) && self.seen_running.contains(&tab.bundle))
+            .map(|tab| tab.bundle.clone())
+            .collect();
+        self.seen_running = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.running == Some(true))
+            .map(|tab| tab.bundle.clone())
+            .collect();
+        for bundle in stopped {
+            self.stopped_here(&bundle);
+        }
+    }
+
+    /// The VM at `bundle` stopped (or was suspended) while it was seen running: closes
+    /// its tab when its options say so, and asks what to do with its disks when they say
+    /// "Ask me".
+    fn stopped_here(&mut self, bundle: &str) {
+        let Some(options) = self.vm_options(bundle) else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle.to_owned()));
+        let suspended = self
+            .backend
+            .run("vm.status", &arguments)
+            .ok()
+            .and_then(|status| {
+                status
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            == Some("suspended".to_owned());
+        let Some(index) = self.tabs.iter().position(|tab| tab.bundle == bundle) else {
+            return;
+        };
+        let index = index + 1;
+        if !suspended && options.on_power_off == "ask" && self.dialog.is_none() {
+            let name = self
+                .tabs
+                .get(index.saturating_sub(1))
+                .map_or_else(|| "The VM".to_owned(), |tab| tab.name.clone());
+            let run = |id: &str| {
+                let mut arguments = Map::new();
+                arguments.insert("bundle".into(), Value::String(bundle.to_owned()));
+                Outcome::Run {
+                    id: id.into(),
+                    arguments,
+                }
+            };
+            self.dialog = Some(Open::Choose(crate::dialogs::Choose::new(
+                "Powered Off".into(),
+                format!(
+                    "{name} was powered off. Revert it to its current snapshot (losing the changes since), keep the changes in a new snapshot, or just leave it as it is?"
+                ),
+                vec![
+                    ("Revert to Snapshot".into(), run("vm.revert-current")),
+                    ("Take Snapshot".into(), run("vm.snapshot")),
+                    ("Just Power Off".into(), Outcome::Closed),
+                ],
+            )));
+        }
+        if options.close_tab {
+            self.close_tab(index);
         }
     }
 
@@ -1645,6 +1742,7 @@ impl Vmcraft {
         self.refresh_tools();
         self.refresh_devices();
         self.states_for = None;
+        self.notice_stops();
     }
 
     /// Closes the tab and forgets what the window kept of the VM at `bundle`, deleted.

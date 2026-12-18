@@ -84,6 +84,25 @@ pub(crate) fn problems(spec: &VmSpec) -> Vec<Problem> {
     if let Err(why) = check_description(&spec.description) {
         p.add("description", why);
     }
+    if let Some(auto) = spec.options.auto_snapshots {
+        if !(1..=crate::MAX_AUTO_SNAPSHOT_HOURS).contains(&auto.every_hours) {
+            p.add(
+                "options.auto_snapshots.every_hours",
+                format!("must be 1 to {}", crate::MAX_AUTO_SNAPSHOT_HOURS),
+            );
+        }
+        if !(1..=crate::MAX_AUTO_SNAPSHOTS_KEPT).contains(&auto.keep) {
+            p.add(
+                "options.auto_snapshots.keep",
+                format!("must be 1 to {}", crate::MAX_AUTO_SNAPSHOTS_KEPT),
+            );
+        }
+    }
+    if let Some(account) = &spec.options.autologin
+        && let Err(why) = check_account(account)
+    {
+        p.add("options.autologin", why);
+    }
     if let Some(variant) = &spec.guest.variant
         && !is_catalog_id(variant)
     {
@@ -253,6 +272,23 @@ fn is_usb_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Checks a Windows account name for autologin: 1 to [`crate::MAX_ACCOUNT_CHARS`]
+/// characters, none of those Windows refuses in account names, no control characters.
+pub fn check_account(account: &str) -> Result<(), &'static str> {
+    let count = account.chars().count();
+    if count == 0 || count > crate::MAX_ACCOUNT_CHARS {
+        return Err("must be 1 to 20 characters");
+    }
+    if account.trim() != account || account.ends_with('.') {
+        return Err("must not start or end with spaces, or end with a dot");
+    }
+    let refused = |c: char| c.is_control() || "\"/\\[]:;|=,+*?<>@".contains(c);
+    if account.chars().any(refused) {
+        return Err("must not hold control characters or any of \" / \\ [ ] : ; | = , + * ? < > @");
+    }
+    Ok(())
 }
 
 /// Checks a VM description: at most [`MAX_DESCRIPTION_CHARS`], and no control

@@ -1347,3 +1347,145 @@ fn upgrade_machine_moves_an_older_vm_to_this_qemus_newest() {
     let info = registry.run(&mut engine, "vm.info", &on).unwrap();
     assert_eq!(info["spec"]["machine"]["version"], "8.2");
 }
+
+#[test]
+fn options_are_kept_in_the_spec_and_checked() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": bundle.to_str().unwrap()}));
+        a.extend(args(extra));
+        a
+    };
+    let run = |engine: &mut Engine, id: &str, extra: Value| registry.run(engine, id, &on(extra));
+    run(
+        &mut engine,
+        "vm.power-options",
+        json!({"full-screen": true}),
+    )
+    .unwrap();
+    run(
+        &mut engine,
+        "vm.snapshot-on-power-off",
+        json!({"action": "revert"}),
+    )
+    .unwrap();
+    run(
+        &mut engine,
+        "vm.auto-snapshots",
+        json!({"every-hours": 6, "keep": 4}),
+    )
+    .unwrap();
+    run(&mut engine, "vm.drag-and-drop", json!({"on": false})).unwrap();
+    run(&mut engine, "vm.time-sync", json!({"on": true})).unwrap();
+    let options = run(&mut engine, "vm.info", json!({})).unwrap()["spec"]["options"].clone();
+    assert_eq!(
+        options,
+        json!({"full_screen_on_power_on": true, "on_power_off": "revert",
+               "auto_snapshots": {"every_hours": 6, "keep": 4},
+               "no_drag_and_drop": true, "time_sync": true})
+    );
+    // Out of range is refused, before anything is written.
+    assert!(
+        run(
+            &mut engine,
+            "vm.auto-snapshots",
+            json!({"every-hours": 721})
+        )
+        .is_err()
+    );
+    assert!(
+        run(
+            &mut engine,
+            "vm.auto-snapshots",
+            json!({"every-hours": 1, "keep": 0})
+        )
+        .is_err()
+    );
+    // Back to the defaults: nothing is written.
+    run(
+        &mut engine,
+        "vm.power-options",
+        json!({"full-screen": false}),
+    )
+    .unwrap();
+    run(
+        &mut engine,
+        "vm.snapshot-on-power-off",
+        json!({"action": "power-off"}),
+    )
+    .unwrap();
+    run(&mut engine, "vm.auto-snapshots", json!({"every-hours": 0})).unwrap();
+    run(&mut engine, "vm.drag-and-drop", json!({"on": true})).unwrap();
+    run(&mut engine, "vm.time-sync", json!({"on": false})).unwrap();
+    let spec = std::fs::read_to_string(bundle.join("vm.json")).unwrap();
+    assert!(!spec.contains("options"), "{spec}");
+}
+
+#[test]
+fn guest_os_and_firmware_change_while_shut_down() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": bundle.to_str().unwrap()}));
+        a.extend(args(extra));
+        a
+    };
+    let changed = registry
+        .run(
+            &mut engine,
+            "vm.set-guest-os",
+            &on(json!({"family": "windows", "variant": "windows-11"})),
+        )
+        .unwrap();
+    assert_eq!(
+        changed["guest"],
+        json!({"family": "windows", "variant": "windows-11"})
+    );
+    assert!(
+        registry
+            .run(
+                &mut engine,
+                "vm.set-guest-os",
+                &on(json!({"family": "linux", "variant": "Not An Id"}))
+            )
+            .is_err(),
+        "variants are catalog ids"
+    );
+    // UEFI by default; the variables go when the firmware changes.
+    let vars = bundle.join("nvram/uefi-vars.fd");
+    std::fs::create_dir_all(vars.parent().unwrap()).unwrap();
+    std::fs::write(&vars, b"vars").unwrap();
+    let same = registry
+        .run(
+            &mut engine,
+            "vm.set-firmware",
+            &on(json!({"firmware": "uefi"})),
+        )
+        .unwrap();
+    assert_eq!(same["changed"], json!(false));
+    assert!(vars.exists(), "nothing changed, so the variables stay");
+    registry
+        .run(
+            &mut engine,
+            "vm.set-firmware",
+            &on(json!({"firmware": "uefi-secure-boot"})),
+        )
+        .unwrap();
+    assert!(!vars.exists(), "Secure Boot's variables start afresh");
+    registry
+        .run(
+            &mut engine,
+            "vm.set-firmware",
+            &on(json!({"firmware": "bios"})),
+        )
+        .unwrap();
+    let info = registry
+        .run(&mut engine, "vm.info", &on(json!({})))
+        .unwrap();
+    assert_eq!(info["spec"]["firmware"], json!({"type": "bios"}));
+}

@@ -23,7 +23,7 @@ pub use path::{BundlePath, BundlePathError};
 pub use validate::{
     MAX_AUTOSTART_DELAY_SECS, MAX_AUTOSTART_ORDER, MAX_CDROMS, MAX_DESCRIPTION_CHARS, MAX_DISPLAYS,
     MAX_FORWARDS, MAX_MEMORY_MIB, MAX_NAME_CHARS, MAX_SHARED_FOLDERS, MAX_USB_RULES,
-    MIN_MEMORY_MIB, Problem, check_description,
+    MIN_MEMORY_MIB, Problem, check_account, check_description,
 };
 
 /// The spec version this build writes, and the newest it can read.
@@ -117,7 +117,94 @@ pub struct VmSpec {
     /// Written only when set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub tools_reminder_off: bool,
+    /// How vmcraft treats the VM (Settings › Options): what happens at power on and
+    /// off, automatic snapshots, drag and drop, the guest's clock, autologin. Not
+    /// settings of its hardware, so reverting to a snapshot keeps the current ones.
+    /// Written only when one is set.
+    #[serde(default, skip_serializing_if = "VmOptions::is_default")]
+    pub options: VmOptions,
 }
+
+/// The VM's options (Settings › Options), each written only when set.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VmOptions {
+    /// The window shows the console full screen after powering the VM on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub full_screen_on_power_on: bool,
+    /// The window closes the VM's tab after it powers off or suspends.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub close_on_power_off: bool,
+    /// What happens when the VM powers off.
+    #[serde(default, skip_serializing_if = "PowerOffAction::is_default")]
+    pub on_power_off: PowerOffAction,
+    /// Snapshots taken on a schedule while the VM runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_snapshots: Option<AutoSnapshots>,
+    /// Files dropped on the console are not copied into the guest.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_drag_and_drop: bool,
+    /// The guest's clock is set from this computer's through the guest agent, at
+    /// each start and resume and every few minutes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub time_sync: bool,
+    /// The account a Windows guest logs on to by itself; its password is only in the
+    /// OS keyring (and the guest's own autologin store).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autologin: Option<String>,
+}
+
+impl VmOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// What happens when the VM powers off (Settings › Options › Snapshots).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerOffAction {
+    /// Nothing more: the VM is off.
+    #[default]
+    PowerOff,
+    /// Go back to the current snapshot, so each run starts from it.
+    Revert,
+    /// Take a snapshot of what the VM had when it stopped.
+    Snapshot,
+    /// The window asks which.
+    Ask,
+}
+
+impl PowerOffAction {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PowerOff => "power-off",
+            Self::Revert => "revert",
+            Self::Snapshot => "snapshot",
+            Self::Ask => "ask",
+        }
+    }
+}
+
+/// Automatic snapshots: one every `every_hours` while the VM runs, the newest `keep`
+/// kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoSnapshots {
+    pub every_hours: u32,
+    pub keep: u32,
+}
+
+/// The longest interval between automatic snapshots, in hours (30 days).
+pub const MAX_AUTO_SNAPSHOT_HOURS: u32 = 720;
+/// The most automatic snapshots kept.
+pub const MAX_AUTO_SNAPSHOTS_KEPT: u32 = 100;
+/// The longest autologin account name, in characters (Windows' own limit).
+pub const MAX_ACCOUNT_CHARS: usize = 20;
 
 /// Starting with the host: when, and in which order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

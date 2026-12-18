@@ -84,6 +84,11 @@ it over the REST API later.
   `SCAN_FOLDERS`, `SCAN_FOUND`; directory entries' own types, so links are never
   followed) and `vm.upgrade-machine`, whose enabled check says why a VM can't move to
   a newer machine version.
+- `engine::commands::options` (UI.8) holds the VM's options (`spec::VmOptions`, kept
+  across snapshot reverts) and what follows a stop: `after_stop` reverts or snapshots as
+  the options say, from `vm.power-off` and from `Engine::reap_exited`, which also runs
+  `options::tick` at most every 30 seconds (automatic snapshots, guest clock sync).
+  The window's Options panes are `ui-egui::settings::options`.
 - `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
   child that another thread is starting holds a copy of the lock file's descriptor from
   fork to exec, so a lock just let go can look held for a moment.

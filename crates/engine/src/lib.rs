@@ -92,6 +92,8 @@ mod engine_state {
         fetch: std::sync::Arc<dyn crate::download::Fetch>,
         /// Long commands running in the background ([`crate::jobs`]).
         jobs: crate::jobs::Jobs,
+        /// The periodic look at the running VMs' options ([`crate::commands::options`]).
+        housekeeping: crate::commands::options::Housekeeping,
     }
 
     impl Engine {
@@ -107,7 +109,31 @@ mod engine_state {
                 downloads: crate::download::Downloads::default(),
                 fetch: std::sync::Arc::new(crate::download::Https::default()),
                 jobs: crate::jobs::Jobs::default(),
+                housekeeping: crate::commands::options::Housekeeping::default(),
             }
+        }
+
+        /// Whether the periodic look at the running VMs is due; if so, it starts now.
+        pub(crate) fn tick_due(&mut self, every: std::time::Duration) -> bool {
+            self.housekeeping.tick_due(every)
+        }
+
+        /// Whether VM `id`'s clock is due to be set again.
+        pub(crate) fn clock_due(&self, id: Uuid, every: std::time::Duration) -> bool {
+            self.housekeeping.clock_due(id, every)
+        }
+
+        /// Notes that VM `id`'s clock was just set.
+        pub(crate) fn clock_set(&mut self, id: Uuid) {
+            self.housekeeping.clock_set(id);
+        }
+
+        /// The VMs running here, with their folders.
+        pub(crate) fn running_roots(&self) -> Vec<(Uuid, std::path::PathBuf)> {
+            self.running
+                .iter()
+                .map(|(id, vm)| (*id, vm.root().to_owned()))
+                .collect()
         }
 
         /// Catalog image downloads ([`crate::download`]).
@@ -351,9 +377,13 @@ mod engine_state {
                 .iter_mut()
                 .filter_map(|(id, vm)| vm.has_exited().then_some(*id))
                 .collect();
+            let mut stopped = Vec::new();
             for id in &exited {
                 log::info!("VM {id} stopped: its QEMU exited");
-                self.running.remove(id);
+                if let Some(vm) = self.running.remove(id) {
+                    stopped.push(vm.root().to_owned());
+                }
+                self.housekeeping.forget(id);
             }
             let in_use: HashSet<String> = self
                 .running
@@ -362,6 +392,11 @@ mod engine_state {
                 .collect();
             self.switches.stop_idle(&in_use);
             self.settle_jobs();
+            // What the stopped VMs' options ask for, then the running VMs' schedule.
+            for root in stopped {
+                crate::commands::options::after_stop(self, &root);
+            }
+            crate::commands::options::tick(self);
             exited
         }
     }

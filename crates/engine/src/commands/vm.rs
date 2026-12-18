@@ -1010,6 +1010,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         usb: Vec::new(),
         description: String::new(),
         tools_reminder_off: false,
+        options: spec::VmOptions::default(),
     };
 
     // The folder is made when missing, such as the New VM form's default (~/vmcraft).
@@ -1569,7 +1570,9 @@ fn power_off(engine: &mut Engine, params: &Params) -> Output {
     let vm = engine
         .take_running(&id)
         .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
+    let root = vm.root().to_owned();
     let exit = vm.power_off().map_err(CommandError::failed)?;
+    super::options::after_stop(engine, &root);
     Ok(json!({"exit_code": exit.code()}))
 }
 
@@ -2403,6 +2406,11 @@ fn drop_file(engine: &mut Engine, params: &Params) -> Output {
     let id = spec.id;
     if engine.is_running_elsewhere(&id) {
         return Err(CommandError::Disabled(ELSEWHERE.into()));
+    }
+    if spec.options.no_drag_and_drop {
+        return Err(CommandError::Disabled(
+            "Drag and drop is off for this VM: turn it on in its Settings › Options.".into(),
+        ));
     }
     let family = Family::of(&spec.guest.family);
     let folder = match params.text("folder") {

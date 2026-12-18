@@ -16,7 +16,7 @@ use crate::snapshot::{
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
-const TAKE_PARAMS: &[ParamSpec] = &[
+pub(super) const TAKE_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::optional(
         "name",
@@ -35,7 +35,7 @@ const TAKE_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
-const SNAPSHOT_PARAMS: &[ParamSpec] = &[
+pub(super) const SNAPSHOT_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::required(
         "snapshot",
@@ -104,7 +104,7 @@ fn here_or_stopped(engine: &Engine, arguments: &Map<String, Value>) -> Result<()
     }
 }
 
-fn take(engine: &mut Engine, params: &Params) -> Output {
+pub(super) fn take(engine: &mut Engine, params: &Params) -> Output {
     let (mut bundle, _) = open_repaired(engine, params)?;
     let new = NewSnapshot {
         name: params.text("name").map(str::to_owned),
@@ -174,7 +174,7 @@ fn has_current(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), St
     }
 }
 
-fn revert_current(engine: &mut Engine, params: &Params) -> Output {
+pub(super) fn revert_current(engine: &mut Engine, params: &Params) -> Output {
     let current = open(params)?
         .snapshots()
         .map_err(CommandError::failed)?
@@ -205,18 +205,16 @@ fn revert_inner(engine: &mut Engine, params: &Params, target: Uuid) -> Output {
     if let Some(vm) = engine.take_running(&id) {
         vm.power_off().map_err(CommandError::failed)?;
     }
-    let description = bundle.spec().description.clone();
-    let reminder_off = bundle.spec().tools_reminder_off;
+    let kept = Kept::of(bundle.spec());
     let reverted = revert(&mut bundle, engine.host.qemu_img.as_deref(), target)
         .map_err(CommandError::failed)?;
-    // The description and the guest tools reminder are about the VM, not settings:
-    // the current ones stay.
+    // The description, the guest tools reminder and the options are about the VM, not
+    // settings of its hardware: the current ones stay.
     let mut after = Bundle::open(bundle.root()).map_err(CommandError::failed)?;
-    if after.spec().description != description || after.spec().tools_reminder_off != reminder_off {
+    if Kept::of(after.spec()) != kept {
         let _lock = after.lock().map_err(CommandError::failed)?;
         let mut spec = after.spec().clone();
-        spec.description = description;
-        spec.tools_reminder_off = reminder_off;
+        kept.put(&mut spec);
         after.save_spec(spec).map_err(CommandError::failed)?;
     }
     let bundle = after;
@@ -266,7 +264,7 @@ fn revert_inner(engine: &mut Engine, params: &Params, target: Uuid) -> Output {
     Ok(result)
 }
 
-fn delete_snapshot(engine: &mut Engine, params: &Params) -> Output {
+pub(super) fn delete_snapshot(engine: &mut Engine, params: &Params) -> Output {
     let target = snapshot_id(params)?;
     let (mut bundle, _) = open_repaired(engine, params)?;
     let running = engine.is_running(&bundle.spec().id);
@@ -313,4 +311,29 @@ fn describe(snapshot: &bundle::Snapshot) -> Value {
         "created": snapshot.created,
         "memory": snapshot.memory,
     })
+}
+
+/// What a revert keeps from the VM as it is: what is about the VM rather than its
+/// hardware.
+#[derive(PartialEq)]
+struct Kept {
+    description: String,
+    tools_reminder_off: bool,
+    options: spec::VmOptions,
+}
+
+impl Kept {
+    fn of(spec: &spec::VmSpec) -> Self {
+        Self {
+            description: spec.description.clone(),
+            tools_reminder_off: spec.tools_reminder_off,
+            options: spec.options.clone(),
+        }
+    }
+
+    fn put(self, spec: &mut spec::VmSpec) {
+        spec.description = self.description;
+        spec.tools_reminder_off = self.tools_reminder_off;
+        spec.options = self.options;
+    }
 }

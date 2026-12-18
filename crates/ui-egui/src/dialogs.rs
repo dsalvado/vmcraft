@@ -603,6 +603,60 @@ impl Rename {
     }
 }
 
+/// A question with several answers, each running its own outcome (UI.8's "Ask me"
+/// at power off); closing the dialog runs nothing.
+#[derive(Debug, Clone)]
+pub struct Choose {
+    pub title: String,
+    pub message: String,
+    /// Each answer's button, and what it runs.
+    pub answers: Vec<(String, Outcome)>,
+    open: bool,
+}
+
+impl Choose {
+    pub fn new(title: String, message: String, answers: Vec<(String, Outcome)>) -> Self {
+        Self {
+            title,
+            message,
+            answers,
+            open: true,
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Outcome> {
+        let buttons: Vec<FooterButton> = self
+            .answers
+            .iter()
+            .enumerate()
+            .map(|(at, (label, _))| {
+                let role = if at == 0 {
+                    DialogRole::Accept
+                } else {
+                    DialogRole::Other
+                };
+                FooterButton::new(label.clone(), role)
+            })
+            .collect();
+        let message = self.message.clone();
+        let shown = Dialog::prompt(self.title.clone())
+            .opened(Bind::bound(&mut self.open))
+            .buttons(buttons)
+            .show(ui, |ui, _| {
+                Text::new(message.clone()).show(ui);
+            });
+        match (shown.output.picked, shown.output.closed) {
+            (Some(at), _) => Some(
+                self.answers
+                    .get(at)
+                    .map_or(Outcome::Closed, |(_, outcome)| outcome.clone()),
+            ),
+            (_, Some(_)) => Some(Outcome::Closed),
+            _ => None,
+        }
+    }
+}
+
 /// A question before reverting or deleting.
 #[derive(Debug, Clone)]
 pub struct Confirm {

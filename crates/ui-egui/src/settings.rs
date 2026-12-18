@@ -35,6 +35,9 @@ use crate::dialogs::{Outcome, Target};
 use crate::hardware::Device;
 use crate::look::{self, Entry};
 
+mod options;
+pub use options::OptionsForm;
+
 /// The longest text kept from a backend answer.
 const MAX_TEXT: usize = 300;
 
@@ -152,6 +155,13 @@ pub enum Pane {
     Clipboard,
     Autostart,
     Shares,
+    /// Options (UI.8): the guest OS.
+    General,
+    Power,
+    Snapshots,
+    Isolation,
+    GuestTools,
+    Advanced,
 }
 
 /// The fewest MiB of memory the backend takes.
@@ -255,6 +265,9 @@ pub struct NetworkSettings {
     pub cpu_model_wanted: String,
     /// The window can show file dialogs (Add Folder's and the CD/DVD's Browse).
     pub can_browse: bool,
+    /// The VM's options as it has them, and as the Options panes' fields say.
+    pub options: OptionsForm,
+    pub options_wanted: OptionsForm,
     /// Browse was pressed: for a folder to share, or a disc image.
     browse: Option<crate::backend::PickFor>,
     open: bool,
@@ -588,9 +601,12 @@ impl NetworkSettings {
         });
         let spec = info.get("spec").cloned().unwrap_or(Value::Null);
         let autostart = autostart(&spec);
+        let options = OptionsForm::read(&spec);
         let devices = crate::hardware::devices(&info);
         Self {
             devices,
+            options_wanted: options.clone(),
+            options,
             entry: 0,
             can_browse: false,
             browse: None,
@@ -671,7 +687,42 @@ impl NetworkSettings {
     /// The page's list: each entry's pane and how the list shows it.
     pub fn panes(&self) -> Vec<(Pane, Entry)> {
         if self.page == OPTIONS {
-            let mut panes = Vec::new();
+            let on = |on: bool| if on { "On" } else { "Off" };
+            let o = &self.options;
+            let family = match o.family.as_str() {
+                "windows" => "Windows",
+                "bsd" => "BSD",
+                "other" => "Other",
+                _ => "Linux",
+            };
+            let mut panes = vec![
+                (Pane::General, Entry::new("info", "General").value(family)),
+                (
+                    Pane::Power,
+                    Entry::new("play", "Power").value(on(o.full_screen || o.close_tab)),
+                ),
+                (
+                    Pane::Snapshots,
+                    Entry::new("camera", "Snapshots")
+                        .value(on(o.auto_on || o.on_power_off != "power-off")),
+                ),
+                (
+                    Pane::Isolation,
+                    Entry::new("lock", "Guest isolation").value(if o.drag_and_drop {
+                        "Drag and drop"
+                    } else {
+                        "Isolated"
+                    }),
+                ),
+                (
+                    Pane::GuestTools,
+                    Entry::new("clock", "Guest tools").value(if o.time_sync {
+                        "Time sync on"
+                    } else {
+                        "Time sync off"
+                    }),
+                ),
+            ];
             if self.clipboard.is_some() {
                 let on = if self.clipboard_wanted || self.clipboard.is_some_and(|c| c.always) {
                     "Shared"
@@ -691,6 +742,14 @@ impl NetworkSettings {
             panes.push((
                 Pane::Shares,
                 Entry::new("folder", "Shared folders").value(self.shares.len().to_string()),
+            ));
+            let firmware = match self.options.firmware.as_str() {
+                "bios" => "BIOS",
+                _ => "UEFI",
+            };
+            panes.push((
+                Pane::Advanced,
+                Entry::new("settings", "Advanced").value(firmware),
             ));
             return panes;
         }
@@ -1524,6 +1583,12 @@ impl NetworkSettings {
             Pane::Clipboard => self.clipboard_section(ui, changeable),
             Pane::Autostart => self.autostart_section(ui),
             Pane::Shares => self.shares_section(ui, changeable),
+            Pane::General => self.general_section(ui, changeable),
+            Pane::Power => self.power_section(ui),
+            Pane::Snapshots => self.snapshots_section(ui),
+            Pane::Isolation => self.isolation_section(ui),
+            Pane::GuestTools => self.guest_tools_section(ui),
+            Pane::Advanced => self.advanced_section(ui, changeable),
         }
     }
 
