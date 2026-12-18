@@ -334,6 +334,21 @@ pub struct Cpu {
     /// any other value names a baseline model such as `x86-64-v3`, which keeps the VM
     /// movable between hosts.
     pub model: String,
+    /// Cores in each processor (socket): `count` must be a multiple of it. Without it
+    /// QEMU puts every virtual CPU on one socket. Some guests, such as Windows client
+    /// editions, use at most two sockets. Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cores_per_socket: Option<u32>,
+    /// Gives the guest the processor's virtualization extensions (VT-x or AMD-V), so it
+    /// can run VMs of its own (nested virtualization): on or off when set; unset, as
+    /// the CPU model gives them (the host's model passes them when this computer
+    /// allows nesting, baseline models don't). Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested: Option<bool>,
+    /// Gives the guest the processor's performance counters (for profilers): on or off
+    /// when set; unset, as QEMU's default for the CPU model. Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perf_counters: Option<bool>,
 }
 
 /// The firmware the VM boots with.

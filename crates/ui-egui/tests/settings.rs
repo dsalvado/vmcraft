@@ -469,4 +469,39 @@ fn memory_and_processors_change_from_settings() {
     assert_eq!(back.pane(), Some(Pane::Processors));
     assert_eq!(back.cpus_text, "1");
     assert_eq!(back.cpu_model_wanted, "x86-64-v3");
+    assert_eq!(back.cpu_extras_wanted.cores_text, "1", "cores follow");
+    assert!(!back.cpu_extras_wanted.perf_counters);
+
+    // UI.9: cores per processor and the counters; a layout that can't be is refused.
+    {
+        let input = app.borrow_mut().command_input();
+        let shown = Rc::clone(&app);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+        fixture
+            .commands(input)
+            .room(Vec2::new(1400.0, 1000.0))
+            .idle(6);
+        for label in [
+            "Cores per processor",
+            "Give the guest the processor's virtualization extensions (nested VMs)",
+            "Give the guest the processor's performance counters",
+        ] {
+            assert!(fixture.by_label(label).is_some(), "{label} is shown");
+        }
+    }
+    let mut odd = settings(&app);
+    odd.cpus_text = "1".into();
+    odd.cpu_extras_wanted.cores_text = "2".into();
+    assert!(odd.set_cpus().unwrap_err().contains("divides"));
+    let mut counters = settings(&app);
+    counters.cpu_extras_wanted.perf_counters = true;
+    match counters.set_cpus().unwrap() {
+        ui_egui::dialogs::Outcome::Run { id, arguments } => {
+            assert_eq!(id, "vm.set-cpus");
+            assert_eq!(arguments["perf-counters"], true);
+            assert_eq!(arguments["cores-per-socket"], 1);
+            assert!(arguments.get("nested").is_none(), "unchanged: not sent");
+        }
+        other => panic!("{other:?}"),
+    }
 }

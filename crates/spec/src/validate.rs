@@ -130,6 +130,14 @@ pub(crate) fn problems(spec: &VmSpec) -> Vec<Problem> {
     if !(1..=MAX_CPUS).contains(&spec.cpu.count) {
         p.add("cpu.count", format!("must be 1 to {MAX_CPUS}"));
     }
+    if let Some(cores) = spec.cpu.cores_per_socket
+        && (cores == 0 || !spec.cpu.count.is_multiple_of(cores))
+    {
+        p.add(
+            "cpu.cores_per_socket",
+            "must be at least 1 and divide the number of CPUs".to_owned(),
+        );
+    }
     if !is_cpu_model(&spec.cpu.model) {
         p.add(
             "cpu.model",

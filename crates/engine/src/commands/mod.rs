@@ -20,7 +20,7 @@ mod clone;
 mod devices;
 mod disks;
 mod encrypt;
-mod hardware;
+pub mod hardware;
 mod host;
 mod jobs;
 mod later;

@@ -81,6 +81,9 @@ pub struct Launch<'a> {
     /// Where QEMU plays the guest's sound ([`crate::host::Host::audio`]).
     pub audio: crate::host::Audio,
     pub accel: Accel,
+    /// This processor's virtualization extensions (`VT-x` or `AMD-V`), which nested
+    /// virtualization turns on in the guest's CPU.
+    pub host_virtualization: Option<&'static str>,
     /// Run QEMU under its seccomp sandbox.
     pub sandbox: bool,
     /// Start paused, waiting for a saved state (`-S -incoming defer`): resuming a
@@ -279,7 +282,7 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
         args.push("defer");
     }
     args.push("-smp");
-    args.push(spec.cpu.count.to_string());
+    args.push(smp(&spec.cpu));
     args.push("-m");
     args.push(format!("{}M", spec.memory_mib));
     if !launch.virtiofs_sockets.is_empty() {
@@ -644,8 +647,33 @@ fn cpu(args: &mut Args, launch: &Launch<'_>) {
     if spec.guest.family == GuestFamily::Windows && launch.accel == Accel::Kvm {
         model.push_str(",hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-time");
     }
+    if spec.arch == Arch::X86_64 {
+        match (spec.cpu.nested, launch.host_virtualization) {
+            (Some(true), Some("AMD-V")) => model.push_str(",svm=on"),
+            (Some(true), _) => model.push_str(",vmx=on"),
+            (Some(false), _) => model.push_str(",vmx=off,svm=off"),
+            (None, _) => {}
+        }
+    }
+    match spec.cpu.perf_counters {
+        Some(true) => model.push_str(",pmu=on"),
+        Some(false) => model.push_str(",pmu=off"),
+        None => {}
+    }
     args.push("-cpu");
     args.push(model);
+}
+
+/// `-smp`: the number of CPUs, and how they sit on sockets when the spec says.
+pub fn smp(cpu: &spec::Cpu) -> String {
+    match cpu.cores_per_socket {
+        Some(cores) if cores > 0 && cpu.count.is_multiple_of(cores) => format!(
+            "{},sockets={},cores={cores},threads=1",
+            cpu.count,
+            cpu.count / cores
+        ),
+        _ => cpu.count.to_string(),
+    }
 }
 
 /// The spec names movable baselines by their x86-64 psABI level, which QEMU before 9.x
@@ -1048,6 +1076,7 @@ mod tests {
             dbus_display: true,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
+            host_virtualization: Some("VT-x"),
             sandbox: true,
             incoming: false,
             boot_menu_wait: None,
@@ -1179,6 +1208,32 @@ mod tests {
                     .any(|d| d["driver"] == "virtio-scsi-pci")
             );
         }
+    }
+
+    #[test]
+    fn processors_take_sockets_nesting_and_counters() {
+        let spec = spec_with(|v| {
+            v["cpu"]["cores_per_socket"] = json!(2);
+            v["cpu"]["nested"] = json!(true);
+            v["cpu"]["perf_counters"] = json!(false);
+        });
+        let fw = firmware(true);
+        let mut launch = launch_for(&spec, &fw);
+        let args = |launch: &Launch<'_>| -> Vec<String> {
+            qemu_args(launch)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect()
+        };
+        let intel = args(&launch);
+        assert_eq!(values(&intel, "-smp"), ["4,sockets=2,cores=2,threads=1"]);
+        assert!(values(&intel, "-cpu")[0].ends_with(",vmx=on,pmu=off"));
+        launch.host_virtualization = Some("AMD-V");
+        assert!(values(&args(&launch), "-cpu")[0].ends_with(",svm=on,pmu=off"));
+        let off = spec_with(|v| v["cpu"]["nested"] = json!(false));
+        let off = args(&launch_for(&off, &fw));
+        assert!(values(&off, "-cpu")[0].ends_with(",vmx=off,svm=off"));
     }
 
     #[test]
@@ -1585,6 +1640,7 @@ mod tests {
             dbus_display: true,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
+            host_virtualization: Some("VT-x"),
             sandbox: true,
             incoming: false,
             boot_menu_wait: None,
@@ -1679,6 +1735,7 @@ mod tests {
             dbus_display: true,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
+            host_virtualization: Some("VT-x"),
             sandbox: true,
             incoming: false,
             boot_menu_wait: None,

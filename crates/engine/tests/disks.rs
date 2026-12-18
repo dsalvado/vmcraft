@@ -261,3 +261,19 @@ fn added_network_adapters_start_with_the_vm() {
     lab.ok("vm.nic-remove", json!({"bundle": vm, "adapter": "net1"}));
     lab.starts(&vm);
 }
+
+#[test]
+#[ignore = "needs QEMU and qemu-img; run with --ignored"]
+fn processor_options_start_with_the_vm() {
+    let mut lab = Lab::new();
+    let vm = lab.vm("Processors");
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get().min(2))
+        .unwrap_or(1);
+    lab.ok(
+        "vm.set-cpus",
+        json!({"bundle": vm, "cpus": cpus, "cores-per-socket": 1,
+               "nested": false, "perf-counters": true}),
+    );
+    lab.starts(&vm);
+}

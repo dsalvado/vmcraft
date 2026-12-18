@@ -12,7 +12,7 @@
 //! same page and adapter.
 
 use craft::ui::buttons::Button;
-use craft::ui::choice::{Radio, RadioGroup};
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{
     Bind, Gap, Props as _, Show as _, ShowCollection as _, ShowContainer as _,
 };
@@ -37,8 +37,10 @@ use crate::look::{self, Entry};
 
 mod devices;
 mod options;
+mod processors;
 pub use devices::{AddForm, DiskRow};
 pub use options::OptionsForm;
+pub use processors::CpuExtras;
 
 /// The longest text kept from a backend answer.
 const MAX_TEXT: usize = 300;
@@ -271,6 +273,10 @@ pub struct NetworkSettings {
     pub cpus_text: String,
     cpu_model: String,
     pub cpu_model_wanted: String,
+    /// Cores per processor, nested virtualization and performance counters (UI.9): as
+    /// the VM has them, and as the pane's fields say.
+    cpu_extras: CpuExtras,
+    pub cpu_extras_wanted: CpuExtras,
     /// The window can show file dialogs (Add Folder's and the CD/DVD's Browse).
     pub can_browse: bool,
     /// The VM's options as it has them, and as the Options panes' fields say.
@@ -652,6 +658,8 @@ impl NetworkSettings {
                 .get("cpu")
                 .map(|cpu| text(cpu, "model"))
                 .unwrap_or_default(),
+            cpu_extras: CpuExtras::read(&spec),
+            cpu_extras_wanted: CpuExtras::read(&spec),
             page: HARDWARE,
             autostart_on: autostart.on,
             autostart_order: autostart.order.to_string(),
@@ -924,15 +932,41 @@ impl NetworkSettings {
             .ok()
             .filter(|n| *n >= 1)
             .ok_or("The processors must be a whole number, at least 1.")?;
-        let mut arguments = json!({"bundle": self.target.bundle, "cpus": count});
+        let (now, wanted) = (&self.cpu_extras, &self.cpu_extras_wanted);
+        // Cores the VM never had set follow the processors, unless typed.
+        let cores = if !now.cores_given && wanted.cores_text == now.cores_text {
+            count
+        } else {
+            wanted
+                .cores_text
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n >= 1)
+                .ok_or("The cores per processor must be a whole number, at least 1.")?
+        };
+        if !count.is_multiple_of(cores) {
+            return Err(format!(
+                "{count} processors can't be shared out on sockets of {cores} cores each: choose a number of cores that divides it."
+            ));
+        }
+        let mut arguments = serde_json::Map::new();
+        arguments.insert("bundle".into(), json!(self.target.bundle));
+        arguments.insert("cpus".into(), json!(count));
         if CPU_MODELS
             .iter()
             .any(|(model, _)| *model == self.cpu_model_wanted)
-            && let Some(object) = arguments.as_object_mut()
         {
-            object.insert("cpu-model".into(), json!(self.cpu_model_wanted));
+            arguments.insert("cpu-model".into(), json!(self.cpu_model_wanted));
         }
-        Ok(run("vm.set-cpus", arguments))
+        arguments.insert("cores-per-socket".into(), json!(cores));
+        if wanted.nested != now.nested {
+            arguments.insert("nested".into(), json!(wanted.nested));
+        }
+        if wanted.perf_counters != now.perf_counters {
+            arguments.insert("perf-counters".into(), json!(wanted.perf_counters));
+        }
+        Ok(run("vm.set-cpus", Value::Object(arguments)))
     }
 
     /// The Memory pane: the memory in MiB, with common sizes a click away.
@@ -993,6 +1027,22 @@ impl NetworkSettings {
                     .enabled(changeable)
                     .show(ui)
             });
+        Field::new("Cores per processor")
+            .help(Help::Text(
+                "How the virtual CPUs sit on processors (sockets): the number of processors divided by this. Some guests use at most two sockets, as Windows client editions do."
+                    .into(),
+            ))
+            .show(ui, |ui, _| {
+                TextField::new(
+                    "Cores per processor",
+                    Bind::bound(&mut self.cpu_extras_wanted.cores_text),
+                )
+                .enabled(changeable)
+                .show(ui)
+            });
+        Text::new(self.cpu_extras_wanted.layout(&self.cpus_text))
+            .shade(Shade::Faint)
+            .show(ui);
         RadioGroup::new("CPU model", Bind::bound(&mut self.cpu_model_wanted)).show(ui, |ui, _| {
             for (model, words) in CPU_MODELS {
                 Radio::new((*model).to_owned())
@@ -1001,8 +1051,18 @@ impl NetworkSettings {
                     .show(ui);
             }
         });
+        look::section(ui, "Virtualization engine");
+        Checkbox::new(Bind::bound(&mut self.cpu_extras_wanted.nested))
+            .label("Give the guest the processor's virtualization extensions (nested VMs)")
+            .enabled(changeable)
+            .show(ui);
+        Checkbox::new(Bind::bound(&mut self.cpu_extras_wanted.perf_counters))
+            .label("Give the guest the processor's performance counters")
+            .enabled(changeable)
+            .show(ui);
         let changed = Some(self.cpus_text.trim()) != self.cpus.map(|n| n.to_string()).as_deref()
-            || self.cpu_model_wanted != self.cpu_model;
+            || self.cpu_model_wanted != self.cpu_model
+            || self.cpu_extras_wanted != self.cpu_extras;
         if Button::new("Apply")
             .enabled(changeable && changed)
             .show(ui)

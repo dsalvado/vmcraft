@@ -979,6 +979,9 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             count: u32::try_from(integer("cpus", |os| os.cpus).unwrap_or(2))
                 .map_err(CommandError::failed)?,
             model: params.text("cpu-model").unwrap_or("host").to_owned(),
+            cores_per_socket: None,
+            nested: None,
+            perf_counters: None,
         },
         memory_mib: integer("memory-mib", |os| os.memory_mib).unwrap_or(2048),
         firmware,

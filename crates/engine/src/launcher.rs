@@ -514,6 +514,7 @@ fn launch(
         dbus_display: host.dbus_display,
         audio: host.audio,
         accel,
+        host_virtualization: logging::host::Facts::read().virtualization,
         sandbox: host.sandbox,
         incoming,
         boot_menu_wait: to_firmware.then_some(if uefi { UEFI_MENU_WAIT } else { BIOS_MENU_WAIT }),

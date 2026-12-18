@@ -25,9 +25,11 @@ OS's recommended minimum.
 Number of processors and number of cores per processor (drop-downs), and the total
 cores. Under "Virtualization engine": virtualize the CPU's virtualization extensions
 (nested virtualization), and virtualize CPU performance counters.
-*vmcraft: processors and CPU model are done (HW.4). Sockets and cores separately,
-nested virtualization and performance counters are not planned yet (PERF.5 sets the
-layout to follow the host's).*
+*vmcraft: processors and CPU model are done (HW.4); cores per processor (a text box,
+with the layout said in words), nested virtualization and performance counters are done
+(UI.9). Nesting is offered only where this computer's KVM allows it; without a choice of
+their own, both follow the CPU model (the host's model passes them). PERF.5 may later
+set the layout to follow the host's.*
 
 ### Hard disk
 

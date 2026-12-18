@@ -38,6 +38,21 @@ const CPU_PARAMS: &[ParamSpec] = &[
         ParamKind::Choice(CPU_MODELS),
         "host is fastest; an x86-64 level keeps the VM movable between different hosts. Default: as it is.",
     ),
+    ParamSpec::optional(
+        "cores-per-socket",
+        ParamKind::Integer { min: 1, max: 1024 },
+        "Cores in each processor (socket); cpus must be a multiple of it. Default: as it is (all on one socket unless set).",
+    ),
+    ParamSpec::optional(
+        "nested",
+        ParamKind::Bool,
+        "Give the guest the processor's virtualization extensions, so it can run VMs itself (needs nesting allowed on this computer). Default: as it is.",
+    ),
+    ParamSpec::optional(
+        "perf-counters",
+        ParamKind::Bool,
+        "Give the guest the processor's performance counters, for profilers. Default: as it is.",
+    ),
 ];
 
 pub fn commands() -> Vec<Command> {
@@ -54,7 +69,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "vm.set-cpus",
             label: "Change Processors",
-            description: "Changes the shut-down VM's number of virtual CPUs, up to this computer's logical processors, and optionally its CPU model.",
+            description: "Changes the shut-down VM's number of virtual CPUs, up to this computer's logical processors, and optionally its CPU model, its cores per processor, nested virtualization and performance counters.",
             shortcut: None,
             params: CPU_PARAMS,
             enabled: super::network::when_changeable,
@@ -69,6 +84,9 @@ fn report(spec: &VmSpec, warning: Option<String>) -> Value {
         "memory_mib": spec.memory_mib,
         "cpus": spec.cpu.count,
         "cpu_model": spec.cpu.model,
+        "cores_per_socket": spec.cpu.cores_per_socket,
+        "nested": spec.cpu.nested,
+        "perf_counters": spec.cpu.perf_counters,
     });
     if let (Some(warning), Some(object)) = (warning, out.as_object_mut()) {
         object.insert("warning".into(), json!(warning));
@@ -148,22 +166,92 @@ fn set_cpus(engine: &mut Engine, params: &Params) -> Output {
     let count = u32::try_from(cpus)
         .map_err(|_| CommandError::BadArguments(vec!["cpus is too large.".into()]))?;
     let model = params.text("cpu-model").map(str::to_owned);
+    let cores = params
+        .integer("cores-per-socket")
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|_| CommandError::BadArguments(vec!["cores-per-socket is too large.".into()]))?;
+    let nested = params.flag("nested");
+    if nested == Some(true) {
+        nesting_allowed(&host_nesting()).map_err(CommandError::Disabled)?;
+    }
+    let perf_counters = params.flag("perf-counters");
     save(
         engine,
         params,
         |spec| {
-            let before = format!("{} ({})", spec.cpu.count, spec.cpu.model);
+            if nested.is_some() && spec.arch != spec::Arch::X86_64 {
+                return Err(CommandError::Disabled(
+                    "Nested virtualization is only offered for x86_64 VMs.".into(),
+                ));
+            }
+            let before = describe_cpu(&spec.cpu);
             spec.cpu.count = count;
             if let Some(model) = model {
                 spec.cpu.model = model;
             }
+            if let Some(cores) = cores {
+                spec.cpu.cores_per_socket = Some(cores);
+            }
+            if let Some(per) = spec.cpu.cores_per_socket
+                && !count.is_multiple_of(per)
+            {
+                return Err(CommandError::Disabled(format!(
+                    "{count} CPUs can't be shared out on processors of {per} cores each: choose a number of cores that divides it."
+                )));
+            }
+            if nested.is_some() {
+                spec.cpu.nested = nested;
+            }
+            if perf_counters.is_some() {
+                spec.cpu.perf_counters = perf_counters;
+            }
             Ok(format!(
-                "processors: {before} changed to {} ({})",
-                spec.cpu.count, spec.cpu.model
+                "processors: {before} changed to {}",
+                describe_cpu(&spec.cpu)
             ))
         },
         None,
     )
+}
+
+/// The processors in a line for the log, such as `4 (host, 2 sockets)`.
+fn describe_cpu(cpu: &spec::Cpu) -> String {
+    let mut text = format!("{} ({}", cpu.count, cpu.model);
+    if let Some(cores) = cpu.cores_per_socket {
+        text.push_str(&format!(", {cores} cores per socket"));
+    }
+    if let Some(nested) = cpu.nested {
+        text.push_str(if nested { ", nested" } else { ", not nested" });
+    }
+    if let Some(counters) = cpu.perf_counters {
+        text.push_str(if counters {
+            ", counters"
+        } else {
+            ", no counters"
+        });
+    }
+    text.push(')');
+    text
+}
+
+/// What the KVM modules say about nesting: `kvm_intel`'s or `kvm_amd`'s `nested`
+/// parameter, `None` when neither is loaded.
+pub fn host_nesting() -> Option<String> {
+    ["kvm_intel", "kvm_amd"].iter().find_map(|module| {
+        std::fs::read_to_string(format!("/sys/module/{module}/parameters/nested"))
+            .ok()
+            .map(|text| text.trim().to_owned())
+    })
+}
+
+/// Whether the KVM module's `nested` parameter (`Y`, `1`, `N`, `0`) allows nesting.
+pub fn nesting_allowed(nested: &Option<String>) -> Result<(), String> {
+    match nested.as_deref() {
+        Some("Y" | "y" | "1") => Ok(()),
+        Some(_) => Err("This computer doesn't allow nested virtualization: an administrator can turn it on with the KVM module's nested parameter (for example options kvm_intel nested=1).".into()),
+        None => Err("KVM isn't loaded on this computer, so VMs can't be nested.".into()),
+    }
 }
 
 #[cfg(test)]
@@ -180,5 +268,17 @@ mod tests {
         assert!(check_cpus(8, 8).is_ok());
         assert!(check_cpus(9, 8).is_err());
         assert!(check_cpus(64, 0).is_ok(), "unknown: allowed");
+    }
+
+    #[test]
+    fn nesting_follows_the_kvm_module() {
+        assert!(nesting_allowed(&Some("Y".into())).is_ok());
+        assert!(nesting_allowed(&Some("1".into())).is_ok());
+        assert!(
+            nesting_allowed(&Some("N".into()))
+                .unwrap_err()
+                .contains("nested=1")
+        );
+        assert!(nesting_allowed(&None).unwrap_err().contains("KVM"));
     }
 }
