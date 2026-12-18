@@ -318,6 +318,13 @@ pub struct Vmcraft {
     jobs: crate::jobs::Jobs,
     /// The thumbnail bar shows along the bottom.
     thumbnail_bar: bool,
+    /// The toolbar and the status bar show.
+    toolbar_shown: bool,
+    status_bar_shown: bool,
+    /// Opens another window of the app (New Window), where the app can.
+    window_opener: Option<Box<dyn FnMut() -> Result<(), String>>>,
+    /// The open tabs' names the menu bar lists in its Tabs menu.
+    menu_tabs: Vec<String>,
     /// The VM whose screen Capture Screen saves, while its file dialog is open.
     screenshot_of: Option<String>,
     /// The VMs whose guest tools banner was put off with Remind Me Later, until the
@@ -405,6 +412,10 @@ impl Vmcraft {
             copies: crate::copies::Copies::default(),
             jobs: crate::jobs::Jobs::default(),
             thumbnail_bar: false,
+            toolbar_shown: true,
+            status_bar_shown: true,
+            window_opener: None,
+            menu_tabs: Vec::new(),
             screenshot_of: None,
             tools_later: std::collections::HashSet::new(),
         };
@@ -415,6 +426,13 @@ impl Vmcraft {
     /// Lets Open VM Bundle ask for a folder through `picker`.
     pub fn with_host_clipboard(mut self, clipboard: Box<dyn HostClipboard>) -> Self {
         self.host_clipboard = Some(clipboard);
+        self
+    }
+
+    /// Lets New Window open another window of the app through `open`.
+    pub fn with_window_opener(mut self, open: Box<dyn FnMut() -> Result<(), String>>) -> Self {
+        self.window_opener = Some(open);
+        self.states_for = None;
         self
     }
 
@@ -489,6 +507,10 @@ impl Vmcraft {
             console_fit: self.scale == Scale::Fit,
             console_stretched: self.scale == Scale::Stretch,
             thumbnail_bar: self.thumbnail_bar,
+            tab_count: self.tabs.len(),
+            toolbar_shown: self.toolbar_shown,
+            status_bar_shown: self.status_bar_shown,
+            can_open_window: self.window_opener.is_some(),
             console_captured: self.captured(),
             full_screen: self.full_screen,
             console_autofit: self.autofit,
@@ -1097,6 +1119,25 @@ impl Vmcraft {
         }
     }
 
+    /// Lists the open tabs in the Tabs menu: the menu bar is made again when they change.
+    fn sync_menu_tabs(&mut self) {
+        let names: Vec<String> = self
+            .tabs
+            .iter()
+            .take(crate::commands::MAX_TABS_LISTED)
+            .map(|tab| tab.name.clone())
+            .collect();
+        if names != self.menu_tabs {
+            self.menu = Tracked::new(menus::menu_bar_with_tabs(
+                &self.commands,
+                self.preview,
+                &names,
+            ));
+            self.menu_tabs = names;
+            self.states_for = None;
+        }
+    }
+
     /// What the runtime reads before each pass: the commands, and their state now.
     pub fn frame_input(&mut self) -> FrameInput {
         let input = self.command_input();
@@ -1106,6 +1147,7 @@ impl Vmcraft {
     /// The commands' catalog (labels, icons, shortcuts) and their state now, as the
     /// driver hands them to the runtime each pass; tests give it to their fixture.
     pub fn command_input(&mut self) -> CommandInput {
+        self.sync_menu_tabs();
         let context = self.context();
         if self.states_for.as_ref() != Some(&context) {
             self.states = Tracked::new(self.commands.states(&context));
@@ -1166,6 +1208,31 @@ impl Vmcraft {
                 };
             }
             "view.thumbnail-bar" => self.thumbnail_bar = !self.thumbnail_bar,
+            "view.toolbar" => self.toolbar_shown = !self.toolbar_shown,
+            "view.status-bar" => self.status_bar_shown = !self.status_bar_shown,
+            "tabs.next" | "tabs.previous" => {
+                let count = self.tabs.len() + 1;
+                self.selected = if id == "tabs.next" {
+                    (self.selected + 1) % count
+                } else {
+                    (self.selected + count - 1) % count
+                };
+                self.refresh_status();
+            }
+            _ if id.starts_with("tabs.show-") => {
+                if let Some(n) = crate::commands::tab_number(id).filter(|n| *n <= self.tabs.len()) {
+                    self.selected = n;
+                    self.refresh_status();
+                }
+            }
+            "file.new-window" => {
+                if let Some(open) = &mut self.window_opener
+                    && let Err(why) = open()
+                {
+                    self.notes
+                        .push(format!("A new window couldn't be opened: {why}"));
+                }
+            }
             "vm.grab-input" => {
                 if let Some(view) = &mut self.console {
                     view.grab_input();
@@ -1599,6 +1666,7 @@ impl Vmcraft {
 
     /// Shows the window.
     pub fn ui(&mut self, ui: &mut Ui) {
+        self.sync_menu_tabs();
         self.poll_picker();
         if let Some(folder) = self.to_reveal.take() {
             craft::ui::runtime::open::request_open(
@@ -1695,7 +1763,11 @@ impl Vmcraft {
                 |_| None,
                 |ui, _, app: &mut Vmcraft| app.menu_ui(ui),
             )
-            .options_bar(true, |_| None, |ui, _, app: &mut Vmcraft| app.toolbar(ui))
+            .options_bar(
+                self.toolbar_shown,
+                |_| None,
+                |ui, _, app: &mut Vmcraft| app.toolbar(ui),
+            )
             .start(
                 Slot::new("library")
                     .size(SlotSize::Content)
@@ -1710,7 +1782,11 @@ impl Vmcraft {
                 |_| None,
                 |ui, _, app: &mut Vmcraft| app.thumbnails(ui),
             )
-            .status(true, |_| None, |ui, _, app: &mut Vmcraft| app.status(ui))
+            .status(
+                self.status_bar_shown,
+                |_| None,
+                |ui, _, app: &mut Vmcraft| app.status(ui),
+            )
             .body_label("vmcraft")
             .body(|ui, cx, app: &mut Vmcraft| app.body(ui, cx))
             .show(ui, self);

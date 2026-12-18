@@ -243,6 +243,12 @@ pub fn shown(commands: &Commands, id: &str, preview: bool) -> bool {
 /// The menu bar over `commands`. Items whose command is unknown or not shown are left out,
 /// and so is a separator with nothing after it.
 pub fn menu_bar(commands: &Commands, preview: bool) -> MenuBar {
+    menu_bar_with_tabs(commands, preview, &[])
+}
+
+/// The menu bar, with the Tabs menu listing `tabs` (the open VM tabs' names, the first
+/// [`crate::commands::MAX_TABS_LISTED`]) after its own items.
+pub fn menu_bar_with_tabs(commands: &Commands, preview: bool, tabs: &[String]) -> MenuBar {
     let mut rows = Vec::new();
     for (title, items) in MENUS {
         let mut separate = false;
@@ -265,6 +271,17 @@ pub fn menu_bar(commands: &Commands, preview: bool) -> MenuBar {
                 info.label.as_str(),
             ));
             any = true;
+        }
+        if *title == "Tabs" && !tabs.is_empty() {
+            rows.push(Row::separator(&[title]));
+            for (n, name) in tabs
+                .iter()
+                .take(crate::commands::MAX_TABS_LISTED)
+                .enumerate()
+            {
+                let id = format!("tabs.show-{}", n + 1);
+                rows.push(Row::new(&[title], CommandRef::new(id), name.as_str()));
+            }
         }
     }
     let mut bar = from_items(&TITLES, &rows);
@@ -303,6 +320,30 @@ mod tests {
         assert!(
             !ids.iter().any(|id| id == "vm.power-on"),
             "backend commands come from the backend"
+        );
+    }
+
+    #[test]
+    fn the_tabs_menu_lists_the_open_tabs() {
+        let commands = Commands::new(Vec::new());
+        let names: Vec<String> = (1..=12).map(|n| format!("VM {n}")).collect();
+        let bar = menu_bar_with_tabs(&commands, false, &names);
+        let listed: Vec<(String, String)> = bar
+            .items()
+            .iter()
+            .filter(|item| item.command.id.starts_with("tabs.show-"))
+            .map(|item| (item.command.id.clone(), item.label.to_string()))
+            .collect();
+        assert_eq!(listed.len(), crate::commands::MAX_TABS_LISTED);
+        assert_eq!(
+            listed.first(),
+            Some(&("tabs.show-1".to_owned(), "VM 1".to_owned()))
+        );
+        assert!(
+            !menu_bar(&commands, false)
+                .items()
+                .iter()
+                .any(|item| item.command.id.starts_with("tabs.show-"))
         );
     }
 

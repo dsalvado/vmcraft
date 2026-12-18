@@ -8,7 +8,7 @@ right. Most items have an icon on the left and a shortcut on the right.
 | Item | Shortcut | vmcraft |
 | --- | --- | --- |
 | New Virtual Machine… | Ctrl+N | Done (Ctrl+N) |
-| New Window | | Not planned yet |
+| New Window | | Done (UI.6): starts vmcraft again, a window of its own on the same library |
 | Open… | Ctrl+O | Done (Ctrl+O) |
 | Scan for Virtual Machines… (find VMs in a folder and add them) | | Not planned yet |
 | Configure Auto Start VMs (which VMs start with the computer, in what order) | | The commands are done (`vm.autostart`, `host.autostart`); the window for the order waits for Preferences (M9) |
@@ -34,7 +34,7 @@ Virtual Network Editor (done) and Preferences (planned, M9).*
 | Fit Guest Now (resize the guest's screen to the window) | | Done as a setting (Autofit Guest) |
 | Fit Window Now (resize the window to the guest's screen) | | Done (Fit Console) |
 | Autosize ▸ (when to fit automatically) | | Done as Autofit Guest |
-| Customize ▸ (show or hide the library, thumbnail bar, toolbar, status bar) | | The library and the thumbnail bar are done; the toolbar and status bar come with UI.6 |
+| Customize ▸ (show or hide the library, thumbnail bar, toolbar, status bar) | | Done, as View items rather than a submenu (UI.4, UI.6) |
 
 ## VM
 
@@ -89,8 +89,9 @@ Back, Check Files and Remove from Library.
 ## Tabs
 
 A numbered list of the open tabs with a dot by the current one, then Go to Home Tab,
-Next Tab (Ctrl+Tab) and Previous Tab (Ctrl+Shift+Tab). *vmcraft: Go to Home is done
-(View › Home); the Tabs menu, the tab list and Ctrl+Tab are not planned yet.*
+Next Tab (Ctrl+Tab) and Previous Tab (Ctrl+Shift+Tab). *vmcraft: done (UI.6, 17 Dec
+2026), in the other order: Go to Home Tab, Next Tab and Previous Tab (going round
+through Home), then the open tabs by name (the first nine), with no dot.*
 
 ## Help
 

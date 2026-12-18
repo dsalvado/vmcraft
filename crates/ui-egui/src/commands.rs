@@ -171,7 +171,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "New Window",
         "Opens a second vmcraft window on the same library.",
         None,
-        Some("UI.6"),
+        None,
     ),
     (
         "file.autostart",
@@ -199,14 +199,14 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "Toolbar",
         "Shows or hides the toolbar.",
         None,
-        Some("UI.6"),
+        None,
     ),
     (
         "view.status-bar",
         "Status Bar",
         "Shows or hides the status bar.",
         None,
-        Some("UI.6"),
+        None,
     ),
     (
         "vm.grab-input",
@@ -218,16 +218,80 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     (
         "tabs.next",
         "Next Tab",
-        "Shows the next tab.",
+        "Shows the next tab, after the last going back to Home.",
+        Some("Ctrl+Tab"),
         None,
-        Some("UI.6"),
     ),
     (
         "tabs.previous",
         "Previous Tab",
-        "Shows the previous tab.",
+        "Shows the previous tab, before Home going round to the last.",
+        Some("Ctrl+Shift+Tab"),
         None,
-        Some("UI.6"),
+    ),
+    // The Tabs menu's open tabs, by place; the menu shows each VM's name.
+    (
+        "tabs.show-1",
+        "Tab 1",
+        "Shows the first VM tab.",
+        None,
+        None,
+    ),
+    (
+        "tabs.show-2",
+        "Tab 2",
+        "Shows the second VM tab.",
+        None,
+        None,
+    ),
+    (
+        "tabs.show-3",
+        "Tab 3",
+        "Shows the third VM tab.",
+        None,
+        None,
+    ),
+    (
+        "tabs.show-4",
+        "Tab 4",
+        "Shows the fourth VM tab.",
+        None,
+        None,
+    ),
+    (
+        "tabs.show-5",
+        "Tab 5",
+        "Shows the fifth VM tab.",
+        None,
+        None,
+    ),
+    (
+        "tabs.show-6",
+        "Tab 6",
+        "Shows the sixth VM tab.",
+        None,
+        None,
+    ),
+    (
+        "tabs.show-7",
+        "Tab 7",
+        "Shows the seventh VM tab.",
+        None,
+        None,
+    ),
+    (
+        "tabs.show-8",
+        "Tab 8",
+        "Shows the eighth VM tab.",
+        None,
+        None,
+    ),
+    (
+        "tabs.show-9",
+        "Tab 9",
+        "Shows the ninth VM tab.",
+        None,
+        None,
     ),
 ];
 
@@ -306,7 +370,8 @@ impl CommandInfo {
 /// The registry's shortcut in the keymap's terms: `Ctrl` is the platform's command key
 /// (⌘ on macOS, Ctrl elsewhere), except beside Alt, where it stays Control.
 fn binding(shortcut: &str) -> Option<Binding> {
-    let text = if shortcut.contains("Alt") {
+    // Ctrl+Tab is Ctrl+Tab on every platform (Cmd+Tab switches apps on macOS).
+    let text = if shortcut.contains("Alt") || shortcut.contains("Tab") {
         shortcut.to_owned()
     } else {
         shortcut.replace("Ctrl+", "Cmd+")
@@ -353,7 +418,26 @@ pub struct Context {
     pub console_stretched: bool,
     /// The thumbnail bar shows.
     pub thumbnail_bar: bool,
+    /// How many VM tabs are open.
+    pub tab_count: usize,
+    /// The toolbar shows.
+    pub toolbar_shown: bool,
+    /// The status bar shows.
+    pub status_bar_shown: bool,
+    /// The app can open another window of itself.
+    pub can_open_window: bool,
 }
+
+/// The place of the tab a `tabs.show-N` command shows, counting VM tabs from 1.
+pub fn tab_number(id: &str) -> Option<usize> {
+    id.strip_prefix("tabs.show-")?
+        .parse()
+        .ok()
+        .filter(|n| (1..=MAX_TABS_LISTED).contains(n))
+}
+
+/// How many open tabs the Tabs menu lists.
+pub const MAX_TABS_LISTED: usize = 9;
 
 /// Whether toggle `id` is on, for the toggles; `None` for other commands.
 pub fn checked(id: &str, context: &Context) -> Option<bool> {
@@ -367,6 +451,8 @@ pub fn checked(id: &str, context: &Context) -> Option<bool> {
         "vm.pause" => Some(context.paused),
         "view.stretch-free" => Some(context.console_stretched),
         "view.thumbnail-bar" => Some(context.thumbnail_bar),
+        "view.toolbar" => Some(context.toolbar_shown),
+        "view.status-bar" => Some(context.status_bar_shown),
         _ => None,
     }
 }
@@ -507,6 +593,16 @@ impl Commands {
                 "view.full-screen-console" if !context.console_shown && !context.full_screen => {
                     Err("Open the VM's console first.".into())
                 }
+                "file.new-window" if !context.can_open_window => {
+                    Err("This app can't open another window; open vmcraft again instead.".into())
+                }
+                "tabs.next" | "tabs.previous" if context.tab_count == 0 => {
+                    Err("No VM tab is open.".into())
+                }
+                _ if id.starts_with("tabs.show-") => match tab_number(id) {
+                    Some(n) if n <= context.tab_count => Ok(()),
+                    _ => Err("No such tab is open.".into()),
+                },
                 "vm.grab-input" if !context.console_shown => {
                     Err("Open the VM's console first.".into())
                 }

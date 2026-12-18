@@ -76,6 +76,10 @@ it over the REST API later.
   description. In the window, `Scale::Stretch` fills the room; `Capture::grab` starts a
   capture without a click; `Pick::Save` asks the native Save dialog; the thumbnail bar
   is the shell's bottom slot.
+- The Tabs menu (UI.6) is `menus::menu_bar_with_tabs`: the window makes the menu bar
+  again whenever its open tabs' names change, listing them as `tabs.show-N`. New Window
+  is an opener the app gives (`Vmcraft::with_window_opener`); the desktop app starts
+  its own program again.
 - `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
   child that another thread is starting holds a copy of the lock file's descriptor from
   fork to exec, so a lock just let go can look held for a moment.

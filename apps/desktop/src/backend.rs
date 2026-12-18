@@ -304,3 +304,21 @@ impl ui_egui::backend::HostClipboard for SystemClipboard {
         }
     }
 }
+
+/// New Window: starts this program again, which opens a window of its own on the same
+/// library. A thread waits for it, so it leaves nothing behind when it closes.
+pub fn open_window() -> Result<(), String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new(&program)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", program.display()))?;
+    std::thread::Builder::new()
+        .name("new-window".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })
+        .map_err(|e| e.to_string())?;
+    log::info!("Opened a new window");
+    Ok(())
+}

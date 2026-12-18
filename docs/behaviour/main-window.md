@@ -2,8 +2,8 @@
 
 ## Layout
 
-- **Menu bar:** File, Edit, View, VM, Tabs, Help. *vmcraft: File, Edit, View, VM and Help
-  are done; Tabs is not planned yet (see menus.md).*
+- **Menu bar:** File, Edit, View, VM, Tabs, Help. *vmcraft: all done; Tabs with UI.6
+  (see menus.md).*
 - **Toolbar,** on the same row as the menus, in groups divided by thin separators:
   1. A power button with a drop-down arrow. When the VM is off it shows a green "start"
      triangle; when the VM runs it shows an orange "pause" bars icon. The arrow opens the
