@@ -16,6 +16,7 @@
 //! - [`jobs`]: long commands running in the background, with progress and cancel.
 
 pub mod addresses;
+pub mod autologin;
 pub mod autostart;
 #[cfg(target_os = "linux")]
 pub mod bridges;

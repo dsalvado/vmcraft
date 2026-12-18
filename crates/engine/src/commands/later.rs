@@ -9,12 +9,6 @@ pub fn commands() -> Vec<Command> {
     vec![
         // UI.8: Settings › Options.
         planned(
-            "vm.autologin",
-            "Autologin",
-            "Logs on to a Windows guest automatically; the password stays in the OS keyring.",
-            "UI.8",
-        ),
-        planned(
             "vm.encrypt",
             "Encrypt",
             "Encrypts the VM's disks (QEMU's LUKS), with the key in the OS keyring.",

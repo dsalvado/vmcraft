@@ -167,7 +167,9 @@ Notes (free text); version, author, an appliance's web port, and the creation da
 
 Log on to a Windows guest automatically. Not available for other guests ("you must be
 running Windows 2000 or later").
-*vmcraft: planned (UI.8, next); the password stays in the OS keyring.*
+*vmcraft: done (UI.8), for Windows guests while they run: set through the guest agent,
+the password as Windows' own LSA secret (never plain text in the registry) and on the
+host only in the OS keyring.*
 
 ### Advanced
 

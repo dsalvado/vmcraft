@@ -89,6 +89,12 @@ it over the REST API later.
   the options say, from `vm.power-off` and from `Engine::reap_exited`, which also runs
   `options::tick` at most every 30 seconds (automatic snapshots, guest clock sync).
   The window's Options panes are `ui-egui::settings::options`.
+- `engine::autologin` (UI.8) sets Windows' automatic logon through the guest agent: a
+  PowerShell script written to the guest's temporary folder, holding no secret, reads
+  the account and password from its standard input (`guest-exec`'s `input-data`),
+  stores the password as the LSA secret `DefaultPassword`, sets Winlogon, and deletes
+  itself. The password stays on the host only in the keyring (`autologin-password-<id>`,
+  removed with the VM).
 - `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
   child that another thread is starting holds a copy of the lock file's descriptor from
   fork to exec, so a lock just let go can look held for a moment.

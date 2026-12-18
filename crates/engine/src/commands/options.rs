@@ -87,6 +87,25 @@ const ON_PARAMS: &[ParamSpec] = &[
     ParamSpec::required("on", ParamKind::Bool, "On or off."),
 ];
 
+const AUTOLOGIN_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::optional(
+        "account",
+        ParamKind::Text {
+            max_len: spec::MAX_ACCOUNT_CHARS,
+        },
+        "The Windows account to log on as. Left out: automatic logon is turned off.",
+    ),
+    ParamSpec::optional(
+        "password",
+        ParamKind::Text { max_len: 127 },
+        "The account's password, kept in your keyring. Left out: the one kept for this VM's autologin, or its unattended install's.",
+    ),
+];
+
+/// How long to wait for the guest agent to answer.
+const AGENT_WAIT: Duration = Duration::from_secs(10);
+
 /// The name every automatic snapshot's name starts with.
 pub const AUTO_PREFIX: &str = "Automatic snapshot";
 /// The name of a snapshot taken when the VM powered off.
@@ -160,6 +179,15 @@ pub fn commands() -> Vec<Command> {
             params: ON_PARAMS,
             enabled: always,
             implementation: Implementation::Ready(time_sync),
+        },
+        Command {
+            id: "vm.autologin",
+            label: "Autologin",
+            description: "Logs on to the running Windows guest automatically at each start, as an account of its own, or turns that off. Set inside Windows through the guest agent (the password as Windows' own LSA secret, never in plain text); on this computer the password is kept only in your keyring.",
+            shortcut: None,
+            params: AUTOLOGIN_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(autologin),
         },
     ]
 }
@@ -299,6 +327,84 @@ fn time_sync(engine: &mut Engine, params: &Params) -> Output {
         engine.clock_set(id);
     }
     Ok(json!({"on": on}))
+}
+
+fn autologin(engine: &mut Engine, params: &Params) -> Output {
+    let mut bundle = open(params)?;
+    let spec = bundle.spec().clone();
+    if spec.guest.family != GuestFamily::Windows {
+        return Err(CommandError::Disabled(
+            "Autologin is for Windows guests.".into(),
+        ));
+    }
+    let account = params
+        .text("account")
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
+    if let Some(account) = account {
+        spec::check_account(account)
+            .map_err(|e| CommandError::BadArguments(vec![e.to_string()]))?;
+    }
+    let secret = crate::autologin::secret_name(&spec.id);
+    let store = engine.host.secrets.store().map_err(CommandError::failed)?;
+    let password = match (account, params.text("password")) {
+        (None, _) => None,
+        (Some(_), Some(given)) => Some(zeroize::Zeroizing::new(given.to_owned())),
+        (Some(account), None) => {
+            let kept = if spec.options.autologin.as_deref() == Some(account) {
+                store.get(&secret).map_err(CommandError::failed)?
+            } else {
+                None
+            };
+            let installed = || -> Result<_, CommandError> {
+                let user = crate::windows_install::state(&bundle)
+                    .map_err(CommandError::failed)?
+                    .map(|state| state.user);
+                if user.as_deref() != Some(account) {
+                    return Ok(None);
+                }
+                crate::windows_install::password(&engine.host, &spec).map_err(CommandError::failed)
+            };
+            let found = match kept {
+                Some(kept) => Some(kept),
+                None => installed()?,
+            };
+            Some(found.ok_or_else(|| {
+                CommandError::BadArguments(vec![
+                    "Give the account's password: none is kept for it.".into(),
+                ])
+            })?)
+        }
+    };
+    let Some(vm) = engine.running_mut(&spec.id) else {
+        return Err(CommandError::Disabled(
+            "Start the VM first: autologin is set inside Windows, through its guest agent.".into(),
+        ));
+    };
+    let mut agent = vm.guest_agent(AGENT_WAIT).map_err(|e| {
+        CommandError::Failed(format!(
+            "The guest agent didn't answer ({e}): wait until Windows has started, with the guest tools installed."
+        ))
+    })?;
+    let input = crate::autologin::input(account.zip(password.as_deref().map(String::as_str)));
+    crate::autologin::apply(&mut agent, &input).map_err(CommandError::Failed)?;
+    match (account, &password) {
+        (Some(_), Some(password)) => store
+            .set(
+                &secret,
+                &format!(
+                    "{} autologin: {}",
+                    vm_core::branding::DISPLAY_NAME,
+                    spec.name
+                ),
+                password,
+            )
+            .map_err(CommandError::failed)?,
+        _ => store.remove(&secret).map_err(CommandError::failed)?,
+    }
+    let account = account.map(str::to_owned);
+    change(&mut bundle, |spec| spec.options.autologin = account.clone())?;
+    Ok(json!({"account": account}))
 }
 
 /// Seconds since 1970.

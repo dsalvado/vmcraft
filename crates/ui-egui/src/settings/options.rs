@@ -52,6 +52,10 @@ pub struct OptionsForm {
     pub auto_keep: String,
     pub drag_and_drop: bool,
     pub time_sync: bool,
+    /// The Windows account logged on automatically; empty when off.
+    pub autologin: String,
+    /// The password typed for it (never read back: it is only in the keyring).
+    pub password: String,
 }
 
 impl OptionsForm {
@@ -98,8 +102,21 @@ impl OptionsForm {
             auto_keep: number("keep", 3),
             drag_and_drop: !flag("no_drag_and_drop"),
             time_sync: flag("time_sync"),
+            autologin: options
+                .get("autologin")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .chars()
+                .take(spec_max_account())
+                .collect(),
+            password: String::new(),
         }
     }
+}
+
+/// The longest account name the backend takes.
+const fn spec_max_account() -> usize {
+    20
 }
 
 /// A whole number from `min` to `max` typed in `field`.
@@ -335,6 +352,83 @@ impl NetworkSettings {
             "vm.time-sync",
             json!({"bundle": self.target.bundle, "on": self.options_wanted.time_sync}),
         ))
+    }
+
+    /// The Autologin pane (Windows guests): set in the running guest.
+    pub(super) fn autologin_section(&mut self, ui: &mut Ui) -> Option<Result<Outcome, String>> {
+        let mut answer = None;
+        let running = self.target.running && self.options_locked().is_ok();
+        look::section(ui, "Autologin");
+        let state = if self.options.autologin.is_empty() {
+            "Off: Windows asks for an account at each start.".to_owned()
+        } else {
+            format!(
+                "On: Windows logs on as {} at each start.",
+                self.options.autologin
+            )
+        };
+        Text::new(state).show(ui);
+        if !running {
+            Text::new(
+                "Start the VM to change this: it is set inside Windows, through the guest agent.",
+            )
+            .shade(Shade::Muted)
+            .show(ui);
+        }
+        let form = &mut self.options_wanted;
+        Field::new("Account").show(ui, |ui, _| {
+            TextField::new("Account", Bind::bound(&mut form.autologin))
+                .enabled(running)
+                .show(ui)
+        });
+        Field::new("Password")
+            .help(Help::Text(
+                "Kept only in your keyring. Leave empty to use the one kept for this VM (its unattended install's, or the last given).".into(),
+            ))
+            .show(ui, |ui, _| {
+                TextField::new("Password", Bind::bound(&mut form.password))
+                    .masked()
+                    .enabled(running)
+                    .show(ui)
+            });
+        let typed = !form.autologin.trim().is_empty();
+        if Button::new("Turn On")
+            .enabled(running && typed)
+            .show(ui)
+            .clicked()
+        {
+            answer = Some(self.set_autologin());
+        }
+        if Button::new("Turn Off")
+            .enabled(running && !self.options.autologin.is_empty())
+            .show(ui)
+            .clicked()
+        {
+            answer = Some(Ok(run(
+                "vm.autologin",
+                json!({"bundle": self.target.bundle}),
+            )));
+        }
+        Text::new("Anyone who can start the VM then reaches the account's desktop. Windows keeps the password as its own LSA secret, never as plain text.")
+            .shade(Shade::Faint)
+            .show(ui);
+        answer
+    }
+
+    /// What Turn On runs.
+    pub fn set_autologin(&self) -> Result<Outcome, String> {
+        let form = &self.options_wanted;
+        let account = form.autologin.trim();
+        if account.is_empty() {
+            return Err("Type the Windows account to log on as.".into());
+        }
+        let mut arguments = json!({"bundle": self.target.bundle, "account": account});
+        if !form.password.is_empty()
+            && let Some(object) = arguments.as_object_mut()
+        {
+            object.insert("password".into(), json!(form.password));
+        }
+        Ok(run("vm.autologin", arguments))
     }
 
     /// The Advanced pane: the firmware, and where the VM's files are.

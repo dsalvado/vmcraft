@@ -190,7 +190,12 @@ fn delete(engine: &mut Engine, params: &Params) -> Output {
 fn forget_secrets(engine: &Engine, id: &uuid::Uuid) -> Result<(), String> {
     let store = engine.host.secrets.store().map_err(|e| e.to_string())?;
     let [password, key] = crate::windows_install::secret_names(id);
-    for name in [crate::cloud_init::password_name(id), password, key] {
+    for name in [
+        crate::cloud_init::password_name(id),
+        password,
+        key,
+        crate::autologin::secret_name(id),
+    ] {
         store.remove(&name).map_err(|e| e.to_string())?;
     }
     Ok(())

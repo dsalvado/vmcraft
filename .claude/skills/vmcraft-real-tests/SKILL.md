@@ -22,7 +22,7 @@ Check which ones actually ran.
 | `VMCRAFT_TEST_VIRTIOFSD` | A `virtiofsd` binary (shared folders); extracted from a distro package, not installed on the host |
 | `VMCRAFT_TEST_IMAGE_CACHE` | A folder kept between runs for catalog downloads, so each run doesn't download again |
 | `VMCRAFT_TEST_WINDOWS_ISO` | A genuine Windows ISO (Windows install tests, about 5 to 15 minutes) |
-| `VMCRAFT_TEST_WINDOWS_OS` | Catalog entry for that ISO (default `windows-11`; e.g. `windows-server-2019`) |
+| `VMCRAFT_TEST_WINDOWS_OS` | Catalog entry for that ISO (default `windows-11`; e.g. `windows-server-2022`). The catalog has no 2019 entry: for Server 2019 media use `windows-server-2022` with `VMCRAFT_TEST_WINDOWS_EDITION="Windows Server 2019 SERVERSTANDARD"` |
 | `VMCRAFT_TEST_WINDOWS_EDITION` | The `install.wim` image name, when not the catalog's default |
 | `VMCRAFT_TEST_WINDOWS_EVALUATION` | Set (any value) for Microsoft's evaluation media, which take no product key |
 | `VMCRAFT_TEST_WINFSP` | A WinFsp MSI the Windows shared-folder test copies into the guest |

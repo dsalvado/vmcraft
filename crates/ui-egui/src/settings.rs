@@ -161,6 +161,7 @@ pub enum Pane {
     Snapshots,
     Isolation,
     GuestTools,
+    Autologin,
     Advanced,
 }
 
@@ -743,6 +744,18 @@ impl NetworkSettings {
                 Pane::Shares,
                 Entry::new("folder", "Shared folders").value(self.shares.len().to_string()),
             ));
+            if self.options.family == "windows" {
+                panes.push((
+                    Pane::Autologin,
+                    Entry::new("lock_open", "Autologin").value(
+                        if self.options.autologin.is_empty() {
+                            "Off"
+                        } else {
+                            "On"
+                        },
+                    ),
+                ));
+            }
             let firmware = match self.options.firmware.as_str() {
                 "bios" => "BIOS",
                 _ => "UEFI",
@@ -1588,6 +1601,7 @@ impl NetworkSettings {
             Pane::Snapshots => self.snapshots_section(ui),
             Pane::Isolation => self.isolation_section(ui),
             Pane::GuestTools => self.guest_tools_section(ui),
+            Pane::Autologin => self.autologin_section(ui),
             Pane::Advanced => self.advanced_section(ui, changeable),
         }
     }

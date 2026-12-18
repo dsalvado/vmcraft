@@ -403,3 +403,130 @@ fn windows_mounts_shared_folders_through_winfsp() {
     );
     lab.say("read and written from Windows");
 }
+
+/// [`guest_run`], or `None` while the guest agent doesn't answer (during a restart).
+fn try_guest_run(lab: &Lab, vm: &Path, script: &str) -> Option<(i64, String)> {
+    use base64::Engine as _;
+    let id = bundle::Bundle::open(vm).ok()?.spec().id;
+    let socket = lab
+        .engine
+        .host
+        .runtime_root
+        .join(id.to_string())
+        .join(engine::launcher::AGENT_SOCKET);
+    let mut agent = qmp::ga::GuestAgent::connect_unix(&socket, Duration::from_secs(10)).ok()?;
+    let started = agent
+        .execute(
+            "guest-exec",
+            &json!({"path": "powershell.exe", "arg": ["-NoProfile", "-Command", script],
+                    "capture-output": true}),
+        )
+        .ok()?;
+    let pid = started["pid"].as_i64()?;
+    let end = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < end {
+        let status = agent
+            .execute("guest-exec-status", &json!({"pid": pid}))
+            .ok()?;
+        if status["exited"] == true {
+            let out = status["out-data"]
+                .as_str()
+                .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+                .map(|d| String::from_utf8_lossy(&d).into_owned())
+                .unwrap_or_default();
+            return Some((status["exitcode"].as_i64().unwrap_or(-1), out));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    None
+}
+
+/// UI.8 on Windows: Autologin, with the unattended install's password from the keyring,
+/// sets Winlogon (the password as the LSA secret, nothing in plain text, the script
+/// gone), and after a restart the account's desktop starts with nobody typing. Off
+/// turns it off; an account Windows hasn't is refused.
+#[test]
+#[ignore = "needs QEMU, a Windows ISO in VMCRAFT_TEST_WINDOWS_ISO and virtio-win in VMCRAFT_TEST_VIRTIO_WIN; run with --ignored"]
+fn windows_logs_on_by_itself() {
+    let (Some(iso), Some(virtio)) = (
+        std::env::var_os("VMCRAFT_TEST_WINDOWS_ISO").map(PathBuf::from),
+        std::env::var_os("VMCRAFT_TEST_VIRTIO_WIN").map(PathBuf::from),
+    ) else {
+        eprintln!("VMCRAFT_TEST_WINDOWS_ISO or VMCRAFT_TEST_VIRTIO_WIN is not set: skipped");
+        return;
+    };
+    let mut lab = Lab::new(&virtio);
+    let folder = lab.dir.as_ref().unwrap().path().to_path_buf();
+    let os = std::env::var("VMCRAFT_TEST_WINDOWS_OS").unwrap_or_else(|_| "windows-11".into());
+    let mut create = json!({"folder": folder, "name": "Win Logon", "os": os, "iso": iso,
+                            "guest-user": "tester", "disk-gib": 40});
+    if let Ok(edition) = std::env::var("VMCRAFT_TEST_WINDOWS_EDITION") {
+        create["edition"] = json!(edition);
+    }
+    if std::env::var_os("VMCRAFT_TEST_WINDOWS_EVALUATION").is_some() {
+        create["evaluation"] = json!(true);
+    }
+    let made = lab.ok("vm.create", create);
+    let vm = PathBuf::from(made["bundle"].as_str().unwrap());
+    lab.power_on(&vm);
+    lab.install(&vm, Duration::from_secs(90 * 60));
+    lab.say("installed");
+
+    match lab.run(
+        "vm.autologin",
+        json!({"bundle": vm, "account": "nobody", "password": "x"}),
+    ) {
+        Err(CommandError::Failed(why)) => assert!(why.contains("no account"), "{why}"),
+        other => panic!("an unknown account is refused: {other:?}"),
+    }
+    let said = lab.ok("vm.autologin", json!({"bundle": vm, "account": "tester"}));
+    assert_eq!(said["account"], "tester");
+    lab.say("autologin on");
+    let winlogon =
+        r"$w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; ";
+    let (code, out) = try_guest_run(
+        &lab,
+        &vm,
+        &format!(
+            "{winlogon}\"$($w.AutoAdminLogon)|$($w.DefaultUserName)|$($null -eq $w.DefaultPassword)|$(Test-Path C:\\Windows\\Temp\\*-autologin.ps1)\""
+        ),
+    )
+    .unwrap();
+    assert_eq!((code, out.trim()), (0, "1|tester|True|False"));
+
+    let boot = "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')";
+    let (_, before) = try_guest_run(&lab, &vm, boot).unwrap();
+    // A restart from inside Windows (vm.restart isn't built yet).
+    let (code, out) = try_guest_run(&lab, &vm, "shutdown.exe /r /t 5").unwrap();
+    assert_eq!(code, 0, "{out}");
+    let end = Instant::now() + Duration::from_secs(15 * 60);
+    loop {
+        let seen = try_guest_run(
+            &lab,
+            &vm,
+            &format!(
+                "{boot} + '|' + ((Get-Process explorer -IncludeUserName -ErrorAction SilentlyContinue | ForEach-Object UserName) -join ',')"
+            ),
+        );
+        if let Some((0, out)) = &seen
+            && let Some((booted, users)) = out.trim().split_once('|')
+            && booted != before.trim()
+            && users.contains("tester")
+        {
+            lab.say(&format!("logged on by itself after the restart: {users}"));
+            break;
+        }
+        assert!(Instant::now() < end, "no automatic logon: {seen:?}");
+        std::thread::sleep(Duration::from_secs(10));
+    }
+
+    let said = lab.ok("vm.autologin", json!({"bundle": vm}));
+    assert_eq!(said["account"], Value::Null);
+    let (code, out) =
+        try_guest_run(&lab, &vm, &format!("{winlogon}\"$($w.AutoAdminLogon)\"")).unwrap();
+    assert_eq!((code, out.trim()), (0, "0"));
+    let spec: Value =
+        serde_json::from_str(&std::fs::read_to_string(vm.join("vm.json")).unwrap()).unwrap();
+    assert!(spec.pointer("/options/autologin").is_none(), "{spec}");
+    lab.say("autologin off");
+}

@@ -1489,3 +1489,64 @@ fn guest_os_and_firmware_change_while_shut_down() {
         .unwrap();
     assert_eq!(info["spec"]["firmware"], json!({"type": "bios"}));
 }
+
+/// Autologin is for Windows guests, needs a password it can find, and is set in the
+/// running guest: offline, each refusal says why.
+#[test]
+fn autologin_says_what_it_needs() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    engine.host.secrets = engine::host::Secrets::Folder(dir.path().join("secrets"));
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": bundle.to_str().unwrap()}));
+        a.extend(args(extra));
+        a
+    };
+    let why = |result: Result<Value, CommandError>| match result {
+        Err(CommandError::Disabled(why) | CommandError::Failed(why)) => why,
+        Err(CommandError::BadArguments(whys)) => whys.join(" "),
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let linux = why(registry.run(
+        &mut engine,
+        "vm.autologin",
+        &on(json!({"account": "tester", "password": "pw"})),
+    ));
+    assert!(linux.contains("Windows guests"), "{linux}");
+    registry
+        .run(
+            &mut engine,
+            "vm.set-guest-os",
+            &on(json!({"family": "windows"})),
+        )
+        .unwrap();
+    let no_password = why(registry.run(
+        &mut engine,
+        "vm.autologin",
+        &on(json!({"account": "tester"})),
+    ));
+    assert!(
+        no_password.contains("Give the account's password"),
+        "{no_password}"
+    );
+    let bad = why(registry.run(
+        &mut engine,
+        "vm.autologin",
+        &on(json!({"account": "a/b", "password": "pw"})),
+    ));
+    assert!(!bad.is_empty());
+    let stopped = why(registry.run(
+        &mut engine,
+        "vm.autologin",
+        &on(json!({"account": "tester", "password": "pw"})),
+    ));
+    assert!(stopped.contains("Start the VM first"), "{stopped}");
+    let spec: Value =
+        serde_json::from_str(&std::fs::read_to_string(bundle.join("vm.json")).unwrap()).unwrap();
+    assert!(
+        spec.pointer("/options/autologin").is_none(),
+        "nothing recorded: {spec}"
+    );
+}

@@ -322,3 +322,63 @@ fn powering_off_closes_the_tab_and_asks() {
     app.answer_dialog(Ok(Outcome::Closed));
     assert!(app.dialog().is_none(), "Just Power Off does nothing more");
 }
+
+/// A Windows VM gets an Autologin pane, changeable while it runs; Turn On runs
+/// `vm.autologin` with the account and the password typed.
+#[test]
+fn a_windows_vm_offers_autologin_while_it_runs() {
+    let dir = TempDir::new().unwrap();
+    let (app, _) = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    act(&app, |s| s.page = OPTIONS, |_| Err("nothing to run".into()));
+    assert!(
+        !settings(&app)
+            .panes()
+            .iter()
+            .any(|(p, _)| *p == Pane::Autologin),
+        "Linux has none"
+    );
+    act(
+        &app,
+        |s| s.options_wanted.family = "windows".into(),
+        NetworkSettings::set_guest_os,
+    );
+    assert!(
+        settings(&app)
+            .panes()
+            .iter()
+            .any(|(p, _)| *p == Pane::Autologin)
+    );
+    shows(
+        &app,
+        Pane::Autologin,
+        &[
+            "Account",
+            "Password",
+            "Turn On",
+            "Start the VM to change this: it is set inside Windows, through the guest agent.",
+        ],
+    );
+    app.borrow_mut().answer_dialog(Ok(Outcome::Closed));
+
+    app.borrow_mut().fire("vm.power-on");
+    app.borrow_mut().fire("vm.settings");
+    let mut opened = settings(&app);
+    assert!(opened.target.running);
+    assert!(opened.set_autologin().unwrap_err().contains("account"));
+    opened.options_wanted.autologin = "tester".into();
+    opened.options_wanted.password = "typed-here".into();
+    match opened.set_autologin().unwrap() {
+        Outcome::Run { id, arguments } => {
+            assert_eq!(id, "vm.autologin");
+            assert_eq!(arguments["account"], "tester");
+            assert_eq!(arguments["password"], "typed-here");
+        }
+        other => panic!("{other:?}"),
+    }
+    opened.options_wanted.password.clear();
+    match opened.set_autologin().unwrap() {
+        Outcome::Run { arguments, .. } => assert!(arguments.get("password").is_none()),
+        other => panic!("{other:?}"),
+    }
+}
