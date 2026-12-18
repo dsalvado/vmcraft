@@ -103,6 +103,8 @@ it over the REST API later.
 - `engine::commands::disks` (HW.2): `vm.disk-add`, `vm.disk-remove`, `vm.disk-grow`
   on a shut-down VM. A disk's id is `diskN`; its image `disks/<id>.qcow2` (a free name).
   Removing never deletes an image a snapshot's spec names.
+- `engine::commands::nics` (HW.3): `vm.nic-add`, `vm.nic-remove`; what an adapter
+  connects to is resolved by `network::attachment`, shared with `vm.network`.
 - `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
   child that another thread is starting holds a copy of the lock file's descriptor from
   fork to exec, so a lock just let go can look held for a moment.

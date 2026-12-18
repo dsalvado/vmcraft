@@ -29,6 +29,7 @@ mod logs;
 mod machine;
 mod moves;
 mod network;
+mod nics;
 pub(crate) mod options;
 mod organize;
 mod params;
@@ -139,6 +140,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(options::commands());
     commands.extend(encrypt::commands());
     commands.extend(disks::commands());
+    commands.extend(nics::commands());
     commands.extend(screen::commands());
     commands.extend(snapshot::commands());
     commands.extend(template::commands());

@@ -1,6 +1,7 @@
-//! Disks (HW.2) on real QEMU and qemu-img: adding a new disk and a copy of an image,
-//! growing one, removing one with snapshots around (their images stay), the VM starting
-//! with its new disks, and an encrypted VM's new disk encrypted with its key.
+//! Disks (HW.2) and network adapters (HW.3) on real QEMU and qemu-img: adding a new
+//! disk and a copy of an image, growing one, removing one with snapshots around (their
+//! images stay), an encrypted VM's new disk encrypted with its key, and adapters added
+//! and removed; the VM starting after each change.
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -234,5 +235,29 @@ fn an_encrypted_vms_new_disks_are_encrypted() {
         json!({"bundle": vm, "disk": "disk1", "size-gib": 2}),
     );
     assert_eq!(size_of(&grown["disks"], "disk1"), 2 * GIB);
+    lab.starts(&vm);
+}
+
+/// HW.3: a VM with added adapters (its own NAT on e1000e, and a disconnected one)
+/// starts, and one removed again leaves it starting.
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn added_network_adapters_start_with_the_vm() {
+    let mut lab = Lab::new();
+    let vm = lab.vm("Adapters");
+    lab.ok("vm.nic-add", json!({"bundle": vm, "model": "e1000e"}));
+    lab.ok(
+        "vm.nic-add",
+        json!({"bundle": vm, "network": "disconnected"}),
+    );
+    assert_eq!(spec(&vm)["nics"].as_array().unwrap().len(), 3);
+    lab.starts(&vm);
+    let why = refused(lab.run("vm.nic-add", json!({"bundle": vm})).and_then(|_| {
+        lab.ok("vm.power-on", json!({"bundle": vm}));
+        lab.run("vm.nic-remove", json!({"bundle": vm, "adapter": "net1"}))
+    }));
+    assert!(why.contains("Shut the VM down"), "{why}");
+    lab.ok("vm.power-off", json!({"bundle": vm}));
+    lab.ok("vm.nic-remove", json!({"bundle": vm, "adapter": "net1"}));
     lab.starts(&vm);
 }

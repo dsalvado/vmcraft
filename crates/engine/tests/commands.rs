@@ -1618,3 +1618,93 @@ fn disk_commands_say_what_they_need() {
         assert!(none.contains("no disk"), "{id}: {none}");
     }
 }
+
+/// Network adapters are added (own NAT by default, a host network by name, a MAC made
+/// or given) and removed while the VM is shut down; bad requests say why.
+#[test]
+fn network_adapters_are_added_and_removed() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": bundle.to_str().unwrap()}));
+        a.extend(args(extra));
+        a
+    };
+    let why = |result: Result<Value, CommandError>| match result {
+        Err(CommandError::Disabled(why)) => why,
+        Err(CommandError::BadArguments(whys)) => whys.join(" "),
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    registry
+        .run(
+            &mut engine,
+            "network.create",
+            &args(json!({"name": "lab", "mode": "private"})),
+        )
+        .unwrap();
+    let added = registry
+        .run(&mut engine, "vm.nic-add", &on(json!({})))
+        .unwrap();
+    assert_eq!(added["added"], "net1");
+    assert_eq!(added["adapters"][1]["network"]["mode"], "nat");
+    assert_ne!(added["adapters"][1]["mac"], added["adapters"][0]["mac"]);
+    let added = registry
+        .run(
+            &mut engine,
+            "vm.nic-add",
+            &on(json!({"network": "lab", "model": "e1000e", "mac": "52:54:00:aa:bb:cc"})),
+        )
+        .unwrap();
+    assert_eq!(added["added"], "net2");
+    let net2 = &added["adapters"][2];
+    assert_eq!(net2["mac"], "52:54:00:aa:bb:cc");
+    assert_eq!(net2["model"], "e1000e");
+    assert_eq!(net2["network"]["network"], "lab");
+    let same = why(registry.run(
+        &mut engine,
+        "vm.nic-add",
+        &on(json!({"mac": "52:54:00:AA:BB:CC"})),
+    ));
+    assert!(same.contains("Another adapter"), "{same}");
+    let bad = why(registry.run(
+        &mut engine,
+        "vm.nic-add",
+        &on(json!({"mac": "01:00:5e:00:00:01"})),
+    ));
+    assert!(bad.contains("mac"), "{bad}");
+    let nowhere = why(registry.run(&mut engine, "vm.nic-add", &on(json!({"network": "nope"}))));
+    assert!(nowhere.contains("no network named nope"), "{nowhere}");
+    let disconnected = registry
+        .run(
+            &mut engine,
+            "vm.nic-add",
+            &on(json!({"network": "disconnected"})),
+        )
+        .unwrap();
+    assert_eq!(
+        disconnected["adapters"][3]["network"]["mode"],
+        "disconnected"
+    );
+
+    let removed = registry
+        .run(
+            &mut engine,
+            "vm.nic-remove",
+            &on(json!({"adapter": "net1"})),
+        )
+        .unwrap();
+    assert_eq!(removed["adapters"].as_array().unwrap().len(), 3);
+    let none = why(registry.run(
+        &mut engine,
+        "vm.nic-remove",
+        &on(json!({"adapter": "net1"})),
+    ));
+    assert!(none.contains("no network adapter"), "{none}");
+    // The free id is used again.
+    let again = registry
+        .run(&mut engine, "vm.nic-add", &on(json!({})))
+        .unwrap();
+    assert_eq!(again["added"], "net1");
+}

@@ -54,8 +54,8 @@ connection state"), NAT (share the host's IP address), Host-only (a private netw
 shared with the host), Custom (a specific virtual network from a list), or a LAN
 segment (from a list). Buttons: LAN Segments… and Advanced… (MAC address, bandwidth).
 *vmcraft: done, with vmcraft's own modes (the VM's own NAT, shared NAT, host-only,
-bridged, private networks) and port forwards; adding and removing adapters is planned
-(HW.3). Connect at power on is not planned yet (vmcraft plugs every adapter in at
+bridged, private networks) and port forwards; adding and removing adapters is done in the
+engine (HW.3), with the buttons in HW.5. Connect at power on is planned (UI.9) (vmcraft plugs every adapter in at
 start; the device bar pulls cables).*
 
 ### USB controller

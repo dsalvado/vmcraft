@@ -435,23 +435,16 @@ fn delete(engine: &mut Engine, params: &Params) -> Output {
     Ok(result)
 }
 
-fn attach(engine: &mut Engine, params: &Params) -> Output {
-    let (mut bundle, _) = open_repaired(engine, params)?;
-    let _lock = bundle.lock().map_err(CommandError::failed)?;
-    let mut spec = bundle.spec().clone();
-    let wanted = params.text("network").unwrap_or_default();
-    let nic = match params.text("adapter") {
-        Some(id) => spec.nics.iter_mut().find(|n| n.id == id).ok_or_else(|| {
-            CommandError::Disabled(format!("The VM has no network adapter {id}."))
-        })?,
-        None => spec
-            .nics
-            .first_mut()
-            .ok_or_else(|| CommandError::Disabled("The VM has no network adapter.".into()))?,
-    };
-    nic.network = match (wanted, &nic.network) {
+/// What `wanted` connects an adapter to: `nat` (its own NAT, keeping the forwards
+/// `current` has), `disconnected`, or one of this host's networks by name.
+pub(super) fn attachment(
+    engine: &Engine,
+    wanted: &str,
+    current: Option<&NetworkAttachment>,
+) -> Result<NetworkAttachment, CommandError> {
+    Ok(match (wanted, current) {
         // Its own NAT again keeps its port forwards.
-        ("nat", NetworkAttachment::Nat { forwards }) => NetworkAttachment::Nat {
+        ("nat", Some(NetworkAttachment::Nat { forwards })) => NetworkAttachment::Nat {
             forwards: forwards.clone(),
         },
         ("nat", _) => NetworkAttachment::Nat {
@@ -467,7 +460,24 @@ fn attach(engine: &mut Engine, params: &Params) -> Output {
             })?;
             network.mode.attachment(network.name.clone())
         }
+    })
+}
+
+fn attach(engine: &mut Engine, params: &Params) -> Output {
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let mut spec = bundle.spec().clone();
+    let wanted = params.text("network").unwrap_or_default();
+    let nic = match params.text("adapter") {
+        Some(id) => spec.nics.iter_mut().find(|n| n.id == id).ok_or_else(|| {
+            CommandError::Disabled(format!("The VM has no network adapter {id}."))
+        })?,
+        None => spec
+            .nics
+            .first_mut()
+            .ok_or_else(|| CommandError::Disabled("The VM has no network adapter.".into()))?,
     };
+    nic.network = attachment(engine, wanted, Some(&nic.network))?;
     let adapter = nic.id.clone();
     let attached = nic.network.clone();
     bundle.save_spec(spec).map_err(CommandError::failed)?;
