@@ -29,6 +29,11 @@ const CHANGE_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     DRIVE,
     ParamSpec::optional("image", ParamKind::Path, IMAGE_DOC),
+    ParamSpec::optional(
+        "host-drive",
+        ParamKind::Path,
+        "One of this computer's own CD/DVD drives, as host.cdrom-drives lists them (such as /dev/sr0), in place of an image: the guest sees whatever disc is in it.",
+    ),
 ];
 
 const ADD_PARAMS: &[ParamSpec] = &[
@@ -59,6 +64,15 @@ pub fn commands() -> Vec<Command> {
             params: CHANGE_PARAMS,
             enabled: when_not_suspended,
             implementation: Implementation::Ready(change),
+        },
+        Command {
+            id: "host.cdrom-drives",
+            label: "CD/DVD Drives of This Computer",
+            description: "Lists this computer's own CD/DVD drives, which a VM's drive can use in place of an image.",
+            shortcut: None,
+            params: &[],
+            enabled: super::always,
+            implementation: Implementation::Ready(host_drives_command),
         },
         Command {
             id: "vm.cdrom-status",
@@ -110,9 +124,72 @@ fn when_not_suspended(engine: &Engine, arguments: &Map<String, Value>) -> Result
     Ok(())
 }
 
-/// The image named by `image`, checked: an absolute path, UTF-8, to a file this user
-/// can read.
+/// This computer's CD/DVD drives, from `sys_block` (`/sys/block`): each `sr<n>` with
+/// its device path and the drive's vendor and model, sorted by name.
+pub fn host_drives(sys_block: &Path) -> Vec<Value> {
+    let Ok(entries) = std::fs::read_dir(sys_block) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| {
+            name.strip_prefix("sr")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    names.sort_by_key(|name| (name.len(), name.clone()));
+    names
+        .into_iter()
+        .map(|name| {
+            let read = |file: &str| {
+                std::fs::read_to_string(sys_block.join(&name).join("device").join(file))
+                    .ok()
+                    .map(|text| {
+                        text.trim()
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(64)
+                            .collect::<String>()
+                    })
+                    .filter(|text| !text.is_empty())
+            };
+            let model = [read("vendor"), read("model")]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            json!({"path": format!("/dev/{name}"), "name": name, "model": model})
+        })
+        .collect()
+}
+
+fn host_drives_command(_engine: &mut Engine, _params: &Params) -> Output {
+    Ok(json!({"drives": host_drives(Path::new("/sys/block"))}))
+}
+
+/// The image named by `image`, or the host drive named by `host-drive` (one
+/// [`host_drives`] lists), checked: an absolute path, UTF-8, to a file this user can
+/// read.
 fn image(params: &Params) -> Result<Option<String>, CommandError> {
+    if let Some(drive) = params.path("host-drive") {
+        if params.given("image") {
+            return Err(CommandError::BadArguments(vec![
+                "Give an image or a host drive, not both.".into(),
+            ]));
+        }
+        let text = drive.to_str().unwrap_or_default().to_owned();
+        let listed = host_drives(Path::new("/sys/block"))
+            .iter()
+            .any(|d| d["path"] == text.as_str());
+        if !listed {
+            return Err(CommandError::Disabled(format!(
+                "{} is not one of this computer's CD/DVD drives.",
+                drive.display()
+            )));
+        }
+        return Ok(Some(text));
+    }
     let Some(path) = params.path("image") else {
         return Ok(None);
     };
@@ -146,6 +223,8 @@ fn report(engine: &mut Engine, spec: &VmSpec) -> Value {
             let mut drive = json!({
                 "id": cdrom.id,
                 "image": cdrom.image,
+                "host_drive": cdrom.is_host_drive(),
+                "connect_at_power_on": cdrom.connect_at_power_on,
                 "boot_order": cdrom.boot_order,
             });
             if let (Some(vm), Some(object)) = (engine.running_mut(&id), drive.as_object_mut()) {
@@ -203,6 +282,9 @@ fn change(engine: &mut Engine, params: &Params) -> Output {
         .save_spec(spec.clone())
         .map_err(|e| CommandError::Disabled(e.to_string()))?;
     let said = match &image {
+        Some(image) if spec::is_host_drive(image) => {
+            format!("CD/DVD {drive}: this computer's drive {image} connected")
+        }
         Some(image) => format!("CD/DVD {drive}: {image} put in"),
         None => format!("CD/DVD {drive}: disc ejected"),
     };
@@ -242,6 +324,7 @@ fn add(engine: &mut Engine, params: &Params) -> Output {
         id: id.clone(),
         image,
         boot_order: None,
+        connect_at_power_on: true,
     });
     if had_tools_drive && let Err(why) = crate::cmdline::tools_drive(&spec) {
         return Err(CommandError::Disabled(format!(

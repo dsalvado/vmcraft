@@ -64,6 +64,8 @@ pub struct AdapterRow {
     /// network's name.
     pub attached: String,
     pub forwards: Vec<ForwardRow>,
+    /// Its cable is plugged in when the VM starts (UI.9).
+    pub connect_at_power_on: bool,
 }
 
 /// The VM's clipboard sharing.
@@ -281,6 +283,8 @@ pub struct NetworkSettings {
     pub cpu_extras_wanted: CpuExtras,
     /// The Memory slider's markers (UI.9).
     pub memory_guide: MemoryGuide,
+    /// This computer's own CD/DVD drives: each one's device path and model (UI.9).
+    pub host_drives: Vec<(String, String)>,
     /// The window can show file dialogs (Add Folder's and the CD/DVD's Browse).
     pub can_browse: bool,
     /// The VM's options as it has them, and as the Options panes' fields say.
@@ -355,6 +359,8 @@ fn adapters(info: &Value) -> Vec<AdapterRow> {
             AdapterRow {
                 id: text(nic, "id"),
                 attached,
+                connect_at_power_on: nic.get("connect_at_power_on").and_then(Value::as_bool)
+                    != Some(false),
                 forwards: network
                     .get("forwards")
                     .and_then(Value::as_array)
@@ -490,8 +496,11 @@ fn shares(spec: &Value) -> Vec<ShareRow> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CdromRow {
     pub id: String,
-    /// The disc image's path on this computer, when the drive holds one.
+    /// The disc image's path on this computer, when the drive holds one, or one of
+    /// this computer's own drives (`/dev/…`).
     pub image: Option<String>,
+    /// The image is in the drive when the VM starts (UI.9).
+    pub connect_at_power_on: bool,
 }
 
 fn cdroms(spec: &Value) -> Vec<CdromRow> {
@@ -503,6 +512,8 @@ fn cdroms(spec: &Value) -> Vec<CdromRow> {
         .map(|cdrom| CdromRow {
             id: text(cdrom, "id"),
             image: Some(text(cdrom, "image")).filter(|image| !image.is_empty()),
+            connect_at_power_on: cdrom.get("connect_at_power_on").and_then(Value::as_bool)
+                != Some(false),
         })
         .collect()
 }
@@ -632,6 +643,7 @@ impl NetworkSettings {
             devices,
             disks: devices::disks(&info),
             memory_guide: MemoryGuide::read(&info),
+            host_drives: Vec::new(),
             grow_text: String::new(),
             delete_image: false,
             adding: false,
@@ -1150,6 +1162,35 @@ impl NetworkSettings {
             self.browse = Some(crate::backend::PickFor::CdromImage);
         }
         let changeable = self.cdrom_locked().is_ok();
+        if !self.host_drives.is_empty() {
+            Field::new("Or this computer's drive").show(ui, |ui, _| {
+                Row::new().wrap(true).show(ui, |ui, _| {
+                    for (path, model) in self.host_drives.clone() {
+                        let label = if model.is_empty() {
+                            format!("Use {path}")
+                        } else {
+                            format!("Use {model} ({path})")
+                        };
+                        let used = drive.image.as_deref() == Some(path.as_str());
+                        if Button::new(label)
+                            .enabled(changeable && !used)
+                            .show(ui)
+                            .clicked()
+                        {
+                            answer = Some(self.use_host_drive(&path));
+                        }
+                    }
+                })
+            });
+        }
+        let mut at_power_on = drive.connect_at_power_on;
+        Checkbox::new(Bind::bound(&mut at_power_on))
+            .label("Connect at power on")
+            .enabled(changeable)
+            .show(ui);
+        if at_power_on != drive.connect_at_power_on {
+            answer = Some(self.connect_at_power_on(&drive.id, at_power_on));
+        }
         Row::new().wrap(true).show(ui, |ui, _| {
             if Button::new("Put In")
                 .enabled(changeable && !self.cdrom_path.trim().is_empty())
@@ -1180,6 +1221,44 @@ impl NetworkSettings {
         };
         Text::new(note).shade(Shade::Faint).show(ui);
         answer
+    }
+
+    /// Adds this computer's CD/DVD drives, as `host.cdrom-drives` lists them.
+    pub fn with_host_drives(mut self, listed: Result<Value, String>) -> Self {
+        self.host_drives = listed
+            .ok()
+            .as_ref()
+            .and_then(|l| l.get("drives"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .take(16)
+            .map(|d| (text(d, "path"), text(d, "model")))
+            .filter(|(path, _)| path.starts_with("/dev/"))
+            .collect();
+        self
+    }
+
+    /// Connects a CD/DVD drive or adapter at power on, or not.
+    pub fn connect_at_power_on(&self, device: &str, connected: bool) -> Result<Outcome, String> {
+        self.cdrom_locked()?;
+        Ok(run(
+            "vm.connect-at-power-on",
+            json!({"bundle": self.target.bundle, "device": device, "connected": connected}),
+        ))
+    }
+
+    /// Gives the drive shown this computer's drive `path` in place of an image.
+    pub fn use_host_drive(&self, path: &str) -> Result<Outcome, String> {
+        self.cdrom_locked()?;
+        let Some(Pane::Cdrom(at)) = self.pane() else {
+            return Err("Choose a CD/DVD drive first.".into());
+        };
+        let drive = self.cdroms.get(at).ok_or("Choose a CD/DVD drive first.")?;
+        Ok(run(
+            "vm.cdrom",
+            json!({"bundle": self.target.bundle, "drive": drive.id, "host-drive": path}),
+        ))
     }
 
     /// The folder a file dialog picked to share.
@@ -1727,6 +1806,16 @@ impl NetworkSettings {
             _ => "Network adapter".to_owned(),
         };
         look::section(ui, &title);
+        if let Some(adapter) = current {
+            let mut at_power_on = adapter.connect_at_power_on;
+            Checkbox::new(Bind::bound(&mut at_power_on))
+                .label("Connect at power on")
+                .enabled(self.cdrom_locked().is_ok())
+                .show(ui);
+            if at_power_on != adapter.connect_at_power_on {
+                answer = Some(self.connect_at_power_on(&adapter.id, at_power_on));
+            }
+        }
         RadioGroup::new("Connected to", Bind::bound(&mut self.chosen)).show(ui, |ui, _| {
             for choice in &self.choices {
                 let detail = match &choice.blocked {

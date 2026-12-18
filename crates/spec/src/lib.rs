@@ -427,11 +427,28 @@ pub enum SsdReport {
 #[serde(deny_unknown_fields)]
 pub struct Cdrom {
     pub id: String,
-    /// The inserted image's path on this host, if any.
+    /// The inserted image's path on this host, if any. A path under `/dev/` is one of
+    /// this host's own CD/DVD drives, whatever disc is in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_order: Option<u32>,
+    /// The image is in the drive when the VM starts; off, the drive starts empty and the
+    /// image waits to be connected. Written only when off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub connect_at_power_on: bool,
+}
+
+impl Cdrom {
+    /// Whether the drive holds one of this host's own CD/DVD drives, not an image.
+    pub fn is_host_drive(&self) -> bool {
+        self.image.as_deref().is_some_and(is_host_drive)
+    }
+}
+
+/// Whether `path` names a device of this host (`/dev/…`), such as a CD/DVD drive.
+pub fn is_host_drive(path: &str) -> bool {
+    path.starts_with("/dev/")
 }
 
 /// A network adapter.
@@ -442,6 +459,10 @@ pub struct Nic {
     pub model: NicModel,
     pub mac: MacAddress,
     pub network: NetworkAttachment,
+    /// The cable is plugged in when the VM starts; off, the adapter starts unplugged
+    /// until connected. Written only when off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub connect_at_power_on: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,6 +566,12 @@ pub enum Isolation {
 
 fn default_true() -> bool {
     true
+}
+
+// serde's skip_serializing_if passes a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 // serde's skip_serializing_if passes a reference.

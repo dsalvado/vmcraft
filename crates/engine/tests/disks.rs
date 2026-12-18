@@ -277,3 +277,36 @@ fn processor_options_start_with_the_vm() {
     );
     lab.starts(&vm);
 }
+
+#[test]
+#[ignore = "needs QEMU and qemu-img; run with --ignored"]
+fn devices_not_connected_at_power_on_start_unplugged() {
+    let mut lab = Lab::new();
+    let vm = lab.vm("Unplugged");
+    let iso = lab.dir.path().join("disc.iso");
+    std::fs::write(&iso, vec![0u8; 64 * 1024]).unwrap();
+    lab.ok("vm.cdrom", json!({"bundle": vm, "image": iso}));
+    for device in ["cd0", "net0"] {
+        lab.ok(
+            "vm.connect-at-power-on",
+            json!({"bundle": vm, "device": device, "connected": false}),
+        );
+    }
+    lab.ok("vm.power-on", json!({"bundle": vm}));
+    let status = lab.ok("vm.device-status", json!({"bundle": vm}));
+    let cd0 = &status["cdroms"][0];
+    assert_eq!(cd0["image"], iso.to_str().unwrap(), "{status}");
+    assert!(cd0["inserted"].is_null(), "empty at start: {status}");
+    assert_eq!(status["nics"][0]["connected"], false, "{status}");
+    // Connected by hand while it runs.
+    lab.ok("vm.cdrom", json!({"bundle": vm, "image": iso}));
+    lab.ok("vm.link", json!({"bundle": vm, "connected": true}));
+    let status = lab.ok("vm.device-status", json!({"bundle": vm}));
+    assert_eq!(
+        status["cdroms"][0]["inserted"],
+        iso.to_str().unwrap(),
+        "{status}"
+    );
+    assert_eq!(status["nics"][0]["connected"], true, "{status}");
+    lab.ok("vm.power-off", json!({"bundle": vm}));
+}

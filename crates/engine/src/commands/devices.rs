@@ -2,9 +2,10 @@
 //! one read the bar polls (`vm.device-status`), and pulling a network adapter's cable
 //! out or plugging it back in while the VM runs (`vm.link`).
 //!
-//! A cable's state belongs to the run, as with a real cable: every start plugs it in.
-//! To keep an adapter off the network across starts, set it to Disconnected in the
-//! VM's settings.
+//! A cable's state belongs to the run, as with a real cable: every start plugs it in,
+//! unless the adapter isn't connected at power on (`vm.connect-at-power-on`, UI.9),
+//! which also keeps a CD/DVD drive empty at start until its image is put in. To keep
+//! an adapter off the network for good, set it to Disconnected in the VM's settings.
 
 use serde_json::{Map, Value, json};
 use spec::VmSpec;
@@ -30,6 +31,20 @@ const LINK_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const AT_POWER_ON_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "device",
+        ParamKind::Text { max_len: 64 },
+        "The CD/DVD drive's or network adapter's id, such as cd0 or net1.",
+    ),
+    ParamSpec::required(
+        "connected",
+        ParamKind::Bool,
+        "true connects it at each start (the default), false starts it unplugged or empty.",
+    ),
+];
+
 pub fn commands() -> Vec<Command> {
     vec![
         Command {
@@ -44,13 +59,71 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "vm.link",
             label: "Connect Network Cable",
-            description: "Plugs a running VM's network adapter cable in or pulls it out: the guest sees its link go up or down. Every start plugs it in again.",
+            description: "Plugs a running VM's network adapter cable in or pulls it out: the guest sees its link go up or down. Each start plugs it in again, unless the adapter isn't connected at power on.",
             shortcut: None,
             params: LINK_PARAMS,
             enabled: when_running,
             implementation: Implementation::Ready(link),
         },
+        Command {
+            id: "vm.connect-at-power-on",
+            label: "Connect at Power On",
+            description: "Chooses whether a CD/DVD drive's image or a network adapter's cable is connected when the VM starts. Off, the drive starts empty (the image stays chosen, for Change CD/DVD to put in) and the adapter starts with its cable out (vm.link plugs it in). Takes effect at the next start.",
+            shortcut: None,
+            params: AT_POWER_ON_PARAMS,
+            enabled: not_elsewhere,
+            implementation: Implementation::Ready(at_power_on),
+        },
     ]
+}
+
+/// A setting for the next start: allowed unless the VM is a template or runs in
+/// another process.
+fn not_elsewhere(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
+    not_template(arguments)?;
+    if let Some(id) = vm_id(arguments)
+        && engine.is_running_elsewhere(&id)
+    {
+        return Err(ELSEWHERE.into());
+    }
+    Ok(())
+}
+
+fn at_power_on(engine: &mut Engine, params: &Params) -> Output {
+    let (mut bundle, _) = super::vm::open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let device = params.text("device").unwrap_or_default().to_owned();
+    let connected = params.flag("connected").unwrap_or(true);
+    let mut spec = bundle.spec().clone();
+    let kind = if let Some(cdrom) = spec.cdroms.iter_mut().find(|c| c.id == device) {
+        cdrom.connect_at_power_on = connected;
+        "CD/DVD drive"
+    } else if let Some(nic) = spec.nics.iter_mut().find(|n| n.id == device) {
+        nic.connect_at_power_on = connected;
+        "network adapter"
+    } else {
+        return Err(CommandError::Disabled(format!(
+            "The VM has no CD/DVD drive or network adapter {device:?}."
+        )));
+    };
+    bundle
+        .save_spec(spec.clone())
+        .map_err(|e| CommandError::Disabled(e.to_string()))?;
+    let said = format!(
+        "{kind} {device}: {} at power on",
+        if connected {
+            "connected"
+        } else {
+            "not connected"
+        }
+    );
+    engine.log_to_vm(
+        bundle.root(),
+        log::Level::Info,
+        crate::vm_log::Source::Vmcraft,
+        &said,
+    );
+    Ok(json!({"device": device, "connected_at_power_on": connected}))
 }
 
 fn when_running(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {

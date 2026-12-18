@@ -1708,3 +1708,85 @@ fn network_adapters_are_added_and_removed() {
         .unwrap();
     assert_eq!(again["added"], "net1");
 }
+
+/// Connect at Power On (UI.9) is kept per CD/DVD drive and adapter, written only when
+/// off; this computer's drives are listed from sysfs, and a drive not listed is refused.
+#[test]
+fn connect_at_power_on_and_host_drives() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = |extra: Value| {
+        let mut a = args(json!({"bundle": bundle.to_str().unwrap()}));
+        a.extend(args(extra));
+        a
+    };
+    let spec = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(bundle.join("vm.json")).unwrap()).unwrap()
+    };
+    for device in ["cd0", "net0"] {
+        registry
+            .run(
+                &mut engine,
+                "vm.connect-at-power-on",
+                &on(json!({"device": device, "connected": false})),
+            )
+            .unwrap();
+    }
+    assert_eq!(spec()["cdroms"][0]["connect_at_power_on"], false);
+    assert_eq!(spec()["nics"][0]["connect_at_power_on"], false);
+    registry
+        .run(
+            &mut engine,
+            "vm.connect-at-power-on",
+            &on(json!({"device": "net0", "connected": true})),
+        )
+        .unwrap();
+    assert!(
+        spec()["nics"][0].get("connect_at_power_on").is_none(),
+        "on is the default, not written"
+    );
+    assert!(matches!(
+        registry.run(
+            &mut engine,
+            "vm.connect-at-power-on",
+            &on(json!({"device": "disk0", "connected": false})),
+        ),
+        Err(CommandError::Disabled(_))
+    ));
+
+    // This computer's drives, from a made-up sysfs.
+    let sys = dir.path().join("sys-block");
+    for (name, model) in [("sr1", "DVD-RW"), ("sr0", "BD-ROM"), ("sda", "Disk")] {
+        std::fs::create_dir_all(sys.join(name).join("device")).unwrap();
+        std::fs::write(
+            sys.join(name).join("device").join("model"),
+            format!("{model}  \n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(sys.join("sr0").join("device").join("vendor"), "ACME\n").unwrap();
+    let drives = engine::commands::cdrom::host_drives(&sys);
+    assert_eq!(
+        drives,
+        [
+            json!({"path": "/dev/sr0", "name": "sr0", "model": "ACME BD-ROM"}),
+            json!({"path": "/dev/sr1", "name": "sr1", "model": "DVD-RW"}),
+        ]
+    );
+    let refused = registry.run(
+        &mut engine,
+        "vm.cdrom",
+        &on(json!({"host-drive": "/dev/sda"})),
+    );
+    assert!(matches!(refused, Err(CommandError::Disabled(why)) if why.contains("not one of")));
+    assert!(matches!(
+        registry.run(
+            &mut engine,
+            "vm.cdrom",
+            &on(json!({"host-drive": "/dev/sr9", "image": "/tmp/a.iso"})),
+        ),
+        Err(CommandError::BadArguments(_))
+    ));
+}

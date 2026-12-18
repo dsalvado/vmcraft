@@ -125,6 +125,7 @@ fn add(engine: &mut Engine, params: &Params) -> Output {
         model,
         mac,
         network,
+        connect_at_power_on: true,
     });
     spec.validate()
         .map_err(|e| CommandError::BadArguments(vec![e.to_string()]))?;

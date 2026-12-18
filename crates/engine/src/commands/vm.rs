@@ -994,6 +994,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             id: "cd0".into(),
             image: params.text("iso").map(str::to_owned),
             boot_order: Some(2),
+            connect_at_power_on: true,
         }],
         nics: vec![Nic {
             id: "net0".into(),
@@ -1006,6 +1007,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             network: NetworkAttachment::Nat {
                 forwards: Vec::new(),
             },
+            connect_at_power_on: true,
         }],
         isolation: Isolation::Regular,
         clipboard: false,
@@ -2583,6 +2585,7 @@ mod tests {
             model: NicModel::VirtioNet,
             mac: "52:54:00:12:34:56".parse().unwrap(),
             network,
+            connect_at_power_on: true,
         }
     }
 

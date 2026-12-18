@@ -611,7 +611,7 @@ fn launch(
         .collect();
     // Started: the answer disk now goes with the runtime folder.
     answers_guard.0 = None;
-    Ok(RunningVm {
+    let mut vm = RunningVm {
         qemu,
         swtpm: guard.0.take(),
         virtiofsd: std::mem::take(&mut shares.0),
@@ -632,7 +632,21 @@ fn launch(
         log: vm_log,
         root: bundle.root().to_path_buf(),
         _lock: lock,
-    })
+    };
+    // Adapters not connected at power on start with their cable out; a resumed VM's
+    // saved state keeps the links it had.
+    if !incoming {
+        for nic in spec.nics.iter().filter(|nic| !nic.connect_at_power_on) {
+            if let Err(e) = vm.set_link(&nic.id, false) {
+                vm.log.write(
+                    log::Level::Warn,
+                    crate::vm_log::Source::Vmcraft,
+                    &format!("adapter {} couldn't be left unplugged: {e}", nic.id),
+                );
+            }
+        }
+    }
+    Ok(vm)
 }
 
 /// The end of a run's log: its helpers' error output, how QEMU ended and the running

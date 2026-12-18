@@ -809,11 +809,17 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
         } else {
             json!({"driver": "ide-cd", "bus": next_sata(&cdrom.id)?, "id": node})
         };
-        if let Some(image) = &cdrom.image {
+        if let Some(image) = cdrom.image.as_ref().filter(|_| cdrom.connect_at_power_on) {
             let file_node = format!("{node}-file");
+            // One of this host's drives: QEMU's host_cdrom follows its disc changes.
+            let protocol = if cdrom.is_host_drive() {
+                "host_cdrom"
+            } else {
+                "file"
+            };
             args.json(
                 "-blockdev",
-                &json!({"driver": "file", "node-name": file_node, "filename": image,
+                &json!({"driver": protocol, "node-name": file_node, "filename": image,
                         "read-only": true}),
             );
             args.json(
@@ -1208,6 +1214,34 @@ mod tests {
                     .any(|d| d["driver"] == "virtio-scsi-pci")
             );
         }
+    }
+
+    #[test]
+    fn drives_start_empty_or_on_a_host_drive() {
+        let spec = spec_with(|v| {
+            v["cdroms"] = json!([
+                {"id": "cd0", "image": "/isos/a.iso", "connect_at_power_on": false},
+                {"id": "cd1", "image": "/dev/sr0"}
+            ]);
+        });
+        let fw = firmware(true);
+        let args: Vec<String> = qemu_args(&launch_for(&spec, &fw))
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        let blockdevs = json_values(&args, "-blockdev");
+        assert!(!blockdevs.iter().any(|b| b["filename"] == "/isos/a.iso"));
+        assert!(blockdevs.iter().any(|b| b["driver"] == "host_cdrom"
+            && b["filename"] == "/dev/sr0"
+            && b["read-only"] == true));
+        let devices = json_values(&args, "-device");
+        let cd0 = devices.iter().find(|d| d["id"] == "cd0").unwrap();
+        assert!(cd0.get("drive").is_none(), "empty at start");
+        assert_eq!(
+            devices.iter().find(|d| d["id"] == "cd1").unwrap()["drive"],
+            "cd1"
+        );
     }
 
     #[test]

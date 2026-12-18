@@ -863,6 +863,7 @@ impl Vmcraft {
         self.dialog = Some(Open::Settings(Box::new(
             NetworkSettings::new(target, info, networks, setup, adapter.as_deref())
                 .with_shares(shares)
+                .with_host_drives(self.backend.run("host.cdrom-drives", &Map::new()))
                 .on_page(page)
                 .browsable(self.picker.is_some()),
         )));

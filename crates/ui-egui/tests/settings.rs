@@ -513,3 +513,64 @@ fn memory_and_processors_change_from_settings() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Connect at Power On (UI.9) on a CD/DVD drive and an adapter, through the engine;
+/// this computer's drives are offered as buttons when it has some.
+#[test]
+fn drives_and_adapters_choose_to_connect_at_power_on() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    show_pane(&app, Pane::Cdrom(0));
+    act(
+        &app,
+        |_| {},
+        |s| s.connect_at_power_on(&s.cdroms[0].id, false),
+    );
+    let back = settings(&app);
+    assert_eq!(back.pane(), Some(Pane::Cdrom(0)));
+    assert!(!back.cdroms[0].connect_at_power_on);
+    show_pane(&app, Pane::Adapter(0));
+    act(
+        &app,
+        |_| {},
+        |s| s.connect_at_power_on(&s.adapters[0].id, false),
+    );
+    assert!(!settings(&app).adapters[0].connect_at_power_on);
+
+    // A made-up drive of this computer is offered; the engine checks it for real.
+    match app.borrow_mut().dialog() {
+        Some(Open::Settings(settings)) => {
+            let given = (**settings).clone().with_host_drives(Ok(json!({"drives": [
+                {"path": "/dev/sr0", "name": "sr0", "model": "ACME BD-ROM"},
+                {"path": "relative", "name": "x", "model": "bad"}
+            ]})));
+            **settings = given;
+            settings.show_pane(Pane::Cdrom(0));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        settings(&app).host_drives,
+        [("/dev/sr0".to_owned(), "ACME BD-ROM".to_owned())]
+    );
+    {
+        let input = app.borrow_mut().command_input();
+        let shown = Rc::clone(&app);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+        fixture
+            .commands(input)
+            .room(Vec2::new(1400.0, 1000.0))
+            .idle(6);
+        for label in ["Use ACME BD-ROM (/dev/sr0)", "Connect at power on"] {
+            assert!(fixture.by_label(label).is_some(), "{label} is shown");
+        }
+    }
+    match settings(&app).use_host_drive("/dev/sr0").unwrap() {
+        ui_egui::dialogs::Outcome::Run { id, arguments } => {
+            assert_eq!(id, "vm.cdrom");
+            assert_eq!(arguments["host-drive"], "/dev/sr0");
+        }
+        other => panic!("{other:?}"),
+    }
+}

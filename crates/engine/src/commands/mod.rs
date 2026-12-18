@@ -15,7 +15,7 @@
 
 mod autostart;
 mod catalog;
-mod cdrom;
+pub mod cdrom;
 mod clone;
 mod devices;
 mod disks;

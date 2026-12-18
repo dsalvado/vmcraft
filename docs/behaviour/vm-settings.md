@@ -50,7 +50,9 @@ size in GiB, never smaller) and Remove Disk, with a choice to delete the image t
 drive (a drop-down, "Auto detect") or use an ISO image file (a path with Browse…).
 Advanced… (the bus).
 *vmcraft: changing and ejecting the image is done (HW.1), also while the VM runs.
-Connect at power on and the host's physical drive are not planned yet.*
+Connect at power on and this computer's own drive are done (UI.9): the drive's pane has
+a "Connect at power on" check box (off, the drive starts empty and the image waits to
+be put in) and a button for each of this computer's drives, listed by their model.*
 
 ### Network adapter
 
@@ -61,8 +63,8 @@ shared with the host), Custom (a specific virtual network from a list), or a LAN
 segment (from a list). Buttons: LAN Segments… and Advanced… (MAC address, bandwidth).
 *vmcraft: done, with vmcraft's own modes (the VM's own NAT, shared NAT, host-only,
 bridged, private networks) and port forwards; adding and removing adapters is done in the
-engine (HW.3) and from Settings (HW.5). Connect at power on is planned (UI.9) (vmcraft plugs every adapter in at
-start; the device bar pulls cables).*
+engine (HW.3) and from Settings (HW.5). Connect at power on is done (UI.9): a check box on the adapter's pane; off, the
+adapter starts with its cable out, and the device bar plugs it in.*
 
 ### USB controller
 
