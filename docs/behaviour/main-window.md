@@ -17,10 +17,15 @@
 
   Every button has a tooltip naming what it does ("Take a snapshot of this virtual
   machine"). Buttons that can't act are greyed out.
-  *vmcraft: power, snapshot, revert to the current snapshot (UI.5), snapshot manager,
-  Connect now, console and settings buttons are done, and so are the thumbnail bar and
-  Stretch Freely (UI.4, 17 Dec 2026) as toolbar toggles rather than a drop-down: Fit to
-  Window keeps the shape, Stretch Freely fills the tab.*
+  *vmcraft: done (UI.10b, 18 Dec 2026) in this order, after vmcraft's own mark and the
+  menus, as icon buttons with their names as tooltips: the power button (vmcraft's own
+  green triangle, or orange bars while the VM runs) whose arrow lists Power On, Power On
+  to Firmware, Shut Down Guest, Suspend, Restart Guest, Power Off and Reset; Ctrl+Alt+Del;
+  the three snapshot buttons; the library, thumbnail bar and full screen toggles; the
+  console; Stretch Freely as a toggle rather than a drop-down (Fit to Window keeps the
+  shape, Stretch Freely fills the tab). vmcraft's Connect now sits at the row's far end
+  with its label. Settings left the toolbar; it stays in the VM menu and on the summary
+  page. View › Toolbar hides the buttons and keeps the menus.*
 - **Library** on the left: a "Library" title with a close button, a search box ("Type
   here to search") with a drop-down for filters, and a tree. The tree's root is "My
   Computer" with the VMs beneath it. *vmcraft: done (UI.2, 17 Dec 2026): a search box

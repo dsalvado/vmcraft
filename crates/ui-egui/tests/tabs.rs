@@ -157,10 +157,11 @@ fn the_toolbar_and_status_bar_can_be_hidden() {
         fixture
             .texts()
             .iter()
-            .filter(|t| t.text == "Power On")
+            .filter(|t| t.text == "Connect Now")
             .count()
     };
     let with_toolbar = toolbar_texts(&setup.fixture);
+    assert!(setup.fixture.by_label("Power options").is_some());
     setup.app.borrow_mut().fire("view.status-bar");
     setup.app.borrow_mut().fire("view.toolbar");
     {
@@ -172,11 +173,26 @@ fn the_toolbar_and_status_bar_can_be_hidden() {
     assert!(setup.fixture.by_label(status).is_none());
     assert!(
         toolbar_texts(&setup.fixture) < with_toolbar,
-        "the toolbar's Power On is gone"
+        "the toolbar's Connect Now is gone"
     );
+    assert!(setup.fixture.by_label("Power options").is_none());
     setup.app.borrow_mut().fire("view.status-bar");
     setup.fixture.idle(2);
     assert!(setup.fixture.by_label(status).is_some());
+}
+
+#[test]
+fn the_power_button_lists_the_power_commands() {
+    let mut setup = setup(None);
+    assert!(setup.fixture.by_label("Power Off").is_none());
+    let arrow = setup.fixture.by_label("Power options").expect("the arrow");
+    setup.fixture.click(&arrow).idle(2);
+    for label in ["Power Off", "Reset", "Restart Guest"] {
+        assert!(
+            setup.fixture.by_label(label).is_some(),
+            "{label} is in the power menu"
+        );
+    }
 }
 
 #[test]

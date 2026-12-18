@@ -118,13 +118,33 @@ pub const MENUS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The toolbar's commands by group.
-pub const TOOLBAR: &[&[&str]] = &[
-    &["vm.power-on", "vm.suspend", "vm.shut-down", "vm.restart"],
-    &["vm.snapshot", "vm.revert-current", "vm.snapshot-manager"],
-    &["vm.connect", "vm.console", "vm.settings"],
-    &["view.thumbnail-bar", "view.stretch-free"],
+/// The power button's commands: the first two are its face (Power On, or Suspend while the
+/// VM runs), and all of them are its arrow's menu.
+pub const TOOLBAR_POWER: &[&str] = &[
+    "vm.power-on",
+    "vm.power-on-firmware",
+    "vm.shut-down",
+    "vm.suspend",
+    "vm.restart",
+    "vm.power-off",
+    "vm.reset",
 ];
+
+/// The toolbar's icon buttons after the power button, by group.
+pub const TOOLBAR: &[&[&str]] = &[
+    &["vm.send-ctrl-alt-del"],
+    &["vm.snapshot", "vm.revert-current", "vm.snapshot-manager"],
+    &[
+        "view.library",
+        "view.thumbnail-bar",
+        "view.full-screen-console",
+    ],
+    &["vm.console"],
+    &["view.stretch-free"],
+];
+
+/// The toolbar's buttons at its far end, with their labels.
+pub const TOOLBAR_END: &[&str] = &["vm.connect"];
 
 /// The Home tab's buttons.
 pub const HOME: &[&str] = &[
@@ -218,7 +238,11 @@ pub fn bound_ids() -> impl Iterator<Item = &'static str> {
         .iter()
         .flat_map(|(_, items)| items.iter().copied())
         .filter(|id| *id != SEPARATOR);
-    let toolbar = TOOLBAR.iter().flat_map(|group| group.iter().copied());
+    let toolbar = TOOLBAR
+        .iter()
+        .flat_map(|group| group.iter().copied())
+        .chain(TOOLBAR_POWER.iter().copied())
+        .chain(TOOLBAR_END.iter().copied());
     menus
         .chain(toolbar)
         .chain(HOME.iter().copied())

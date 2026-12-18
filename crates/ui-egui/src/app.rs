@@ -10,7 +10,7 @@ use craft::behavior::{ColumnWidth, IconId};
 use craft::menu::{ItemState, LayoutOptions, MenuBar, MenuBarUi, Target, apply_state};
 use craft::theme::variant::{Emphasis, Tone, Variant};
 use craft::ui::bars::{BarItem, BarItems, ItemDisplay};
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, SplitButton, SplitMenu};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry};
 use craft::ui::contract::{
@@ -56,6 +56,7 @@ use crate::dialogs::{
     Target as DialogTarget,
 };
 use crate::editor::NetworkEditor;
+use crate::frame;
 use crate::look;
 use crate::menus;
 use crate::network;
@@ -1911,11 +1912,6 @@ impl Vmcraft {
                 |_| None,
                 |ui, _, app: &mut Vmcraft| app.menu_ui(ui),
             )
-            .options_bar(
-                self.toolbar_shown,
-                |_| None,
-                |ui, _, app: &mut Vmcraft| app.toolbar(ui),
-            )
             .start(
                 Slot::new("library")
                     .size(SlotSize::Content)
@@ -1940,21 +1936,69 @@ impl Vmcraft {
             .show(ui, self);
     }
 
+    /// The top row: vmcraft's mark, the menus and, unless hidden, the toolbar.
     fn menu_ui(&mut self, ui: &mut Ui) {
-        let revision = self.menu.revision();
-        let bar = match &self.laid_out {
-            Some((laid, bar)) if *laid == revision => bar,
-            _ => {
-                let options = LayoutOptions::new(vm_core::branding::DISPLAY_NAME);
-                let bar =
-                    Tracked::new(craft::menu::layout(&self.menu, Target::current(), &options).bar);
-                &self.laid_out.insert((revision, bar)).1
+        ui.horizontal_centered(|ui| {
+            Icon::new(frame::mark()).show(ui);
+            MenuBarUi::new(self.menu_bar()).show(ui);
+            if self.toolbar_shown {
+                Divider::vertical().show(ui);
+                self.toolbar(ui);
             }
-        };
-        MenuBarUi::new(bar).show(ui);
+        });
     }
 
+    /// The menu bar, laid out again only when the menus changed.
+    fn menu_bar(&mut self) -> &Tracked<MenuBar> {
+        let revision = self.menu.revision();
+        if self
+            .laid_out
+            .as_ref()
+            .is_some_and(|(laid, _)| *laid != revision)
+        {
+            self.laid_out = None;
+        }
+        let menu = &self.menu;
+        &self
+            .laid_out
+            .get_or_insert_with(|| {
+                let options = LayoutOptions::new(vm_core::branding::DISPLAY_NAME);
+                let bar = craft::menu::layout(menu, Target::current(), &options).bar;
+                (revision, Tracked::new(bar))
+            })
+            .1
+    }
+
+    /// The toolbar, in the menus' row: the power button with its options, the icon buttons
+    /// and, at the far end, Connect now.
     fn toolbar(&mut self, ui: &mut Ui) {
+        let context = self.context();
+        let enabled = |id: &str| self.commands.state(id, &context).is_ok();
+        let face = if context.running == Some(true) {
+            "vm.suspend"
+        } else {
+            "vm.power-on"
+        };
+        let entries: Vec<Entry<usize>> = menus::TOOLBAR_POWER
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| menus::shown(&self.commands, id, self.preview))
+            .map(|(at, id)| {
+                let label = self
+                    .commands
+                    .get(id)
+                    .map_or_else(|| (*id).to_owned(), |info| info.label.clone());
+                Entry::new(at, label).enabled(enabled(id))
+            })
+            .collect();
+        let power = SplitButton::command(face, SplitMenu::Entries(&entries))
+            .icon(frame::power(face, enabled(face)))
+            .icon_only()
+            .arrow_label("Power options")
+            .show(ui);
+        let chosen = power
+            .chosen
+            .and_then(|at| menus::TOOLBAR_POWER.get(at).copied());
         let items = menus::TOOLBAR
             .iter()
             .enumerate()
@@ -1963,10 +2007,21 @@ impl Vmcraft {
             .map(|(section, id)| {
                 BarItem::new(id)
                     .section(u16::try_from(section).unwrap_or(0))
-                    .display(ItemDisplay::IconText)
+                    .display(ItemDisplay::Icon)
             })
             .collect();
         BarItems::new(items).show(ui);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let end = menus::TOOLBAR_END
+                .iter()
+                .filter(|id| menus::shown(&self.commands, id, self.preview))
+                .map(|id| BarItem::new(*id).display(ItemDisplay::IconText))
+                .collect();
+            BarItems::new(end).show(ui);
+        });
+        if let Some(id) = chosen {
+            self.fire(id);
+        }
     }
 
     fn library(&mut self, ui: &mut Ui) {

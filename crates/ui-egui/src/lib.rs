@@ -12,6 +12,7 @@ pub mod device_bar;
 pub mod devices;
 pub mod dialogs;
 pub mod editor;
+pub mod frame;
 pub mod guest_input;
 pub mod hardware;
 pub mod jobs;
