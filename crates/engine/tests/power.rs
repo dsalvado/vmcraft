@@ -133,9 +133,10 @@ fn power_on_to_firmware_opens_the_uefi_setup_screen() {
     let bundle = Bundle::open(&root).unwrap();
     let mut vm =
         launcher::start_to_firmware(&bundle, &engine.host, AdapterDevices::default()).unwrap();
-    // Esc is pressed for 10 seconds; the setup screen shows within a few.
+    // Esc is pressed for 30 seconds; the setup screen shows within a few, or later on a
+    // busy host.
     let shot = dir.path().join("screen.ppm");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(45);
     let mut share = 0.0;
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_secs(2));
@@ -149,7 +150,7 @@ fn power_on_to_firmware_opens_the_uefi_setup_screen() {
     }
     assert!(share > 0.4, "the setup screen's grey covers {share:.2}");
     // Still there once the presses have stopped.
-    std::thread::sleep(Duration::from_secs(10));
+    std::thread::sleep(Duration::from_secs(32));
     vm.qmp()
         .execute_raw("screendump", json!({"filename": shot}))
         .unwrap();

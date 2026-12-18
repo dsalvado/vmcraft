@@ -136,7 +136,7 @@ pub const BIOS_MENU_WAIT: u16 = 60_000;
 
 /// How long, and how often, Esc is pressed on Power On to Firmware: OVMF stays on its
 /// setup screen however often it is pressed there.
-const ESC_FOR: Duration = Duration::from_secs(10);
+const ESC_FOR: Duration = Duration::from_secs(30);
 const ESC_EVERY: Duration = Duration::from_millis(200);
 
 /// How long, from QEMU's start, Space is pressed on an install's first boot: past the
