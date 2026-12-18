@@ -34,8 +34,8 @@
   (18 Dec 2026) the list is a tree in a white bordered box: "This computer" (vmcraft's
   name for the root) opens and closes, its VMs under it with vmcraft's own VM icon,
   drawn green with a green start marker while the VM runs. The title is small, with a
-  close button that hides the library. The box is as tall as its rows rather than
-  reaching the pane's foot.*
+  close button that hides the library. The box reaches almost to the pane's foot, however
+  few the VMs.*
 - **Tabs** across the top of the work area: Home, then one tab per open VM. Each tab
   has a close button. A VM tab's icon shows when the VM is running.
   *vmcraft: done.*
