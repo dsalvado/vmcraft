@@ -51,9 +51,14 @@
 A product title, then three large square tiles in a row, each a line icon above a
 two-line label: Create a New Virtual Machine, Open a Virtual Machine, and Connect to a
 Remote Server. A decorative graphic sits in one corner.
-*vmcraft: the home page has New VM, Open VM, the network editor and the log, plus a
-live dashboard of running VMs (a vmcraft extra). Connecting to a remote host is
-`host.add`, which waits on a decision ("keep API local for now").*
+*vmcraft: done (UI.10d, 18 Dec 2026) on a white page under the grey tab strip: the
+product's name and version centred over a thin rule, then four large grey tiles, each a
+picture of vmcraft's own above a two-line label: Create a New Virtual Machine, Open a
+Virtual Machine, Virtual Network Editor, and Connect to Another Host. That last one is
+`host.add`, greyed out with the reason as its tooltip, since it waits on a decision ("keep
+API local for now"). No decorative graphic. Below the tiles, Running now (a vmcraft
+extra) lists the running VMs, each name opening its tab, with Connect Now. The app's log
+moved off Home; it stays in the Help menu.*
 
 ## A VM's tab, while the VM is off (the summary page)
 

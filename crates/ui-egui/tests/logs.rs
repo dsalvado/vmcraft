@@ -190,7 +190,9 @@ fn vmcraft_s_own_log_opens_from_home() {
     .unwrap();
     app.borrow_mut().fire("view.home");
     let mut fixture = draw(&app);
-    press_command(&app, &mut fixture, "View vmcraft Log", "log.read");
+    // The app's log opens from Help › View vmcraft Log.
+    app.borrow_mut().fire("log.read");
+    fixture.idle(6);
     let viewers = app.borrow().log_viewers().to_vec();
     assert_eq!(viewers.len(), 1);
     assert_eq!(

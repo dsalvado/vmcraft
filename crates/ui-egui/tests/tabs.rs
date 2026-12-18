@@ -211,3 +211,20 @@ fn new_window_opens_another_where_the_app_can() {
     setup.app.borrow_mut().fire("file.new-window");
     assert_eq!(*opened.borrow(), 1);
 }
+
+#[test]
+fn home_shows_its_tiles_and_what_runs() {
+    let mut setup = setup(None);
+    setup.app.borrow_mut().fire("view.home");
+    setup.fixture.idle(4);
+    for label in [
+        "Create a New Virtual Machine",
+        "Open a Virtual Machine",
+        "Virtual Network Editor",
+        "Connect to Another Host",
+        "Running now",
+        "No VM is running.",
+    ] {
+        assert!(setup.fixture.by_label(label).is_some(), "{label} is shown");
+    }
+}

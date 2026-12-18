@@ -112,6 +112,8 @@ it over the REST API later.
   from `menus::TOOLBAR_POWER`, `TOOLBAR` and `TOOLBAR_END`.
 - `ui-egui::library` (UI.10c): the library's tree ("This computer" over its VMs, craft's
   list as a tree) and vmcraft's VM icon (`VmGlyph`, with the running marker).
+- `ui-egui::home` (UI.10d): the Home tab's heading, tiles (`TILES`, the same commands as
+  `menus::HOME`, pictures drawn in code) and the white page under the tabs.
 - `ui-egui::settings::processors` and `ui-egui::settings::memory` (UI.9): the
   Processors pane's cores, nesting and counters, and the Memory slider's markers.
   `engine::host_sound` (UI.9) lists this computer's sound devices by running `pactl`.

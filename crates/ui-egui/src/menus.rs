@@ -146,14 +146,8 @@ pub const TOOLBAR: &[&[&str]] = &[
 /// The toolbar's buttons at its far end, with their labels.
 pub const TOOLBAR_END: &[&str] = &["vm.connect"];
 
-/// The Home tab's buttons.
-pub const HOME: &[&str] = &[
-    "vm.create",
-    "vm.open",
-    "host.add",
-    "edit.network-editor",
-    "log.read",
-];
+/// The Home tab's tiles (`home::TILES`, which gives their words and pictures).
+pub const HOME: &[&str] = &["vm.create", "vm.open", "edit.network-editor", "host.add"];
 
 /// The summary page's buttons.
 pub const SUMMARY: &[&str] = &[

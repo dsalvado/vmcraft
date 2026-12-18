@@ -57,6 +57,7 @@ use crate::dialogs::{
 };
 use crate::editor::NetworkEditor;
 use crate::frame;
+use crate::home;
 use crate::library;
 use crate::look;
 use crate::menus;
@@ -91,6 +92,14 @@ struct ToolsPanel {
 
 /// The library's least width, in points.
 const LIBRARY_WIDTH: f32 = 290.0;
+
+/// A Home tile as shown: its command, its words, its picture, and why it can't run.
+type ShownTile = (
+    &'static str,
+    (&'static str, &'static str),
+    home::Picture,
+    Option<String>,
+);
 
 /// How wide the summary page's live copy of the console is, in points.
 const THUMBNAIL_WIDTH: f32 = 320.0;
@@ -2278,6 +2287,9 @@ impl Vmcraft {
         {
             view.release_input();
         }
+        if page.is_none() {
+            home::page(ui.painter(), ui.available_rect_before_wrap());
+        }
         match (tab, page) {
             (None, _) => self.home(ui),
             (Some(_), Some(Page::Console)) => self.console_page(ui),
@@ -2732,28 +2744,87 @@ impl Vmcraft {
         self.device_bar.as_mut()
     }
 
+    /// The Home tab: the name over its rule, the four tiles, and the VMs running now.
     fn home(&mut self, ui: &mut Ui) {
-        let ids: Vec<&str> = menus::HOME
+        let context = self.context();
+        let tiles: Vec<ShownTile> = home::TILES
             .iter()
-            .copied()
-            .filter(|id| menus::shown(&self.commands, id, self.preview))
+            .filter(|(id, ..)| menus::shown(&self.commands, id, self.preview))
+            .map(|(id, first, second, picture)| {
+                let why = self.commands.state(id, &context).err();
+                (*id, (*first, *second), *picture, why)
+            })
             .collect();
-        Stack::new()
-            .pad(Pad::Page)
-            .gap(Gap::Stack)
-            .show(ui, |ui, _| {
-                Text::new(vm_core::branding::DISPLAY_NAME)
-                    .role(TypeRole::Display)
-                    .show(ui);
-                Text::new("Create a VM, open one, or connect to another host.")
-                    .shade(Shade::Muted)
-                    .show(ui);
-                Row::new().wrap(true).show(ui, |ui, _| {
-                    for id in &ids {
-                        Button::command(*id).show(ui);
-                    }
-                });
+        let running: Vec<(usize, String)> = self
+            .library
+            .iter()
+            .enumerate()
+            .filter(|(_, vm)| vm.running == Some(true) && !vm.sample)
+            .map(|(at, vm)| (at, vm.name.clone()))
+            .collect();
+        let version = self.about.build().version;
+        let mut fired = None;
+        let mut opened = None;
+        let mut connect = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(44.0);
+                let width = ui.available_width().min(home::COLUMN);
+                home::heading(ui, vm_core::branding::DISPLAY_NAME, version, width);
+                ui.add_space(30.0);
+                // As many tiles to a row as fit, the rows centred.
+                let room = ui.available_width();
+                let per_row = (((room + home::TILE_GAP) / (150.0 + home::TILE_GAP)) as usize)
+                    .clamp(1, tiles.len().max(1));
+                for row in tiles.chunks(per_row) {
+                    let used = row.len() as f32 * (150.0 + home::TILE_GAP) - home::TILE_GAP;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = home::TILE_GAP;
+                        ui.add_space(((room - used) / 2.0).max(0.0));
+                        for (id, lines, picture, why) in row {
+                            if home::tile(ui, *lines, *picture, why.as_deref()).clicked() {
+                                fired = Some(*id);
+                            }
+                        }
+                    });
+                    ui.add_space(home::TILE_GAP);
+                }
+                ui.add_space(10.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        look::section(ui, "Running now");
+                        if running.is_empty() {
+                            Text::new("No VM is running.").shade(Shade::Muted).show(ui);
+                        }
+                        let link = Variant::look(Emphasis::Ghost, Tone::Accent);
+                        for (at, name) in &running {
+                            Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                                if Button::new(name.clone()).variant(link).show(ui).clicked() {
+                                    opened = Some(*at);
+                                }
+                                Text::new("Running").shade(Shade::Muted).show(ui);
+                                if Button::new("Connect Now").show(ui).clicked() {
+                                    connect = Some(*at);
+                                }
+                            });
+                        }
+                    },
+                );
             });
+        });
+        if let Some(id) = fired {
+            self.fire(id);
+        }
+        if let Some(at) = opened {
+            self.show_vm(at);
+        }
+        if let Some(at) = connect {
+            self.show_vm(at);
+            self.fire("vm.connect");
+        }
     }
 
     fn summary(&mut self, ui: &mut Ui, tab: &VmTab) {

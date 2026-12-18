@@ -15,6 +15,7 @@ pub mod editor;
 pub mod frame;
 pub mod guest_input;
 pub mod hardware;
+pub mod home;
 pub mod jobs;
 pub mod keys;
 pub mod library;
