@@ -5,34 +5,8 @@
 use super::Command;
 use super::vm::planned;
 
-/// A planned command that names no VM.
-fn planned_here(
-    id: &'static str,
-    label: &'static str,
-    description: &'static str,
-    task: &'static str,
-) -> Command {
-    Command {
-        params: &[],
-        ..planned(id, label, description, task)
-    }
-}
-
 pub fn commands() -> Vec<Command> {
     vec![
-        // UI.7: finding VMs and upgrading them.
-        planned_here(
-            "vm.scan",
-            "Scan for Virtual Machines",
-            "Finds vmcraft VMs in a folder and its subfolders, to add them to the library.",
-            "UI.7",
-        ),
-        planned(
-            "vm.upgrade-machine",
-            "Upgrade Machine Version",
-            "Moves the shut-down VM to this QEMU's newest machine version (newer devices, and the clipboard kept by Suspend from 10.1).",
-            "UI.7",
-        ),
         // UI.8: Settings › Options.
         planned(
             "vm.set-guest-os",

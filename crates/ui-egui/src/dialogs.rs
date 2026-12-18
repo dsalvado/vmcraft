@@ -52,6 +52,10 @@ pub enum Outcome {
     DeleteNetwork {
         name: String,
     },
+    /// From Scan for Virtual Machines: add these bundles to the library.
+    AddToLibrary {
+        bundles: Vec<String>,
+    },
     /// Closed without doing anything.
     Closed,
 }
@@ -748,5 +752,126 @@ mod tests {
             panic!("runs");
         };
         assert!(arguments.get("memory").is_none() && arguments.get("name").is_none());
+    }
+}
+
+/// A VM Scan for Virtual Machines found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub bundle: String,
+    pub name: String,
+    pub in_library: bool,
+    /// Chosen to be added.
+    pub chosen: bool,
+}
+
+/// Scan for Virtual Machines' answer: the VMs found under a folder, those not in the
+/// library yet ticked, to add with one button.
+#[derive(Debug, Clone)]
+pub struct ScanResults {
+    pub folder: String,
+    pub found: Vec<Found>,
+    /// The scan stopped before the end (too many folders or VMs).
+    pub cut_short: bool,
+    open: bool,
+}
+
+/// The longest name or path shown from a scan.
+const MAX_SHOWN: usize = 300;
+
+impl ScanResults {
+    /// Reads a `vm.scan` reply.
+    pub fn read(scanned: &Value) -> Self {
+        let text = |vm: &Value, key: &str| -> String {
+            vm.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .chars()
+                .take(MAX_SHOWN)
+                .collect()
+        };
+        let found = scanned
+            .get("vms")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|vm| {
+                let in_library = vm.get("in_library").and_then(Value::as_bool) == Some(true);
+                Found {
+                    bundle: text(vm, "bundle"),
+                    name: text(vm, "name"),
+                    in_library,
+                    chosen: !in_library,
+                }
+            })
+            .filter(|vm| !vm.bundle.is_empty())
+            .collect();
+        Self {
+            folder: text(scanned, "folder"),
+            found,
+            cut_short: scanned.get("complete").and_then(Value::as_bool) == Some(false),
+            open: true,
+        }
+    }
+
+    pub fn accept(&self) -> Outcome {
+        Outcome::AddToLibrary {
+            bundles: self
+                .found
+                .iter()
+                .filter(|vm| vm.chosen && !vm.in_library)
+                .map(|vm| vm.bundle.clone())
+                .collect(),
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Outcome> {
+        let new = self.found.iter().filter(|vm| !vm.in_library).count();
+        let buttons = if new == 0 {
+            vec![FooterButton::new("Close", DialogRole::Cancel)]
+        } else {
+            ok_cancel("Add to Library").to_vec()
+        };
+        let Self {
+            folder,
+            found,
+            cut_short,
+            open,
+        } = self;
+        let shown = Dialog::new("Scan for Virtual Machines")
+            .opened(Bind::bound(open))
+            .buttons(buttons)
+            .show(ui, |ui, _| {
+                Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+                    let said = match (found.len(), new) {
+                        (0, _) => format!("No VMs in {folder}."),
+                        (n, 0) => format!("{n} VMs in {folder}, all in the library already."),
+                        (n, new) => format!("{n} VMs in {folder}; {new} not in the library yet."),
+                    };
+                    Text::new(said).show(ui);
+                    if *cut_short {
+                        Text::new("The scan stopped early: choose a smaller folder to see everything in it.")
+                            .shade(Shade::Muted)
+                            .show(ui);
+                    }
+                    for vm in found.iter_mut() {
+                        let label = format!("{} ({})", vm.name, vm.bundle);
+                        if vm.in_library {
+                            Text::new(format!("{label}: in the library"))
+                                .shade(Shade::Muted)
+                                .show(ui);
+                        } else {
+                            Checkbox::new(Bind::bound(&mut vm.chosen))
+                                .label(label)
+                                .show(ui);
+                        }
+                    }
+                });
+            });
+        match (shown.output.picked, shown.output.closed) {
+            (Some(0), _) if new > 0 => Some(self.accept()),
+            (Some(_), _) | (_, Some(_)) => Some(Outcome::Closed),
+            _ => None,
+        }
     }
 }

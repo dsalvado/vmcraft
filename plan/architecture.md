@@ -80,6 +80,10 @@ it over the REST API later.
   again whenever its open tabs' names change, listing them as `tabs.show-N`. New Window
   is an opener the app gives (`Vmcraft::with_window_opener`); the desktop app starts
   its own program again.
+- `engine::commands::machine` (UI.7) holds `vm.scan` (a bounded walk: `SCAN_DEPTH`,
+  `SCAN_FOLDERS`, `SCAN_FOUND`; directory entries' own types, so links are never
+  followed) and `vm.upgrade-machine`, whose enabled check says why a VM can't move to
+  a newer machine version.
 - `Bundle::lock` is a `flock` tried again for up to `LOCK_PATIENCE` (half a second): a
   child that another thread is starting holds a copy of the lock file's descriptor from
   fork to exec, so a lock just let go can look held for a moment.

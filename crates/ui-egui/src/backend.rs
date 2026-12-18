@@ -98,6 +98,8 @@ pub enum PickFor {
     ImportDestination,
     /// Capture Screen: the PNG file the picture goes to.
     Screenshot,
+    /// Scan for Virtual Machines: the folder to look in.
+    ScanFolder,
 }
 
 /// What kind of path a dialog picks.

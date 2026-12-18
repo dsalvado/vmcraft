@@ -340,6 +340,7 @@ pub enum Open {
     Clone(CloneForm),
     Template(MakeTemplate),
     Rename(Rename),
+    Scan(crate::dialogs::ScanResults),
     Confirm(Confirm),
     Settings(Box<NetworkSettings>),
     Editor(NetworkEditor),
@@ -819,6 +820,7 @@ impl Vmcraft {
             Some(Open::NewVm(form)) => form.accept(),
             Some(Open::Template(form)) => Ok(form.accept()),
             Some(Open::Rename(form)) => Ok(form.accept()),
+            Some(Open::Scan(form)) => Ok(form.accept()),
             Some(Open::Confirm(confirm)) => Ok(confirm.outcome.clone()),
             Some(Open::Manager(_) | Open::Settings(_) | Open::Editor(_) | Open::Devices(_))
             | None => return,
@@ -1049,6 +1051,7 @@ impl Vmcraft {
                     },
                 )));
             }
+            (Outcome::AddToLibrary { bundles }, _) => self.add_found(&bundles),
             (Outcome::DeleteNetwork { name }, _) => {
                 self.back_to_editor = true;
                 self.dialog = Some(Open::Confirm(Confirm::new(
@@ -1077,6 +1080,7 @@ impl Vmcraft {
             Some(Open::Clone(dialog)) => dialog.show(ui),
             Some(Open::Template(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Rename(dialog)) => dialog.show(ui).map(Ok),
+            Some(Open::Scan(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Confirm(dialog)) => dialog.show(ui).map(Ok),
             Some(Open::Settings(dialog)) => {
                 let answer = dialog.show(ui);
@@ -1236,6 +1240,31 @@ impl Vmcraft {
             "vm.grab-input" => {
                 if let Some(view) = &mut self.console {
                     view.grab_input();
+                }
+            }
+            "vm.scan" => {
+                if let Some(picker) = &mut self.picker {
+                    picker.ask(
+                        PickFor::ScanFolder,
+                        "Folder to Scan for Virtual Machines",
+                        Pick::Folder,
+                    );
+                }
+            }
+            "vm.upgrade-machine" => {
+                if let Some(target) = self.target() {
+                    let mut arguments = Map::new();
+                    arguments.insert("bundle".into(), Value::String(target.bundle));
+                    self.back_to_manager = false;
+                    self.dialog = Some(Open::Confirm(Confirm::new(
+                        format!("Upgrade {}'s machine version?", target.name),
+                        "The VM moves to this QEMU's newest machine version: newer virtual hardware, and from 10.1 a clipboard Suspend keeps. The guest may find new devices at its next start, and the VM may no longer start on hosts with an older QEMU.".into(),
+                        "Upgrade",
+                        Outcome::Run {
+                            id: "vm.upgrade-machine".into(),
+                            arguments,
+                        },
+                    )));
                 }
             }
             "vm.screenshot" => {
@@ -1566,6 +1595,7 @@ impl Vmcraft {
                     }
                     (PickFor::ImportDestination, _) => self.import_into(&path),
                     (PickFor::Screenshot, _) => self.save_screen(&path),
+                    (PickFor::ScanFolder, _) => self.scan(&path),
                     // The dialog that asked was closed meanwhile.
                     _ => {}
                 },
@@ -2928,6 +2958,39 @@ fn screenshot_name(vm: &str) -> String {
 }
 
 impl Vmcraft {
+    /// Scan for Virtual Machines' answer: looks in `folder` and shows what it found.
+    fn scan(&mut self, folder: &str) {
+        let mut arguments = Map::new();
+        arguments.insert("folder".into(), Value::String(folder.to_owned()));
+        match self.backend.run("vm.scan", &arguments) {
+            Ok(scanned) => {
+                self.back_to_manager = false;
+                self.dialog = Some(Open::Scan(crate::dialogs::ScanResults::read(&scanned)));
+            }
+            Err(error) => self.notes.push(error),
+        }
+    }
+
+    /// Adds the VMs a scan found and the user chose to the library.
+    fn add_found(&mut self, bundles: &[String]) {
+        let mut added = 0;
+        for bundle in bundles {
+            let mut arguments = Map::new();
+            arguments.insert("bundle".into(), Value::String(bundle.clone()));
+            match self.backend.run("vm.open", &arguments) {
+                Ok(_) => added += 1,
+                Err(error) => self.notes.push(format!("{bundle}: {error}")),
+            }
+        }
+        if added > 0 {
+            self.notes.push(match added {
+                1 => "Added 1 VM to the library.".to_owned(),
+                n => format!("Added {n} VMs to the library."),
+            });
+        }
+        self.refresh_library();
+    }
+
     /// Capture Screen's answer: saves the VM's screen to `path`.
     fn save_screen(&mut self, path: &str) {
         let Some(bundle) = self.screenshot_of.take() else {

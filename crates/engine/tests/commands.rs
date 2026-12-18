@@ -1261,3 +1261,89 @@ fn capture_screen_needs_a_running_vm_here() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn a_scan_finds_bundles_and_says_which_are_in_the_library() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    engine.host.library = dir.path().join("library.json");
+    let vms = dir.path().join("vms");
+    let inner = vms.join("team/web");
+    std::fs::create_dir_all(&inner).unwrap();
+    create(
+        &registry,
+        &mut engine,
+        &dir,
+        json!({"folder": vms, "name": "Listed"}),
+    );
+    let found = create(
+        &registry,
+        &mut engine,
+        &dir,
+        json!({"folder": inner, "name": "Found"}),
+    );
+    // New VMs join the library; this one was made elsewhere, so it leaves it.
+    registry
+        .run(
+            &mut engine,
+            "library.remove",
+            &args(json!({"bundle": found})),
+        )
+        .unwrap();
+    // A folder that only looks like a bundle is left out.
+    std::fs::create_dir_all(vms.join("broken")).unwrap();
+    std::fs::write(vms.join("broken/vm.json"), "not a spec").unwrap();
+
+    let scanned = registry
+        .run(&mut engine, "vm.scan", &args(json!({"folder": vms})))
+        .unwrap();
+    assert_eq!(scanned["complete"], json!(true));
+    let vms = scanned["vms"].as_array().unwrap();
+    assert_eq!(vms.len(), 2, "{scanned}");
+    let by_name = |name: &str| vms.iter().find(|vm| vm["name"] == name).unwrap();
+    assert_eq!(by_name("Listed")["in_library"], json!(true));
+    assert_eq!(by_name("Found")["in_library"], json!(false));
+    assert_eq!(
+        by_name("Found")["bundle"],
+        json!(std::fs::canonicalize(found).unwrap())
+    );
+    let refused = registry.run(
+        &mut engine,
+        "vm.scan",
+        &args(json!({"folder": dir.path().join("missing")})),
+    );
+    assert!(matches!(refused, Err(CommandError::BadArguments(_))));
+}
+
+#[test]
+fn upgrade_machine_moves_an_older_vm_to_this_qemus_newest() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let bundle = create(&registry, &mut engine, &dir, json!({}));
+    let on = args(json!({"bundle": bundle}));
+    let refused = registry.run(&mut engine, "vm.upgrade-machine", &on);
+    assert!(
+        matches!(&refused, Err(CommandError::Disabled(why)) if why.contains("already has")),
+        "{refused:?}"
+    );
+    // Made by an older QEMU.
+    let mut opened = bundle::Bundle::open(&bundle).unwrap();
+    {
+        let _lock = opened.lock().unwrap();
+        let mut spec = opened.spec().clone();
+        spec.machine.version = "7.2".into();
+        opened.save_spec(spec).unwrap();
+    }
+    assert!(matches!(
+        registry.availability(&engine, "vm.upgrade-machine", &on),
+        engine::commands::Availability::Enabled
+    ));
+    let upgraded = registry
+        .run(&mut engine, "vm.upgrade-machine", &on)
+        .unwrap();
+    assert_eq!(upgraded, json!({"from": "7.2", "to": "8.2"}));
+    let info = registry.run(&mut engine, "vm.info", &on).unwrap();
+    assert_eq!(info["spec"]["machine"]["version"], "8.2");
+}

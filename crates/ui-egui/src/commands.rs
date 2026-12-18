@@ -558,6 +558,14 @@ impl Commands {
             }
             return Ok(());
         }
+        if id == "vm.scan" {
+            // The app asks for the folder itself.
+            return if context.can_pick {
+                Ok(())
+            } else {
+                Err("Not in this app yet; use `vmcraft-cli vm scan <folder>`.".into())
+            };
+        }
         if id == "vm.screenshot" {
             // The app asks where the picture goes; the engine checks the VM runs.
             if context.bundle.is_none() {
@@ -676,7 +684,9 @@ impl Commands {
                 }
                 "vm.discard-state" if !context.suspended => Some("The VM is not suspended."),
                 "vm.make-template" if context.template => Some("The VM is already a template."),
-                "vm.make-template" | "vm.delete" if running => Some("Shut the VM down first."),
+                "vm.make-template" | "vm.delete" | "vm.upgrade-machine" if running => {
+                    Some("Shut the VM down first.")
+                }
                 "template.to-vm" if !context.template => Some("The VM is not a template."),
                 _ => None,
             };

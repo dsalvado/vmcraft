@@ -167,3 +167,42 @@ fn without_a_picker_open_points_to_the_cli() {
         Err("Not in this app yet; use `vmcraft-cli vm open <folder>`.".into())
     );
 }
+
+#[test]
+fn a_scan_offers_the_vms_it_found_for_the_library() {
+    let dir = TempDir::new().unwrap();
+    bundle_elsewhere(&dir, "Debian");
+    bundle_elsewhere(&dir, "Fedora");
+    let picker = Picker::default();
+    let app = Rc::new(RefCell::new(
+        Vmcraft::new(Box::new(backend(&dir)), BuildInfo::UNKNOWN, false)
+            .with_picker(Box::new(picker.clone())),
+    ));
+    app.borrow_mut().fire("vm.scan");
+    assert_eq!(
+        *picker.asked.borrow(),
+        [(PickFor::ScanFolder, Pick::Folder)]
+    );
+    picker.answers.borrow_mut().push((
+        PickFor::ScanFolder,
+        Ok(Some(dir.path().to_str().unwrap().to_owned())),
+    ));
+    let fixture = draw(Rc::clone(&app));
+    assert!(
+        fixture
+            .texts()
+            .iter()
+            .any(|t| t.text.starts_with("2 VMs in ")
+                && t.text.ends_with("2 not in the library yet.")),
+        "the dialog says what it found"
+    );
+    app.borrow_mut().accept_dialog();
+    let names: Vec<String> = app
+        .borrow()
+        .library_vms()
+        .iter()
+        .map(|vm| vm.name.clone())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&"Debian".to_owned()) && names.contains(&"Fedora".to_owned()));
+}

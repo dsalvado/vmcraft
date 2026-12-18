@@ -10,7 +10,7 @@ right. Most items have an icon on the left and a shortcut on the right.
 | New Virtual Machine… | Ctrl+N | Done (Ctrl+N) |
 | New Window | | Done (UI.6): starts vmcraft again, a window of its own on the same library |
 | Open… | Ctrl+O | Done (Ctrl+O) |
-| Scan for Virtual Machines… (find VMs in a folder and add them) | | Not planned yet |
+| Scan for Virtual Machines… (find VMs in a folder and add them) | | Done (UI.7): a folder, then a list of what was found with the new ones ticked, and Add to Library |
 | Configure Auto Start VMs (which VMs start with the computer, in what order) | | The commands are done (`vm.autostart`, `host.autostart`); the window for the order waits for Preferences (M9) |
 | Close Tab | Ctrl+W | Done (Ctrl+W) |
 | Connect to Server… | Ctrl+L | Waits on a decision (`host.add`; the API stays local for now) |
@@ -76,7 +76,7 @@ vmcraft also has Power On and Connect, Resume and Discard Saved State.
 
 | Item | vmcraft |
 | --- | --- |
-| Change Hardware Compatibility… (move the VM to a newer virtual hardware version) | Not planned yet; for vmcraft it is the QEMU machine version, which matters (clipboard state is saved only on 10.1 and later) |
+| Change Hardware Compatibility… (move the VM to a newer virtual hardware version) | Done (UI.7) as Upgrade Machine Version: to this QEMU's newest machine version, which matters (clipboard state is saved only on 10.1 and later) |
 | Clone… | Done |
 | Upload… / Download… / Permissions… (to and from a remote server) | Left out for now: the API stays local |
 | Delete from Disk | Done (UI.2): after a confirmation naming what goes; refused while the VM runs, for a template with clones and during a job |

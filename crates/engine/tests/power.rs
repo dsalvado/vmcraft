@@ -226,3 +226,42 @@ fn walk(folder: &Path) -> Vec<std::path::PathBuf> {
     }
     found
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn an_older_machine_version_runs_and_upgrades_to_the_newest() {
+    let dir = TempDir::new().unwrap();
+    let (registry, mut engine) = engine(&dir);
+    let on = vm(&registry, &mut engine, &dir, "bios");
+    let root = Path::new(on["bundle"].as_str().unwrap()).to_path_buf();
+    let (major, minor) = engine.host.qemu_version.unwrap();
+    // As a VM made by an older QEMU, one release back.
+    let older = if minor > 0 {
+        format!("{major}.{}", minor - 1)
+    } else {
+        format!("{}.2", major - 1)
+    };
+    {
+        let mut bundle = Bundle::open(&root).unwrap();
+        let _lock = bundle.lock().unwrap();
+        let mut spec = bundle.spec().clone();
+        spec.machine.version = older.clone();
+        bundle.save_spec(spec).unwrap();
+    }
+    registry.run(&mut engine, "vm.power-on", &on).unwrap();
+    assert!(
+        registry
+            .run(&mut engine, "vm.upgrade-machine", &on)
+            .is_err(),
+        "not while it runs"
+    );
+    registry.run(&mut engine, "vm.power-off", &on).unwrap();
+    let upgraded = registry
+        .run(&mut engine, "vm.upgrade-machine", &on)
+        .unwrap();
+    assert_eq!(upgraded["from"], json!(older));
+    assert_eq!(upgraded["to"], json!(format!("{major}.{minor}")));
+    registry.run(&mut engine, "vm.power-on", &on).unwrap();
+    assert_eq!(state(&registry, &mut engine, &on), "running");
+    registry.run(&mut engine, "vm.power-off", &on).unwrap();
+}
