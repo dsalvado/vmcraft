@@ -1865,13 +1865,19 @@ impl Vmcraft {
             self.full_screen_applied = self.full_screen;
             self.states_for = None;
         }
-        if self.about_open {
-            let mut open = true;
-            self.about.show(ui, &mut open);
-            self.about_open = open;
-        }
-        self.log_views(ui);
-        self.dialogs(ui);
+        // The dialogs, log viewers and About open in layers of their own: they take the
+        // window's look too.
+        Stack::new()
+            .theme(crate::look::theme::scope())
+            .show(ui, |ui, _| {
+                if self.about_open {
+                    let mut open = true;
+                    self.about.show(ui, &mut open);
+                    self.about_open = open;
+                }
+                self.log_views(ui);
+                self.dialogs(ui);
+            });
     }
 
     /// Whether the window is full screen.
@@ -2264,11 +2270,12 @@ impl Vmcraft {
                 let title = titles.get(*key).cloned().unwrap_or_default();
                 Tab::new(title).closable(*key != 0)
             });
-        if let Some(key) = out.picked {
+        let (picked, closed) = look::tab_picked(out);
+        if let Some(key) = picked.filter(|key| *key != shown) {
             self.selected = key;
             self.refresh_status();
         }
-        for key in out.closed {
+        for key in closed {
             self.close_tab(key);
         }
         let now = ui.input(|input| input.time);
@@ -2873,14 +2880,18 @@ impl Vmcraft {
                 .map(|(_, texture, size)| (texture.clone(), *size))
         };
         let link = Variant::look(Emphasis::Ghost, Tone::Accent);
+        let context = self.context();
         Stack::new()
             .pad(Pad::Page)
             .scroll(Scroll::vertical())
             .gap(Gap::Stack)
             .show(ui, |ui, _| {
                 Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                    Icon::new(IconSpec::svg(IconId::new("monitor"))).show(ui);
-                    Text::new(tab.name.clone()).role(TypeRole::Heading).show(ui);
+                    Icon::new(library::vm_icon(running)).show(ui);
+                    Text::new(tab.name.clone())
+                        .role(TypeRole::Heading)
+                        .tone(Tone::Accent)
+                        .show(ui);
                 });
                 Grid::new(SUMMARY_COLUMNS)
                     .gap(Gap::Section)
@@ -2889,8 +2900,17 @@ impl Vmcraft {
                     .show(ui, |ui, _| {
                         Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
                             Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                                // Only what can run now, each with its icon, as the
+                                // mockup lists them.
                                 for id in &ids {
-                                    Button::command(*id).variant(link).show(ui);
+                                    if !tab.sample && self.commands.state(id, &context).is_err() {
+                                        continue;
+                                    }
+                                    let mut action = Button::command(*id).variant(link);
+                                    if let Some(icon) = frame::action(id) {
+                                        action = action.icon(icon);
+                                    }
+                                    action.show(ui);
                                 }
                             });
                             Section::new("Devices")
@@ -2905,7 +2925,10 @@ impl Vmcraft {
                                                 Icon::new(IconSpec::svg(IconId::new(device.icon)))
                                                     .show(ui);
                                                 if Button::new(device.label.clone())
-                                                    .variant(link)
+                                                    .variant(Variant::look(
+                                                        Emphasis::Ghost,
+                                                        Tone::Neutral,
+                                                    ))
                                                     .show(ui)
                                                     .clicked()
                                                 {
@@ -2951,6 +2974,8 @@ impl Vmcraft {
                                 Text::new(LIVE_HINT).shade(Shade::Muted).show(ui);
                             } else if let Some((texture, size)) = &last_screen {
                                 last_screen_ui(ui, texture, *size);
+                            } else {
+                                home::dark_screen(ui, THUMBNAIL_WIDTH, state);
                             }
                             Section::new("Virtual machine details")
                                 .id_salt("summary-details")

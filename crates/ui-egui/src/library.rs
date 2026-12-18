@@ -75,6 +75,15 @@ fn inset(painter: &Painter, frame: Rect) {
     painter.line_segment([edge.right_bottom(), edge.left_bottom()], light);
 }
 
+/// vmcraft's VM icon, marked when the VM runs.
+pub fn vm_icon(running: bool) -> IconSpec<'static> {
+    if running {
+        IconSpec::glyph(&VM_RUNNING)
+    } else {
+        IconSpec::glyph(&VM)
+    }
+}
+
 /// The icon of a VM's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowIcon {

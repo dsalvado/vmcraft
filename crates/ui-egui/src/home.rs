@@ -225,6 +225,28 @@ pub fn page(painter: &Painter, rect: Rect) {
     );
 }
 
+/// A dark screen `width` wide, 16 by 10, with `state` ("Powered off") in its middle: the
+/// summary page's picture of a VM with no console picture to show.
+pub fn dark_screen(ui: &mut Ui, width: f32, state: &str) {
+    let width = width.min(ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, width * 10.0 / 16.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        0.0,
+        Color32::from_rgb(0x1e, 0x1e, 0x1e),
+        Stroke::new(1.0, Color32::from_rgb(0x7a, 0x7a, 0x7a)),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        state,
+        FontId::proportional(15.0),
+        Color32::from_rgb(0xbd, 0xbd, 0xbd),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

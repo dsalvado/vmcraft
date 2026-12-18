@@ -38,6 +38,9 @@ use craft::ui::patterns::form_dialogs::PathRow;
 use crate::backend::{Pick, PickFor};
 use crate::dialogs::Outcome;
 
+/// The width of the band over each wizard page that holds its title and step.
+const WIZARD_BAND: f32 = 540.0;
+
 /// The longest text kept from the backend.
 const MAX_TEXT: usize = 500;
 
@@ -858,6 +861,12 @@ impl NewVmForm {
             Page::Hardware => "Hardware",
             Page::Summary => "Summary",
         };
+        let pages = self.pages();
+        let step = format!(
+            "Step {} of {}",
+            pages.iter().position(|p| *p == self.page).unwrap_or(0) + 1,
+            pages.len()
+        );
         // One title for every page: the dialog stays the same window as pages change.
         let shown = Dialog::new("New Virtual Machine")
             .opened(Bind::bound(&mut open))
@@ -865,7 +874,15 @@ impl NewVmForm {
             .buttons(buttons)
             .show(ui, |ui, _| {
                 Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
-                    Text::new(heading).role(TypeRole::Title).show(ui);
+                    // The page's title and step in a white band, as the mockup's wizard.
+                    egui::Frame::new()
+                        .fill(egui::Color32::WHITE)
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_min_width(WIZARD_BAND);
+                            Text::new(heading).role(TypeRole::Title).show(ui);
+                            Text::new(step.clone()).shade(Shade::Muted).show(ui);
+                        });
                     match self.page {
                         Page::Kind => self.kind_page(ui),
                         Page::System => self.system_page(ui),

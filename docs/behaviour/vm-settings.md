@@ -7,7 +7,13 @@ Under the Hardware list: Add… and Remove (Remove is greyed out for devices tha
 be removed, such as memory and processors).
 *vmcraft: the dialog, both pages and the two-column list are done, and so are Add
 Hardware… and Remove (HW.5), greyed out unless the VM is shut down. Remove works on hard
-disks, CD/DVD drives and network adapters.*
+disks, CD/DVD drives and network adapters. Since UI.10e (18 Dec 2026) the list is a white
+bordered box with column headers (Device or Setting, then Summary), the selected row all
+in white; the dialog, like every dialog, takes the window's theme (square buttons, the
+blue selection); the Memory slider spans the pane. Kept different: the panes' groups are
+titled sections with a rule rather than boxes with the title in the frame; the footer
+has Close (changes apply with each pane's Apply) rather than OK, Cancel and Help; the
+tabs are craft's.*
 
 ## Hardware
 

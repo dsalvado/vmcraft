@@ -228,3 +228,12 @@ fn home_shows_its_tiles_and_what_runs() {
         assert!(setup.fixture.by_label(label).is_some(), "{label} is shown");
     }
 }
+
+#[test]
+fn clicking_a_tab_shows_it() {
+    let mut setup = setup(None);
+    assert!(shown(&setup).is_some(), "a VM's tab is in front");
+    let home = setup.fixture.by_label("Home").expect("the Home tab");
+    setup.fixture.click(&home).idle(4);
+    assert_eq!(shown(&setup), None, "Home is in front");
+}

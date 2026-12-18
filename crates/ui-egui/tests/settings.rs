@@ -622,3 +622,20 @@ fn usb_version_and_sound_devices_change_from_settings() {
     );
     assert_eq!(back.sound_input_wanted, "", "the default");
 }
+
+#[test]
+fn clicking_the_options_tab_shows_its_page() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    let input = app.borrow_mut().command_input();
+    let shown = Rc::clone(&app);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    fixture
+        .commands(input)
+        .room(Vec2::new(1200.0, 1000.0))
+        .idle(30);
+    let options = fixture.by_label("Options").expect("the Options tab");
+    fixture.click(&options).idle(4);
+    assert_eq!(settings(&app).page, ui_egui::settings::OPTIONS);
+}

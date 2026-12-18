@@ -11,6 +11,8 @@ use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, vec2};
 const GREEN: Color32 = Color32::from_rgb(0x2e, 0x9e, 0x46);
 /// Suspend's orange.
 const ORANGE: Color32 = Color32::from_rgb(0xe0, 0x7b, 0x1a);
+/// Shut Down's red.
+const RED: Color32 = Color32::from_rgb(0xb3, 0x26, 0x1e);
 /// The mark's blue.
 const BLUE: Color32 = Color32::from_rgb(0x2b, 0x59, 0xc3);
 
@@ -24,6 +26,8 @@ pub enum FrameGlyph {
     PowerOn { lit: bool },
     /// Suspend: two bars.
     Suspend { lit: bool },
+    /// Shut Down: a red square.
+    ShutDown,
 }
 
 const MARK: FrameGlyph = FrameGlyph::Mark;
@@ -31,6 +35,7 @@ const POWER_ON_LIT: FrameGlyph = FrameGlyph::PowerOn { lit: true };
 const POWER_ON: FrameGlyph = FrameGlyph::PowerOn { lit: false };
 const SUSPEND_LIT: FrameGlyph = FrameGlyph::Suspend { lit: true };
 const SUSPEND: FrameGlyph = FrameGlyph::Suspend { lit: false };
+const SHUT_DOWN: FrameGlyph = FrameGlyph::ShutDown;
 
 /// vmcraft's mark.
 pub fn mark() -> IconSpec<'static> {
@@ -44,6 +49,19 @@ pub fn power(id: &str, enabled: bool) -> IconSpec<'static> {
         ("vm.suspend", false) => IconSpec::glyph(&SUSPEND),
         (_, true) => IconSpec::glyph(&POWER_ON_LIT),
         (_, false) => IconSpec::glyph(&POWER_ON),
+    }
+}
+
+/// The glyph of a summary page's action link for `id`: vmcraft's own for the power
+/// actions, craft's icon for the rest, none when it has no icon.
+pub fn action(id: &str) -> Option<IconSpec<'static>> {
+    match id {
+        "vm.power-on" | "vm.resume" => Some(IconSpec::glyph(&POWER_ON_LIT)),
+        "vm.suspend" => Some(IconSpec::glyph(&SUSPEND_LIT)),
+        "vm.shut-down" => Some(IconSpec::glyph(&SHUT_DOWN)),
+        _ => {
+            crate::commands::icon(id).map(|name| IconSpec::svg(craft::behavior::IconId::new(name)))
+        }
     }
 }
 
@@ -69,6 +87,10 @@ impl Glyph for FrameGlyph {
                 let ink = if lit { GREEN } else { color };
                 let points = vec![at(-4.5, -6.5), at(6.5, 0.0), at(-4.5, 6.5)];
                 painter.add(Shape::convex_polygon(points, ink, Stroke::NONE));
+            }
+            FrameGlyph::ShutDown => {
+                let r = Rect::from_min_max(at(-5.5, -5.5), at(5.5, 5.5));
+                painter.rect_filled(r, 1.0 * unit, RED);
             }
             FrameGlyph::Suspend { lit } => {
                 let ink = if lit { ORANGE } else { color };

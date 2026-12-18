@@ -10,7 +10,7 @@ use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::Stack;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
@@ -215,65 +215,94 @@ impl Manager {
             .resizable(true)
             .buttons([FooterButton::new("Close", DialogRole::Cancel)])
             .show(ui, |ui, _| {
-                Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
-                    if let Some(error) = error {
-                        Text::new(error.clone()).shade(Shade::Muted).show(ui);
-                    } else if rows.iter().all(|r| r.id.is_none()) {
-                        Text::new("No snapshots yet.").shade(Shade::Muted).show(ui);
-                    }
-                    RadioGroup::new("Snapshots", Bind::bound(selected)).show(ui, |ui, _| {
-                        for (at, row) in rows.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.add_space(row.depth as f32 * 20.0);
-                                Radio::new(at)
-                                    .label(row.name.clone())
-                                    .detail(row.detail.clone())
+                let why = if template {
+                    Some("A template's snapshots stay as they are.")
+                } else {
+                    None
+                };
+                let picked_row = rows.get(*selected).cloned();
+                // The snapshots in a white box, what is selected and its buttons beside
+                // it, as the mockup has them.
+                ui.horizontal_top(|ui| {
+                    egui::Frame::new()
+                        .fill(egui::Color32::WHITE)
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            egui::Color32::from_rgb(0xc8, 0xc8, 0xc8),
+                        ))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_min_size(egui::vec2(SNAPSHOT_BOX.0, SNAPSHOT_BOX.1));
+                            Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+                                if let Some(error) = error {
+                                    Text::new(error.clone()).shade(Shade::Muted).show(ui);
+                                } else if rows.iter().all(|r| r.id.is_none()) {
+                                    Text::new("No snapshots yet.").shade(Shade::Muted).show(ui);
+                                }
+                                RadioGroup::new("Snapshots", Bind::bound(selected)).show(
+                                    ui,
+                                    |ui, _| {
+                                        for (at, row) in rows.iter().enumerate() {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(row.depth as f32 * 20.0);
+                                                Radio::new(at)
+                                                    .label(row.name.clone())
+                                                    .detail(row.detail.clone())
+                                                    .show(ui);
+                                            });
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(SNAPSHOT_SIDE);
+                        Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                            crate::look::section(ui, "Selected");
+                            if let Some(row) = &picked_row {
+                                Text::new(row.name.clone())
+                                    .role(TypeRole::BodyStrong)
                                     .show(ui);
-                            });
-                        }
+                                Text::new(row.detail.clone()).shade(Shade::Muted).show(ui);
+                            }
+                            if Button::new("Take Snapshot...")
+                                .enabled(why.is_none())
+                                .show(ui)
+                                .clicked()
+                            {
+                                outcome = Some(Outcome::Take);
+                            }
+                            let on = picked.is_some();
+                            let (id, name) = picked.clone().unwrap_or_default();
+                            if Button::new("Revert to Snapshot")
+                                .enabled(on && why.is_none())
+                                .show(ui)
+                                .clicked()
+                            {
+                                outcome = Some(Outcome::Revert {
+                                    id: id.clone(),
+                                    name: name.clone(),
+                                });
+                            }
+                            if Button::new("Clone...").enabled(on).show(ui).clicked() {
+                                outcome = Some(Outcome::Clone {
+                                    id: id.clone(),
+                                    name: name.clone(),
+                                });
+                            }
+                            if Button::new("Delete")
+                                .enabled(on && why.is_none())
+                                .show(ui)
+                                .clicked()
+                            {
+                                outcome = Some(Outcome::Delete { id, name });
+                            }
+                            if let Some(why) = why {
+                                Text::new(why).shade(Shade::Faint).show(ui);
+                            }
+                        });
                     });
-                    let why = if template {
-                        Some("A template's snapshots stay as they are.")
-                    } else {
-                        None
-                    };
-                    Row::new().wrap(true).show(ui, |ui, _| {
-                        if Button::new("Take Snapshot")
-                            .enabled(why.is_none())
-                            .show(ui)
-                            .clicked()
-                        {
-                            outcome = Some(Outcome::Take);
-                        }
-                        let on = picked.is_some();
-                        let (id, name) = picked.clone().unwrap_or_default();
-                        if Button::new("Revert to Snapshot")
-                            .enabled(on && why.is_none())
-                            .show(ui)
-                            .clicked()
-                        {
-                            outcome = Some(Outcome::Revert {
-                                id: id.clone(),
-                                name: name.clone(),
-                            });
-                        }
-                        if Button::new("Delete")
-                            .enabled(on && why.is_none())
-                            .show(ui)
-                            .clicked()
-                        {
-                            outcome = Some(Outcome::Delete {
-                                id: id.clone(),
-                                name: name.clone(),
-                            });
-                        }
-                        if Button::new("Clone").enabled(on).show(ui).clicked() {
-                            outcome = Some(Outcome::Clone { id, name });
-                        }
-                    });
-                    if let Some(why) = why {
-                        Text::new(why).shade(Shade::Faint).show(ui);
-                    }
                 });
             });
         if outcome.is_some() {
@@ -282,6 +311,11 @@ impl Manager {
         shown.output.closed.map(|_| Outcome::Closed)
     }
 }
+
+/// The snapshot manager's box of snapshots, at its least (width, height), and the width
+/// of the column beside it.
+const SNAPSHOT_BOX: (f32, f32) = (380.0, 260.0);
+const SNAPSHOT_SIDE: f32 = 190.0;
 
 /// The rows of `listed` (a `snapshot.list` result): each snapshot under its parent,
 /// in the order they were taken, with "You are here" under the current one.

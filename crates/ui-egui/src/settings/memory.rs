@@ -90,6 +90,7 @@ impl MemoryGuide {
             .scale(SliderScale::Log)
             .marks_labelled(marks)
             .label("Memory")
+            .sizing(craft::ui::contract::Sizing::FillWidth)
             .value_text(typed.map_or_else(String::new, size))
             .enabled(changeable)
             .show(ui);

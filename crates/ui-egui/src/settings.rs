@@ -193,7 +193,7 @@ const CPU_MODELS: &[(&str, &str)] = &[
 ];
 
 /// The list's width beside the pane.
-const LIST_COLUMNS: &[ColumnWidth] = &[ColumnWidth::Fixed(250.0), ColumnWidth::fill(1.0)];
+const LIST_COLUMNS: &[ColumnWidth] = &[ColumnWidth::Fixed(330.0), ColumnWidth::fill(1.0)];
 
 /// The highest autostart order and delay the backend takes.
 const MAX_ORDER: u32 = 999;
@@ -2105,7 +2105,7 @@ impl NetworkSettings {
                             .closable(false)
                         },
                     );
-                    picked_page = out.picked;
+                    picked_page = look::tab_picked(out).0.filter(|page| *page != self.page);
                     if let Some(error) = &self.error {
                         Text::new(error.clone()).shade(Shade::Muted).show(ui);
                     }
@@ -2128,7 +2128,13 @@ impl NetworkSettings {
                                 "Devices"
                             };
                             Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
-                                picked_entry = look::pick_list(ui, name, &entries, self.entry);
+                                let heads = if self.page == OPTIONS {
+                                    ("Setting", "Summary")
+                                } else {
+                                    ("Device", "Summary")
+                                };
+                                picked_entry =
+                                    look::pick_table(ui, name, heads, &entries, self.entry);
                                 if self.page == HARDWARE
                                     && let Some(asked) = self.list_buttons(ui, changeable)
                                 {

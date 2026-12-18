@@ -86,6 +86,31 @@ Settings at that device, a description edited in place (`vm.describe`), the deta
 (state, preset, guest OS, machine, the bundle's folder, created on, last powered on, the
 current snapshot), and a powered-off VM's last screen, dimmed (kept in memory while the
 app runs; Capture Screen, UI.4, saves a picture to a file the user chooses).*
+*vmcraft's look (UI.10e, 18 Dec 2026), against its mockup: the name is blue beside
+vmcraft's own VM icon; the action links list only what can run now, each with its icon
+(vmcraft's green start triangle and red stop square, craft's icons for the rest), under
+the commands' own labels ("Power On" rather than a sentence); device lines are plain,
+not blue; with no screen to show, a dark 16:10 placeholder says the state. Kept
+different: section titles are craft's (dark, with the rule under them) rather than the
+mockup's blue titles with the rule beside; detail names are left-aligned; device names
+sit centred in their column.*
+
+## Snapshot manager
+
+A dialog with the VM's snapshots as a tree in a white box on the left, and on the right
+what is selected (its name and when it was taken) with a column of buttons: take a
+snapshot, go to the selected one, clone it, delete it. Close at the bottom.
+*vmcraft: done (M4, the snapshot tree; UI.10e, 18 Dec 2026, the layout): the tree in a
+white bordered box, "Selected" with the picked snapshot's name and details, and Take
+Snapshot…, Revert to Snapshot, Clone… and Delete in a column. The tree's entries are
+choices with a dot rather than a tree with lines.*
+
+## New VM wizard and network editor
+
+*vmcraft (UI.10e, 18 Dec 2026): the wizard's pages open with a white band holding the
+page's title and its step ("Step 1 of 5"), as the mockup's wizard. vmcraft's mockup has
+no network editor screen (only a note of what it holds), so the editor keeps its own
+layout, in the window's theme.*
 
 ## A VM's tab, while the VM runs (the console)
 
