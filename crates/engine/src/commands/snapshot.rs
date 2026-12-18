@@ -238,7 +238,13 @@ fn revert_inner(engine: &mut Engine, params: &Params, target: Uuid) -> Output {
         let started = engine
             .prepare_networks(bundle.spec())
             .and_then(|prepared| {
-                launcher::start_from_state_with(&bundle, &engine.host, &memory, prepared.devices)
+                launcher::start_from_state_with(
+                    &bundle,
+                    &engine.host,
+                    &memory,
+                    reverted.snapshot.hyperv,
+                    prepared.devices,
+                )
             })
             .and_then(|mut vm| {
                 vm.cont()?;

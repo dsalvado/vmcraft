@@ -302,6 +302,7 @@ fn templates_and_suspended_vms_keep_their_adapters() {
             saved: 0,
             qemu: (8, 2),
             devices: engine::cmdline::DEVICE_LAYOUT,
+            hyperv: 1,
         })
         .unwrap();
     let why = refused(

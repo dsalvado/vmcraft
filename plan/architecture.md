@@ -780,6 +780,17 @@ of another layout is refused (`LaunchError::OtherDevices`, discard the saved sta
 reverting to such a snapshot restores its disks and leaves the VM shut down with a
 warning.
 
+Windows guests under KVM get a set of Hyper-V enlightenments, numbered the same way
+(`cmdline::HYPERV_SET`, PERF.1): set 1 is the four given since M1 (`hv-relaxed`,
+`hv-vapic`, `hv-spinlocks`, `hv-time`), set 2 adds `hv-vpindex`, `hv-runtime`,
+`hv-synic`, `hv-stimer`, `hv-frequencies`, `hv-tlbflush` and `hv-ipi`, with `hv-evmcs`
+when nested virtualization is on with Intel's VT-x. Never `hv-passthrough`, which would
+tie the guest to this host's KVM. A fresh start gets set 2 unless the host's kernel is
+older than 5.0 (`cmdline::hyperv_set_for`); `RunningVm` keeps the set it started with,
+suspend records and snapshots with memory store it (`hyperv`; records from before are
+set 1), and a resume or a revert with memory starts QEMU with the saved set, so the
+guest's saved state always meets the enlightenments it ran with.
+
 Import opens each source file with `O_NOFOLLOW` and re-checks it is a regular file, so
 a file swapped for a link after `verify_files` can't redirect the copy. (Windows hosts
 will need `FILE_FLAG_OPEN_REPARSE_POINT` in v1.1.) At launch, QEMU opens the disks

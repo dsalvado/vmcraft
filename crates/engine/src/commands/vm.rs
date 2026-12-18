@@ -729,6 +729,7 @@ fn suspend(engine: &mut Engine, params: &Params) -> Output {
         .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
     let memory = bundle.prepare_suspend().map_err(CommandError::failed)?;
     let was_running = vm.status().map_err(CommandError::failed)?.running;
+    let hyperv = vm.hyperv();
     vm.pause().map_err(CommandError::failed)?;
     let saved = vm
         .save_state(&memory, bundle.spec().memory_mib)
@@ -741,6 +742,7 @@ fn suspend(engine: &mut Engine, params: &Params) -> Output {
                     .map_or(0, |d| d.as_secs()),
                 qemu,
                 devices: crate::cmdline::DEVICE_LAYOUT,
+                hyperv,
             };
             bundle.save_suspended(&info).map_err(CommandError::failed)
         });

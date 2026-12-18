@@ -121,7 +121,7 @@ pub fn take_offline(
     new: NewSnapshot,
 ) -> Result<Taken, SnapshotError> {
     let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
-    let plan = Plan::new(bundle, new, false)?;
+    let plan = Plan::new(bundle, new, false, crate::cmdline::HYPERV_SET)?;
     let result = (|| {
         let folder = make_folder(bundle, &plan.snapshot)?;
         copy_state(bundle, &folder, &plan.files)?;
@@ -151,7 +151,7 @@ pub fn take_running(
     memory: bool,
 ) -> Result<Taken, SnapshotError> {
     let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
-    let plan = Plan::new(bundle, new, memory)?;
+    let plan = Plan::new(bundle, new, memory, vm.hyperv())?;
     let result = (|| {
         let folder = make_folder(bundle, &plan.snapshot)?;
         create_overlays(bundle, qemu_img, &plan.overlays)?;
@@ -439,7 +439,14 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(bundle: &Bundle, new: NewSnapshot, memory: bool) -> Result<Self, SnapshotError> {
+    /// `hyperv` is the running VM's Hyper-V enlightenment set, which a memory snapshot
+    /// is restored with.
+    fn new(
+        bundle: &Bundle,
+        new: NewSnapshot,
+        memory: bool,
+        hyperv: u32,
+    ) -> Result<Self, SnapshotError> {
         let lock = bundle.lock()?;
         not_template(bundle)?;
         if bundle.suspended()?.is_some() {
@@ -457,6 +464,7 @@ impl Plan {
                 .map_or(0, |d| d.as_secs()),
             memory,
             devices: crate::cmdline::DEVICE_LAYOUT,
+            hyperv,
         };
         let mut after = before;
         after.take(snapshot.clone())?;
@@ -653,6 +661,7 @@ mod tests {
             created: 0,
             memory: false,
             devices: 2,
+            hyperv: 1,
         };
         tree.take(first.clone()).unwrap();
         assert_eq!(next_name(&tree), "Snapshot 3", "2 is taken");

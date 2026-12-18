@@ -70,6 +70,10 @@ pub struct Snapshot {
     /// [`crate::SuspendInfo::devices`].
     #[serde(default = "crate::first_layout")]
     pub devices: u32,
+    /// The Hyper-V enlightenments the VM ran with when the memory was saved; see
+    /// [`crate::SuspendInfo::hyperv`].
+    #[serde(default = "crate::first_hyperv")]
+    pub hyperv: u32,
 }
 
 /// Why a snapshot tree is refused.
@@ -323,6 +327,7 @@ mod tests {
             created: 1_765_000_000,
             memory: false,
             devices: 2,
+            hyperv: 1,
         }
     }
 

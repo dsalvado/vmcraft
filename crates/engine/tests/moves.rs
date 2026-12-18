@@ -211,6 +211,7 @@ fn a_suspended_vm_moves_only_without_its_saved_state() {
             saved: 1,
             qemu: (8, 2),
             devices: 3,
+            hyperv: 1,
         })
         .unwrap();
     let away = lab.away.clone();

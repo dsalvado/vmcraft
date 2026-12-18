@@ -191,6 +191,9 @@ pub struct RunningVm {
     usb: Vec<AttachedUsb>,
     /// How QEMU runs the guest: KVM or emulation.
     accel: cmdline::Accel,
+    /// The Hyper-V enlightenment set it started with ([`cmdline::HYPERV_SET`]), which
+    /// a saved state records.
+    hyperv: u32,
     /// The adapters whose cable is pulled out ([`RunningVm::set_link`]), by id.
     links_down: Vec<String>,
     /// The VM's own log for this run ([`crate::vm_log`]); `Drop` writes its end.
@@ -278,7 +281,7 @@ pub fn start_with(
     if bundle.suspended()?.is_some() {
         return Err(LaunchError::Suspended);
     }
-    launch(bundle, host, false, devices, Boot::Normal)
+    launch(bundle, host, None, devices, Boot::Normal)
 }
 
 /// [`start_with`], starting in the firmware ([`Boot::Firmware`]).
@@ -290,7 +293,7 @@ pub fn start_to_firmware(
     if bundle.suspended()?.is_some() {
         return Err(LaunchError::Suspended);
     }
-    launch(bundle, host, false, devices, Boot::Firmware)
+    launch(bundle, host, None, devices, Boot::Firmware)
 }
 
 /// Starts the suspended VM in `bundle` from its saved state, and leaves it paused: the
@@ -321,18 +324,20 @@ pub fn resume_with(
     let memory = bundle
         .suspend_memory_path()
         .ok_or(LaunchError::NotSuspended)?;
-    start_from_state_with(bundle, host, &memory, devices)
+    start_from_state_with(bundle, host, &memory, info.hyperv, devices)
 }
 
 /// Starts the VM in `bundle` from the saved state in `file` (a suspend's, or a
 /// snapshot's memory) and leaves it paused; [`RunningVm::cont`] lets it run. The disks
-/// must be as they were when the state was saved.
+/// must be as they were when the state was saved, and `hyperv` the Hyper-V
+/// enlightenment set it recorded ([`cmdline::HYPERV_SET`]).
 pub fn start_from_state(
     bundle: &Bundle,
     host: &Host,
     file: &Path,
+    hyperv: u32,
 ) -> Result<RunningVm, LaunchError> {
-    start_from_state_with(bundle, host, file, AdapterDevices::default())
+    start_from_state_with(bundle, host, file, hyperv, AdapterDevices::default())
 }
 
 /// [`start_from_state`], with the open devices of the VM's bridged adapters.
@@ -340,20 +345,24 @@ pub fn start_from_state_with(
     bundle: &Bundle,
     host: &Host,
     file: &Path,
+    hyperv: u32,
     devices: AdapterDevices,
 ) -> Result<RunningVm, LaunchError> {
-    let mut vm = launch(bundle, host, true, devices, Boot::Normal)?;
+    let mut vm = launch(bundle, host, Some(hyperv), devices, Boot::Normal)?;
     vm.load_state(file, bundle.spec().memory_mib)?;
     Ok(vm)
 }
 
+/// Starts QEMU for the VM in `bundle`: afresh when `saved_hyperv` is `None`, else
+/// waiting for a saved state that ran with that Hyper-V enlightenment set.
 fn launch(
     bundle: &Bundle,
     host: &Host,
-    incoming: bool,
+    saved_hyperv: Option<u32>,
     devices: AdapterDevices,
     boot: Boot,
 ) -> Result<RunningVm, LaunchError> {
+    let incoming = saved_hyperv.is_some();
     let spec = bundle.spec();
     let uefi = matches!(spec.firmware, SpecFirmware::Uefi { .. });
     let to_firmware = boot == Boot::Firmware && !incoming;
@@ -490,6 +499,8 @@ fn launch(
     let chosen_firmware = firmware;
     let ssd_reported = disk_ssd.clone();
     let accel = host.accel_for(spec.arch);
+    let facts = logging::host::Facts::read();
+    let hyperv = saved_hyperv.unwrap_or_else(|| cmdline::hyperv_set_for(facts.kernel.as_deref()));
     let args = cmdline::qemu_args(&Launch {
         spec,
         disk_chains,
@@ -514,9 +525,10 @@ fn launch(
         dbus_display: host.dbus_display,
         audio: host.audio,
         accel,
-        host_virtualization: logging::host::Facts::read().virtualization,
+        host_virtualization: facts.virtualization,
         sandbox: host.sandbox,
         incoming,
+        hyperv,
         boot_menu_wait: to_firmware.then_some(if uefi { UEFI_MENU_WAIT } else { BIOS_MENU_WAIT }),
         virtiofs_sockets,
         disk_key,
@@ -622,6 +634,7 @@ fn launch(
         clock: None,
         usb: Vec::new(),
         accel,
+        hyperv,
         links_down: Vec::new(),
         stopping: false,
         runtime_dir,
@@ -1048,6 +1061,12 @@ impl RunningVm {
     /// How QEMU runs the guest.
     pub fn accel(&self) -> cmdline::Accel {
         self.accel
+    }
+
+    /// The Hyper-V enlightenment set QEMU started with ([`cmdline::HYPERV_SET`]): a
+    /// state saved now records it.
+    pub fn hyperv(&self) -> u32 {
+        self.hyperv
     }
 
     /// Plugs adapter `nic`'s cable in (`up`) or pulls it out (QMP `set_link`): the guest

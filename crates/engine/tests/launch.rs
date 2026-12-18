@@ -304,6 +304,7 @@ fn a_vm_with_a_snapshot_runs_on_the_chain_vmcraft_gives() {
         created: 0,
         memory: false,
         devices: engine::cmdline::DEVICE_LAYOUT,
+        hyperv: 1,
     })
     .unwrap();
     bundle.save_snapshots(&tree).unwrap();
@@ -480,6 +481,7 @@ fn a_resumed_vm_has_the_memory_it_was_suspended_with() {
             saved: 0,
             qemu: host.qemu_version.unwrap(),
             devices: engine::cmdline::DEVICE_LAYOUT,
+            hyperv: 1,
         })
         .unwrap();
     vm.power_off().unwrap();
@@ -556,7 +558,9 @@ fn reverting_to_a_snapshot_with_memory_brings_the_memory_back() {
 
     let reverted = engine::snapshot::revert(&mut bundle, qemu_img, taken.snapshot.id).unwrap();
     let memory = reverted.memory.expect("the snapshot saved memory");
-    let mut vm = launcher::start_from_state(&bundle, &host, &memory).unwrap();
+    assert_eq!(reverted.snapshot.hyperv, engine::cmdline::HYPERV_SET);
+    let hyperv = reverted.snapshot.hyperv;
+    let mut vm = launcher::start_from_state(&bundle, &host, &memory, hyperv).unwrap();
     assert!(dump(&mut vm, "reverted.bin") == at_snapshot);
     vm.cont().unwrap();
     assert!(vm.status().unwrap().running);
@@ -565,7 +569,8 @@ fn reverting_to_a_snapshot_with_memory_brings_the_memory_back() {
     // The snapshot's memory stays, for the next revert.
     assert!(memory.exists());
     let reverted = engine::snapshot::revert(&mut bundle, qemu_img, taken.snapshot.id).unwrap();
-    let mut vm = launcher::start_from_state(&bundle, &host, &reverted.memory.unwrap()).unwrap();
+    let memory = reverted.memory.unwrap();
+    let mut vm = launcher::start_from_state(&bundle, &host, &memory, hyperv).unwrap();
     assert!(dump(&mut vm, "again.bin") == at_snapshot);
     vm.power_off().unwrap();
     bundle.verify_files().unwrap();
@@ -611,6 +616,7 @@ fn a_state_saved_with_other_devices_is_not_loaded() {
             saved: 0,
             qemu: (8, 2),
             devices: 1,
+            hyperv: 1,
         })
         .unwrap();
     let mut host = Host::empty(dir.path().join("run"));

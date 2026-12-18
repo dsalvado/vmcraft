@@ -443,6 +443,7 @@ fn a_suspended_vm_keeps_its_saved_state_until_discarded() {
         saved: 1_765_000_000,
         qemu: (8, 2),
         devices: 2,
+        hyperv: 1,
     };
     // Not complete until QEMU has written the memory.
     assert!(matches!(
@@ -452,6 +453,16 @@ fn a_suspended_vm_keeps_its_saved_state_until_discarded() {
     fs::write(&memory, b"ram").unwrap();
     bundle.save_suspended(&info).unwrap();
     assert_eq!(bundle.suspended(), Ok(Some(info)));
+    // A record from before Hyper-V sets were kept ran with the first one.
+    let record = bundle.root().join(SUSPEND_INFO_FILE);
+    let saved = fs::read_to_string(&record).unwrap();
+    fs::write(
+        &record,
+        r#"{"version":1,"saved":5,"qemu":[8,2],"devices":2}"#,
+    )
+    .unwrap();
+    assert_eq!(bundle.suspended().unwrap().unwrap().hyperv, 1);
+    fs::write(&record, saved).unwrap();
     let files = bundle.verify_files().unwrap();
     assert!(names(&files).ends_with(&["suspend/info.json", "suspend/memory.state"]));
     assert!(matches!(

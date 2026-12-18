@@ -176,10 +176,20 @@ pub struct SuspendInfo {
     /// were saved with layout 1.
     #[serde(default = "first_layout")]
     pub devices: u32,
+    /// The Hyper-V enlightenments a Windows VM was started with
+    /// (`engine::cmdline::HYPERV_SET`): the state loads only with the same ones, so a
+    /// resume keeps them. Records from before it was kept were saved with set 1.
+    #[serde(default = "first_hyperv")]
+    pub hyperv: u32,
 }
 
 /// The device layout of saved states recorded before layouts were.
 pub fn first_layout() -> u32 {
+    1
+}
+
+/// The Hyper-V enlightenment set of saved states recorded before sets were.
+pub fn first_hyperv() -> u32 {
     1
 }
 

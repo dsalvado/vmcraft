@@ -189,6 +189,7 @@ fn a_suspended_vm_is_not_cloned() {
             saved: 0,
             qemu: (8, 2),
             devices: 2,
+            hyperv: 1,
         })
         .unwrap();
     assert!(

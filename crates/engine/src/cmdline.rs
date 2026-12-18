@@ -89,6 +89,9 @@ pub struct Launch<'a> {
     /// Start paused, waiting for a saved state (`-S -incoming defer`): resuming a
     /// suspended VM. The state is loaded over QMP once QEMU is up.
     pub incoming: bool,
+    /// The Hyper-V enlightenment set ([`HYPERV_SET`]) a Windows guest gets: this
+    /// host's for a fresh start, the saved state's for a resume.
+    pub hyperv: u32,
     /// Show the firmware's boot menu prompt and wait this many milliseconds for a key
     /// (`-boot menu=on,splash-time=…`): Power On to Firmware.
     pub boot_menu_wait: Option<u16>,
@@ -135,6 +138,56 @@ pub enum CmdlineError {
 /// Devices that follow the spec (the clipboard port, the microphone) need no number of
 /// their own: a saved state keeps the spec it was saved with.
 pub const DEVICE_LAYOUT: u32 = 8;
+
+/// The Hyper-V enlightenments Windows guests start with under KVM. A saved state
+/// (a suspend, a snapshot's memory) records the set it ran with and is loaded with
+/// the same one, since the guest's state depends on it ([`hyperv_flags`]):
+///
+/// - 1: before PERF.1: `hv-relaxed`, `hv-vapic`, `hv-spinlocks` and `hv-time`.
+/// - 2: PERF.1 adds the rest of the recommended set: `hv-vpindex`, `hv-runtime`,
+///   `hv-synic`, `hv-stimer`, `hv-frequencies`, `hv-tlbflush`, `hv-ipi`, and
+///   `hv-evmcs` when the guest has Intel's nested virtualization.
+///
+/// Never `hv-passthrough`: it hands the guest whatever this host's KVM has, so a
+/// saved state or a moved VM would depend on the host.
+pub const HYPERV_SET: u32 = 2;
+
+/// The oldest kernel whose KVM has every enlightenment of set 2 (`hv-ipi` came in
+/// 4.20, the others before).
+const FULL_HYPERV_KERNEL: (u32, u32) = (5, 0);
+
+/// The set a VM started afresh gets on a host with this kernel release
+/// (`/proc/sys/kernel/osrelease`): [`HYPERV_SET`], or set 1 on a kernel too old for
+/// it. An unreadable release counts as new enough.
+pub fn hyperv_set_for(kernel: Option<&str>) -> u32 {
+    let version = kernel.and_then(|release| {
+        let mut parts = release
+            .split(|c: char| !c.is_ascii_digit())
+            .map(str::parse::<u32>);
+        Some((parts.next()?.ok()?, parts.next()?.ok()?))
+    });
+    match version {
+        Some(version) if version < FULL_HYPERV_KERNEL => 1,
+        _ => HYPERV_SET,
+    }
+}
+
+/// The `-cpu` properties of Hyper-V enlightenment set `set` ([`HYPERV_SET`]), with
+/// `hv-evmcs` when `evmcs` (an Intel host, nested virtualization on). Each property
+/// needs the ones before it: `hv-synic` needs `hv-vpindex`, `hv-stimer` needs
+/// `hv-synic` and `hv-time`, `hv-tlbflush` and `hv-ipi` need `hv-vpindex`.
+pub fn hyperv_flags(set: u32, evmcs: bool) -> String {
+    let mut flags = String::from(",hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-time");
+    if set >= 2 {
+        flags.push_str(
+            ",hv-vpindex,hv-runtime,hv-synic,hv-stimer,hv-frequencies,hv-tlbflush,hv-ipi",
+        );
+        if evmcs {
+            flags.push_str(",hv-evmcs");
+        }
+    }
+    flags
+}
 
 /// The tools CD/DVD drive's device id: empty at start, guest tools go in while the VM
 /// runs (`vm.tools-disk`). Spec ids can't hold `_`, so it never clashes with a drive of
@@ -683,9 +736,12 @@ fn cpu(args: &mut Args, launch: &Launch<'_>) {
         (other, _) => qemu_cpu_model(other).to_owned(),
     };
     // Hyper-V enlightenments: Windows runs noticeably faster with them, and they are
-    // only meaningful with KVM.
+    // only meaningful with KVM. Enlightened VMCS needs Intel's VMX in the guest.
     if spec.guest.family == GuestFamily::Windows && launch.accel == Accel::Kvm {
-        model.push_str(",hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-time");
+        let evmcs = spec.arch == Arch::X86_64
+            && spec.cpu.nested == Some(true)
+            && launch.host_virtualization == Some("VT-x");
+        model.push_str(&hyperv_flags(launch.hyperv, evmcs));
     }
     if spec.arch == Arch::X86_64 {
         match (spec.cpu.nested, launch.host_virtualization) {
@@ -1125,6 +1181,7 @@ mod tests {
             host_virtualization: Some("VT-x"),
             sandbox: true,
             incoming: false,
+            hyperv: HYPERV_SET,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
             disk_key: None,
@@ -1354,6 +1411,56 @@ mod tests {
     }
 
     #[test]
+    fn windows_gets_the_hyperv_set_it_was_saved_with() {
+        let spec = spec_with(|_| {});
+        let fw = firmware(true);
+        let mut launch = launch_for(&spec, &fw);
+        let cpu = |launch: &Launch<'_>| -> String {
+            let args: Vec<String> = qemu_args(launch)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect();
+            values(&args, "-cpu")[0].to_string()
+        };
+        assert!(cpu(&launch).contains(",hv-synic,hv-stimer,"));
+        assert!(!cpu(&launch).contains("hv-evmcs"), "no nesting");
+        assert!(!cpu(&launch).contains("passthrough"));
+        // A state saved before PERF.1 resumes with the four it ran with.
+        launch.hyperv = 1;
+        launch.incoming = true;
+        assert_eq!(
+            cpu(&launch),
+            "Haswell-noTSX,hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-time"
+        );
+        // Emulation gets none.
+        launch.hyperv = HYPERV_SET;
+        launch.accel = Accel::Tcg;
+        assert_eq!(cpu(&launch), "Haswell-noTSX");
+
+        let nested = spec_with(|v| v["cpu"]["nested"] = json!(true));
+        let mut launch = launch_for(&nested, &fw);
+        launch.host_virtualization = Some("VT-x");
+        assert!(cpu(&launch).ends_with(",hv-ipi,hv-evmcs,vmx=on"));
+        launch.host_virtualization = Some("AMD-V");
+        assert!(cpu(&launch).ends_with(",hv-ipi,svm=on"), "evmcs is Intel's");
+
+        let linux = spec_with(|v| v["guest"]["family"] = json!("linux"));
+        assert!(!cpu(&launch_for(&linux, &fw)).contains("hv-"));
+    }
+
+    #[test]
+    fn old_kernels_get_the_first_hyperv_set() {
+        assert_eq!(hyperv_set_for(Some("6.8.0-90-generic")), HYPERV_SET);
+        assert_eq!(hyperv_set_for(Some("5.0.0")), HYPERV_SET);
+        assert_eq!(hyperv_set_for(Some("4.19.0-27-amd64")), 1);
+        assert_eq!(hyperv_set_for(Some("3.10.0-1160.el7.x86_64")), 1);
+        assert_eq!(hyperv_set_for(None), HYPERV_SET);
+        assert_eq!(hyperv_set_for(Some("garbage")), HYPERV_SET);
+        assert_eq!(hyperv_set_for(Some("")), HYPERV_SET);
+    }
+
+    #[test]
     fn a_windows_11_vm() {
         let spec = spec_with(|_| {});
         let args = args_for(&spec, &firmware(true), Accel::Kvm).unwrap();
@@ -1371,7 +1478,10 @@ mod tests {
         );
         assert_eq!(
             values(&args, "-cpu"),
-            ["Haswell-noTSX,hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-time"]
+            [
+                "Haswell-noTSX,hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-time,hv-vpindex,\
+                 hv-runtime,hv-synic,hv-stimer,hv-frequencies,hv-tlbflush,hv-ipi"
+            ]
         );
         assert_eq!(values(&args, "-smp"), ["4"]);
         assert_eq!(values(&args, "-m"), ["8192M"]);
@@ -1760,6 +1870,7 @@ mod tests {
             host_virtualization: Some("VT-x"),
             sandbox: true,
             incoming: false,
+            hyperv: HYPERV_SET,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
             disk_key: None,
@@ -1855,6 +1966,7 @@ mod tests {
             host_virtualization: Some("VT-x"),
             sandbox: true,
             incoming: false,
+            hyperv: HYPERV_SET,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
             disk_key: None,

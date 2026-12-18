@@ -429,6 +429,7 @@ fn an_interrupted_snapshot_is_undone_by_check_files() {
         created: 0,
         memory: false,
         devices: 2,
+        hyperv: 1,
     })
     .unwrap();
     bundle.save_snapshots(&tree).unwrap();
@@ -586,6 +587,7 @@ fn reverting_a_suspended_vm_drops_its_saved_state() {
             saved: 0,
             qemu: (8, 2),
             devices: 2,
+            hyperv: 1,
         })
         .unwrap();
     registry
