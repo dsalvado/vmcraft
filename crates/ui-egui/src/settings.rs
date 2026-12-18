@@ -36,9 +36,11 @@ use crate::hardware::Device;
 use crate::look::{self, Entry};
 
 mod devices;
+mod memory;
 mod options;
 mod processors;
 pub use devices::{AddForm, DiskRow};
+pub use memory::MemoryGuide;
 pub use options::OptionsForm;
 pub use processors::CpuExtras;
 
@@ -277,6 +279,8 @@ pub struct NetworkSettings {
     /// the VM has them, and as the pane's fields say.
     cpu_extras: CpuExtras,
     pub cpu_extras_wanted: CpuExtras,
+    /// The Memory slider's markers (UI.9).
+    pub memory_guide: MemoryGuide,
     /// The window can show file dialogs (Add Folder's and the CD/DVD's Browse).
     pub can_browse: bool,
     /// The VM's options as it has them, and as the Options panes' fields say.
@@ -627,6 +631,7 @@ impl NetworkSettings {
         Self {
             devices,
             disks: devices::disks(&info),
+            memory_guide: MemoryGuide::read(&info),
             grow_text: String::new(),
             delete_image: false,
             adding: false,
@@ -983,6 +988,8 @@ impl NetworkSettings {
                     .enabled(changeable)
                     .show(ui)
             });
+        self.memory_guide
+            .slider(ui, &mut self.memory_text, changeable);
         Row::new().wrap(true).show(ui, |ui, _| {
             for gib in [2u64, 4, 8, 16] {
                 if Button::new(format!("{gib} GiB"))

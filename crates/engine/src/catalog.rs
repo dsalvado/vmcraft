@@ -105,6 +105,8 @@ pub struct Os {
     pub arch: Arch,
     pub cpus: u64,
     pub memory_mib: u64,
+    /// The least memory the publisher says the OS runs in.
+    pub min_memory_mib: u64,
     pub disk_gib: u64,
     /// As `vm.create` takes it: `bios`, `uefi` or `uefi-secure-boot`.
     pub firmware: &'static str,
@@ -141,6 +143,7 @@ impl Os {
                 "firmware": self.firmware,
                 "tpm": self.tpm,
             },
+            "min_memory_mib": self.min_memory_mib,
             "sources": self.sources(),
             "cloud_image": self.cloud_image.map(|image| json!({
                 "url": image.url,
@@ -184,6 +187,7 @@ const fn linux(id: &'static str, name: &'static str, image: CloudImage) -> Os {
         arch: Arch::X86_64,
         cpus: 2,
         memory_mib: 2048,
+        min_memory_mib: 512,
         disk_gib: 20,
         firmware: "uefi",
         tpm: false,
@@ -290,6 +294,7 @@ const fn freebsd(
         arch: Arch::X86_64,
         cpus: 2,
         memory_mib: 2048,
+        min_memory_mib: 512,
         disk_gib: 20,
         firmware: "uefi",
         tpm: false,
@@ -309,6 +314,7 @@ const fn windows(
     name: &'static str,
     cpus: u64,
     memory_mib: u64,
+    min_memory_mib: u64,
     tpm: bool,
 ) -> Os {
     Os {
@@ -318,6 +324,7 @@ const fn windows(
         arch: Arch::X86_64,
         cpus,
         memory_mib,
+        min_memory_mib,
         disk_gib: 80,
         firmware: "uefi-secure-boot",
         tpm,
@@ -452,10 +459,24 @@ pub const CATALOG: &[Os] = &[
         "https://download.freebsd.org/releases/VM-IMAGES/14.5-RELEASE/amd64/Latest/FreeBSD-14.5-RELEASE-amd64-BASIC-CLOUDINIT-ufs.qcow2.xz",
         "https://download.freebsd.org/releases/VM-IMAGES/14.5-RELEASE/amd64/Latest/CHECKSUM.SHA256",
     ),
-    windows("windows-11", "Windows 11", 4, 8192, true),
-    windows("windows-10", "Windows 10", 2, 4096, false),
-    windows("windows-server-2025", "Windows Server 2025", 4, 4096, false),
-    windows("windows-server-2022", "Windows Server 2022", 4, 4096, false),
+    windows("windows-11", "Windows 11", 4, 8192, 4096, true),
+    windows("windows-10", "Windows 10", 2, 4096, 2048, false),
+    windows(
+        "windows-server-2025",
+        "Windows Server 2025",
+        4,
+        4096,
+        2048,
+        false,
+    ),
+    windows(
+        "windows-server-2022",
+        "Windows Server 2022",
+        4,
+        4096,
+        2048,
+        false,
+    ),
 ];
 
 /// The entry with `id`.

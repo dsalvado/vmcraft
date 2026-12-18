@@ -138,6 +138,7 @@ fn os(compression: Compression) -> &'static Os {
         arch: Arch::X86_64,
         cpus: 1,
         memory_mib: 512,
+        min_memory_mib: 256,
         disk_gib: 8,
         firmware: "uefi",
         tpm: false,

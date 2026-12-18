@@ -18,7 +18,10 @@ vertical slider from 4 MB to 128 GB on a doubling scale. Markers beside the slid
 show three values with coloured squares in a legend: the maximum recommended memory
 (beyond it the host may swap), the recommended memory for the guest OS, and the guest
 OS's recommended minimum.
-*vmcraft: Memory is done (HW.4). The slider with its three markers is not planned yet.*
+*vmcraft: Memory is done (HW.4), and the slider with its markers (UI.9): a horizontal
+slider on a doubling scale up to this computer's memory, with marks at the guest OS's
+minimum and recommended memory (from vmcraft's OS catalog, or by OS family) and at half
+this computer's memory (where vmcraft starts to warn), named in a legend under it.*
 
 ### Processors
 

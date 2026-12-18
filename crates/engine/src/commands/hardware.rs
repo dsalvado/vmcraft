@@ -113,6 +113,29 @@ pub fn check_memory(memory_mib: u64, host_bytes: Option<u64>) -> Result<Option<S
     Ok(None)
 }
 
+/// The memory slider's markers (UI.9), in MiB: the guest OS's recommended memory and
+/// its minimum (from the catalog by the VM's OS, else by its family; `null` for other
+/// guests), this computer's memory (`null` when unknown) and the most it is
+/// recommended to give, half of it: past that [`check_memory`] warns, since this
+/// computer may start to swap.
+pub fn memory_guide(spec: &VmSpec, host_bytes: Option<u64>) -> Value {
+    use spec::GuestFamily;
+    let os = spec.guest.variant.as_deref().and_then(crate::catalog::find);
+    let (recommended, minimum) = match (os, spec.guest.family) {
+        (Some(os), _) => (Some(os.memory_mib), Some(os.min_memory_mib)),
+        (None, GuestFamily::Windows) => (Some(4096), Some(2048)),
+        (None, GuestFamily::Linux | GuestFamily::Bsd) => (Some(2048), Some(512)),
+        (None, GuestFamily::Other) => (None, None),
+    };
+    let host_mib = host_bytes.map(|bytes| bytes / (1024 * 1024));
+    json!({
+        "recommended_mib": recommended,
+        "minimum_mib": minimum,
+        "host_mib": host_mib,
+        "most_recommended_mib": host_mib.map(|mib| mib / 2),
+    })
+}
+
 /// Checks `cpus` against a host with `threads` logical processors (0 when unknown).
 pub fn check_cpus(cpus: u64, threads: usize) -> Result<(), String> {
     if threads > 0 && cpus > threads as u64 {
@@ -268,6 +291,22 @@ mod tests {
         assert!(check_cpus(8, 8).is_ok());
         assert!(check_cpus(9, 8).is_err());
         assert!(check_cpus(64, 0).is_ok(), "unknown: allowed");
+    }
+
+    #[test]
+    fn the_memory_guide_follows_the_os_and_the_host() {
+        let mut spec =
+            VmSpec::from_json(include_str!("../../../spec/tests/data/v1-windows-11.json")).unwrap();
+        spec.guest.variant = Some("windows-11".into());
+        let guide = memory_guide(&spec, Some(32 << 30));
+        assert_eq!(guide["recommended_mib"], 8192);
+        assert_eq!(guide["minimum_mib"], 4096);
+        assert_eq!(guide["host_mib"], 32768);
+        assert_eq!(guide["most_recommended_mib"], 16384);
+        spec.guest.variant = None;
+        spec.guest.family = spec::GuestFamily::Other;
+        let guide = memory_guide(&spec, None);
+        assert!(guide["recommended_mib"].is_null() && guide["host_mib"].is_null());
     }
 
     #[test]

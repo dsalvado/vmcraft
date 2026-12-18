@@ -1190,6 +1190,10 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
         },
         "display": display_report(bundle.spec()),
         "disk_sizes": disk_sizes(&bundle),
+        "memory_guide": super::hardware::memory_guide(
+            bundle.spec(),
+            logging::host::Facts::read().memory,
+        ),
         "password": password_report(engine, &bundle),
         "dates": dates_report(&bundle),
     }))

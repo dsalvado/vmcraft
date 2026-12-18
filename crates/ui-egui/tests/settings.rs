@@ -437,9 +437,17 @@ fn memory_and_processors_change_from_settings() {
             .commands(input)
             .room(Vec2::new(1400.0, 1000.0))
             .idle(6);
-        for label in ["Memory (MiB)", "4 GiB", "Apply"] {
+        for label in ["Memory (MiB)", "4 GiB", "Apply", "Memory"] {
             assert!(fixture.by_label(label).is_some(), "{label} is shown");
         }
+        // UI.9: the slider's legend, from the guide for a Linux guest.
+        let texts = fixture.texts();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.text.contains("Guest minimum: 512 MiB")),
+            "{texts:?}"
+        );
     }
     // Junk is refused with why.
     let mut junk = settings(&app);
