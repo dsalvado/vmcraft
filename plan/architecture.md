@@ -14,7 +14,7 @@ and that nothing below the UI layer uses egui.
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
-| tool | `xtask` | anything; nothing depends on it |
+| tool | `xtask`, `bench` (speed checks, PERF.6) | anything; nothing depends on it |
 
 Crates marked `wasm = true` in `[package.metadata]` are built for
 `wasm32-unknown-unknown` by `cargo xtask ci`, because the web build shares them.
@@ -844,6 +844,28 @@ sharing) and `Host::monitor_objects` (`-object help` lists `monitor-qmp`: QEMU 1
 deprecates `-mon`, so monitors are made as objects where QEMU has them, `-mon` before)
 and `Host::usb_host` (`-device help` lists `usb-host`, built only with libusb inside
 QEMU; without it connecting a USB device says so instead of failing in QEMU).
+
+Speed checks (PERF.6): `crates/bench` (binary `bench`, a tool, not shipped) measures
+what vmcraft's defaults give a guest. `bench run` detects a host whose library,
+networks, secrets, logs and VM folder are in a temporary folder, makes each VM through
+the engine's own commands (`vm.create` from a cloud image with cloud-init, 4 vCPUs,
+2 GiB, `host` CPU), attaches a disc holding `guest.py` (an ISO from `seed::iso`, on
+virtio-blk, since Debian's cloud kernel has no AHCI driver), logs in on the serial
+console and runs the script, which prints `BENCH name value` lines (each the median of
+three tries). The host side times `vm.power-on` (`start_ms`: QEMU started and answering QMP),
+the boot to a login prompt, and QEMU's CPU time over 30 idle seconds from
+`/proc/<pid>/stat` (`Engine::qemu_pid`). The guest's network peer is `bench serve`
+(an upload and download protocol of its own, capped at 4 GiB) on the host, reached
+through slirp at 10.0.2.2, and with `--host-only` over a host-only network on a second
+boot. `--repeat n` runs the whole check on n fresh VMs; the run file
+(`run-<time>.json`, version 1) holds medians, ranges and what it was made with
+(vmcraft's commit, QEMU, kernel, processor, guest). `bench compare` calls a drop only
+when the median is more than the threshold worse, the ranges are apart and the change
+is above a floor for small values; with `--again` (a second run) only drops both runs
+show count, since runs on the same commit differ by more than one run's VMs.
+`.github/workflows/bench.yml` runs it nightly on a self-hosted runner when `BENCH_RIG`
+is `true`, measures again on a drop, and opens an issue labelled `performance` when
+the drop shows twice, with the commits since the last run.
 
 Import opens each source file with `O_NOFOLLOW` and re-checks it is a regular file, so
 a file swapped for a link after `verify_files` can't redirect the copy. (Windows hosts

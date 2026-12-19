@@ -1,0 +1,23 @@
+[package]
+name = "bench"
+description = "Speed checks: VMs started by the engine run a fixed workload; the numbers are kept per run and compared with the last run's (PERF.6)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+layer = "tool"
+
+[dependencies]
+bundle.workspace = true
+engine.workspace = true
+logging.workspace = true
+seed.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

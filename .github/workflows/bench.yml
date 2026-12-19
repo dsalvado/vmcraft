@@ -1,0 +1,85 @@
+# Speed checks (PERF.6), nightly on the speed rig: a self-hosted runner labelled
+# `vmcraft-bench` with KVM, QEMU (as craft-launcher installs it) and a Debian 12 cloud
+# image at $VMCRAFT_BENCH_IMAGE (genericcloud, with cloud-init and Python 3). Nothing
+# runs until the repository variable BENCH_RIG is `true`, so the schedule waits for a
+# rig instead of queueing jobs no runner takes.
+#
+# Each run's numbers are kept as the `speed-results` artifact. A drop (a median more
+# than 3% worse than the last successful run's, the ranges of the 5 VMs apart) is
+# measured again on fresh VMs, since runs on the same commit can differ by more than
+# the VMs of one run; only a drop both runs show opens an issue, with the numbers and
+# the commits in between. A drop never fails anything.
+name: speed checks
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  bench:
+    if: vars.BENCH_RIG == 'true'
+    runs-on: [self-hosted, linux, vmcraft-bench]
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build
+        run: cargo build -p bench --release
+
+      - name: Measure
+        run: |
+          extra=""
+          if [ "${VMCRAFT_BENCH_HOST_ONLY:-}" = 1 ]; then extra=--host-only; fi
+          ./target/release/bench run --image "$VMCRAFT_BENCH_IMAGE" --out speed-results $extra
+
+      - name: Keep the numbers
+        uses: actions/upload-artifact@v4
+        with:
+          name: speed-results
+          path: speed-results/
+          retention-days: 90
+
+      - name: Compare with the last successful run
+        run: |
+          extra=""
+          if [ "${VMCRAFT_BENCH_HOST_ONLY:-}" = 1 ]; then extra=--host-only; fi
+          previous=$(gh run list --workflow bench.yml --status success --limit 1 \
+            --json databaseId -q '.[0].databaseId')
+          if [ -z "$previous" ] || ! gh run download "$previous" -n speed-results -D previous; then
+            echo "No earlier run to compare with." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          before=$(ls previous/run-*.json | head -n 1)
+          after=$(ls speed-results/run-*.json | head -n 1)
+          ./target/release/bench compare "$before" "$after" > report.md
+          if grep -q "dropped by more than" report.md; then
+            ./target/release/bench run --image "$VMCRAFT_BENCH_IMAGE" --out again $extra
+            ./target/release/bench compare "$before" "$after" \
+              --again "$(ls again/run-*.json | head -n 1)" > report.md
+          fi
+          commit=$(sed -n 's/^ *"vmcraft": "\([0-9a-f]*\)",*$/\1/p' "$before")
+          if [ -n "$commit" ] && git cat-file -e "$commit" 2>/dev/null; then
+            { echo; echo "Commits in between:"; echo; echo '```'
+              git log --oneline "$commit..HEAD"; echo '```'; } >> report.md
+          fi
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open an issue on a drop
+        run: |
+          if [ -f report.md ] && grep -q "dropped by more than" report.md; then
+            gh label create performance --color d93f0b --force \
+              --description "Speed checks (PERF.6)" >/dev/null
+            gh issue create --label performance \
+              --title "Speed drop in the nightly checks ($(date -u +%F))" \
+              --body-file report.md
+          fi

@@ -196,6 +196,11 @@ mod engine_state {
             self.running.contains_key(id)
         }
 
+        /// The process id of the QEMU running VM `id` in this engine.
+        pub fn qemu_pid(&self, id: &Uuid) -> Option<u32> {
+            self.running.get(id).map(crate::launcher::RunningVm::pid)
+        }
+
         /// Whether another process (another `vmcraft` command) runs this VM. This engine
         /// can't control it: QMP serves one client, the process that started the VM.
         pub fn is_running_elsewhere(&self, id: &Uuid) -> bool {

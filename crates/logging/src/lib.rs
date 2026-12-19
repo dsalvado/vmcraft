@@ -36,6 +36,7 @@ pub use craft_platform::logs::{format_line, timestamp};
 /// programs' own records carry their binary's name, which [`PROGRAMS`] covers.
 pub const CRATES: &[&str] = &[
     "agent",
+    "bench",
     "bundle",
     "console",
     "desktop",

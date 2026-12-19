@@ -79,6 +79,54 @@ cargo xtask ci
 It runs fmt, clippy with warnings as errors, the tests, the asset check, the layering
 check, cargo-deny and the wasm build.
 
+## Speed checks
+
+`crates/bench` (PERF.6) measures what vmcraft's defaults give a guest. `bench run` makes
+a throwaway VM in a temporary library, as vmcraft makes VMs (4 processors, 2 GiB, the
+host's processor model, cloud-init), from a Debian 12 cloud image ("genericcloud", with
+Python 3), and runs `guest.py` in it from a disc. It logs in on the serial console, so
+it needs no network setup. It measures:
+
+- QEMU's start time (`start_ms`), the time to a login prompt (`boot_to_login_s`), and
+  QEMU's CPU use while the guest idles for 30 seconds (`idle_qemu_cpu_pct`);
+- CPU: SHA-256 throughput and a Python integer loop;
+- disk: 1 GiB sequential write and read and 4 KiB random reads and writes, all with
+  direct I/O in the guest, on the VM's own disk;
+- network: 256 MiB each way to the host over the VM's own NAT, and with `--host-only`
+  over a host-only network (a second boot; needs vmcraft's network helper).
+
+Inside a VM, each number is the median of three tries. Runs on the same commit still
+differ by up to about 25% (disk reads and NAT receiving most), so `bench run` repeats
+the whole check on fresh VMs (`--repeat`, 5 by default) and keeps each measurement's
+median and range (lowest and highest). Nothing is installed in the guest or on the
+host: the workloads are Python, so the numbers aren't `fio`'s or `iperf3`'s, but the
+same script gives the same work wherever it runs.
+
+```sh
+cargo build -p bench --release
+./target/release/bench run --image debian-12-genericcloud-amd64.qcow2 --out speed-results
+./target/release/bench compare speed-results/run-<before>.json speed-results/run-<after>.json
+```
+
+`bench compare` prints a Markdown table of medians and ranges and marks a drop only
+when the median is more than 3% worse (`--threshold` changes it), the two runs' ranges
+don't overlap (the new run's best is still worse than the old run's worst), and the
+change is above a floor for small values (half a point of CPU use, 10 ms, one second).
+With `--again <run.json>`, a second run of the same check, only drops both runs show
+count: on this laptop two runs on the same commit once differed by 3.2% in sequential
+reads with their ranges apart. It never fails. The nightly workflow
+(`.github/workflows/bench.yml`) runs on a self-hosted runner labelled `vmcraft-bench`
+once the repository variable `BENCH_RIG` is `true`, with the image at
+`$VMCRAFT_BENCH_IMAGE` (and `VMCRAFT_BENCH_HOST_ONLY=1` for the host-only network). It
+keeps each run's numbers as an artifact; on a drop it measures again and opens an issue
+labelled `performance` only when the second run shows the drop too.
+
+To compare with other VM software on the same computer, run the same script by hand in
+a Linux guest there, with the same processors and memory: `bench script > guest.py`,
+copy it in, start `bench serve` on the host, and run
+`python3 guest.py all <host address> 5201` in the guest. Record the numbers it prints;
+never commit or ship that software or anything from it.
+
 ## Build information
 
 The desktop app's build script (in its crate under `apps/`) records the following:
