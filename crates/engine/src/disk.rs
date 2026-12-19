@@ -123,6 +123,106 @@ pub fn import_disk(
     Ok(())
 }
 
+/// The size qemu-img reads a VMDK from another program's package as, once it has made
+/// sure qemu-img reads it as vmcraft did ([`ovf::vmdk::check`]): one extent, the file
+/// itself, and nothing under it. A VMDK naming any other file is refused here too.
+pub fn vmdk_size(qemu_img: &Path, file: &Path) -> Result<u64, DiskError> {
+    let name = file
+        .to_str()
+        .filter(|_| file.is_absolute())
+        .ok_or_else(|| DiskError::NotAbsolute(file.display().to_string()))?;
+    let output = Command::new(qemu_img)
+        .args(["info", "--output=json", "-f", "vmdk"])
+        .arg(file)
+        .output()
+        .map_err(|e| DiskError::QemuImg(e.to_string()))?;
+    if !output.status.success() {
+        return Err(DiskError::QemuImg(
+            String::from_utf8_lossy(&output.stderr)
+                .trim()
+                .chars()
+                .take(1000)
+                .collect(),
+        ));
+    }
+    let info: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| DiskError::QemuImg(format!("unreadable qemu-img info: {e}")))?;
+    vmdk_info_size(&info, name)
+}
+
+/// [`vmdk_size`]'s check of `qemu-img info`'s answer for `name`.
+fn vmdk_info_size(info: &serde_json::Value, name: &str) -> Result<u64, DiskError> {
+    let shown = Path::new(name)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let refuse = |why: &str| DiskError::Image(format!("{shown} {why}"));
+    if info.get("format").and_then(|f| f.as_str()) != Some("vmdk") {
+        return Err(refuse("isn't read as a VMDK"));
+    }
+    if info.get("backing-filename").is_some() || info.get("full-backing-filename").is_some() {
+        return Err(refuse("is based on another disk"));
+    }
+    let extents = info
+        .pointer("/format-specific/data/extents")
+        .and_then(|e| e.as_array())
+        .ok_or_else(|| refuse("lists no extents"))?;
+    let [extent] = extents.as_slice() else {
+        return Err(refuse("is split into several files"));
+    };
+    if extent.get("filename").and_then(|f| f.as_str()) != Some(name) {
+        return Err(refuse("reads from another file"));
+    }
+    let children = info
+        .get("children")
+        .and_then(|c| c.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if children
+        .iter()
+        .any(|c| c.pointer("/info/filename").and_then(|f| f.as_str()) != Some(name))
+    {
+        return Err(refuse("reads from another file"));
+    }
+    info.get("virtual-size")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|size| *size > 0)
+        .ok_or_else(|| refuse("has no size"))
+}
+
+/// Converts the VMDK at `source` (checked by [`vmdk_size`]) into a new qcow2 image at
+/// `file`, which must not exist, then grows it to `size_bytes` when that is larger. The
+/// format is given to qemu-img, never guessed.
+pub fn import_vmdk(
+    qemu_img: &Path,
+    source: &Path,
+    file: &Path,
+    size_bytes: u64,
+) -> Result<(), DiskError> {
+    for path in [source, file] {
+        if !path.is_absolute() {
+            return Err(DiskError::NotAbsolute(path.display().to_string()));
+        }
+    }
+    if std::fs::symlink_metadata(file).is_ok() {
+        return Err(DiskError::Exists(file.display().to_string()));
+    }
+    run(Command::new(qemu_img)
+        .args(["convert", "-q", "-f", "vmdk", "-O", "qcow2", "-o"])
+        .arg("cluster_size=65536,lazy_refcounts=on")
+        .arg(source)
+        .arg(file))?;
+    let imported = bundle::read_header(file).map_err(|e| DiskError::Image(e.to_string()))?;
+    let size = size_bytes.div_ceil(512).saturating_mul(512);
+    if size > imported.size {
+        run(Command::new(qemu_img)
+            .args(["resize", "-q", "-f", "qcow2"])
+            .arg(file)
+            .arg(size.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Puts `file` on `backing` (an image in the same folder, by file name) or on nothing,
 /// keeping what the guest sees: whatever the old backing chain provides and the new one
 /// doesn't is copied into `file` first (`qemu-img rebase` in its safe mode). The caller
@@ -399,4 +499,48 @@ pub fn grow(qemu_img: &Path, file: &Path, size_bytes: u64) -> Result<(), DiskErr
         .args(["resize", "-q", "-f", "qcow2"])
         .arg(file)
         .arg(size.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn info(extents: serde_json::Value) -> serde_json::Value {
+        json!({
+            "format": "vmdk",
+            "virtual-size": 67_108_864,
+            "filename": "/x/d.vmdk",
+            "children": [{"name": "file", "info": {"filename": "/x/d.vmdk"}}],
+            "format-specific": {"type": "vmdk", "data": {"create-type": "streamOptimized", "extents": extents}},
+        })
+    }
+
+    #[test]
+    fn only_a_vmdk_read_from_itself_passes() {
+        let one = info(json!([{"filename": "/x/d.vmdk"}]));
+        assert_eq!(vmdk_info_size(&one, "/x/d.vmdk").unwrap(), 67_108_864);
+        let other = info(json!([{"filename": "/etc/shadow"}]));
+        assert!(vmdk_info_size(&other, "/x/d.vmdk").is_err());
+        let two = info(json!([{"filename": "/x/d.vmdk"}, {"filename": "/x/d.vmdk"}]));
+        assert!(vmdk_info_size(&two, "/x/d.vmdk").is_err());
+        let mut child = one.clone();
+        child["children"][0]["info"]["filename"] = json!("/dev/sda");
+        assert!(vmdk_info_size(&child, "/x/d.vmdk").is_err());
+        let mut backed = one.clone();
+        backed["backing-filename"] = json!("base.vmdk");
+        assert!(vmdk_info_size(&backed, "/x/d.vmdk").is_err());
+        let mut raw = one.clone();
+        raw["format"] = json!("raw");
+        assert!(vmdk_info_size(&raw, "/x/d.vmdk").is_err());
+        let mut empty = one;
+        empty["virtual-size"] = json!(0);
+        assert!(vmdk_info_size(&empty, "/x/d.vmdk").is_err());
+        let mut older = info(json!([{"filename": "/x/d.vmdk"}]));
+        older.as_object_mut().unwrap().remove("children");
+        assert!(vmdk_info_size(&older, "/x/d.vmdk").is_ok());
+    }
 }

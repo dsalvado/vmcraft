@@ -420,15 +420,6 @@ pub fn commands() -> Vec<Command> {
             enabled: always,
             implementation: Implementation::Ready(open_bundle),
         },
-        Command {
-            params: &[],
-            ..planned(
-                "vm.import-ovf",
-                "Import OVA or OVF",
-                "Makes a vmcraft VM from an OVA or OVF package, converting its disks to qcow2.",
-                "M7",
-            )
-        },
         planned(
             "vm.export-ovf",
             "Export to OVA",
@@ -670,7 +661,7 @@ fn when_not_template(_: &Engine, arguments: &Map<String, Value>) -> Result<(), S
 
 /// The machine version a new VM gets: `asked` when this QEMU offers it, else this
 /// QEMU's newest.
-fn chosen_machine(
+pub(super) fn chosen_machine(
     host: &crate::host::Host,
     asked: Option<&str>,
 ) -> Result<(u32, u32), CommandError> {

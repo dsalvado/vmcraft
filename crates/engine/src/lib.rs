@@ -38,6 +38,7 @@ pub mod guest_tools;
 pub mod host;
 pub mod host_sound;
 pub mod image_cache;
+pub mod import_ovf;
 pub mod jobs;
 #[cfg(unix)]
 pub mod launcher;

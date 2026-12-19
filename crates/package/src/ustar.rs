@@ -80,6 +80,17 @@ pub fn encode(name: &str, size: u64) -> Result<[u8; BLOCK], UstarError> {
 /// Reads a header block: `None` for an all-zero block (the end of the archive), else the
 /// regular file it describes. Anything else is refused.
 pub fn decode(block: &[u8; BLOCK]) -> Result<Option<Entry>, UstarError> {
+    decode_as(block, false)
+}
+
+/// As [`decode`], also taking GNU tar's header (magic `ustar  `), which other programs
+/// write OVA files with (M7.5). Its name is only the 100-byte field: GNU's header has no
+/// prefix field, and its long-name records are refused as any other non-file entry.
+pub fn decode_any(block: &[u8; BLOCK]) -> Result<Option<Entry>, UstarError> {
+    decode_as(block, true)
+}
+
+fn decode_as(block: &[u8; BLOCK], gnu_too: bool) -> Result<Option<Entry>, UstarError> {
     if block.iter().all(|&b| b == 0) {
         return Ok(None);
     }
@@ -101,7 +112,10 @@ pub fn decode(block: &[u8; BLOCK]) -> Result<Option<Entry>, UstarError> {
     if stored != sum {
         return Err(UstarError::BadChecksum);
     }
-    if block.get(257..263) != Some(b"ustar\0".as_slice()) || block.get(263..265) != Some(b"00") {
+    let posix =
+        block.get(257..263) == Some(b"ustar\0".as_slice()) && block.get(263..265) == Some(b"00");
+    let gnu = gnu_too && block.get(257..265) == Some(b"ustar  \0".as_slice());
+    if !posix && !gnu {
         return Err(UstarError::NotUstar);
     }
     match block.get(156).copied().unwrap_or(0) {
@@ -109,7 +123,11 @@ pub fn decode(block: &[u8; BLOCK]) -> Result<Option<Entry>, UstarError> {
         other => return Err(UstarError::NotAFile(char::from(other))),
     }
     let short = text(block.get(0..100).unwrap_or_default())?;
-    let prefix = text(block.get(345..500).unwrap_or_default())?;
+    let prefix = if posix {
+        text(block.get(345..500).unwrap_or_default())?
+    } else {
+        ""
+    };
     if short.is_empty() {
         return Err(UstarError::BadName);
     }
@@ -276,6 +294,28 @@ mod tests {
 
         assert_eq!(decode(&[0; BLOCK]), Ok(None));
         assert!(decode(&[7; BLOCK]).is_err());
+    }
+
+    #[test]
+    fn gnu_headers_are_read_only_when_asked_and_without_a_prefix() {
+        let mut block = encode("disk.vmdk", 1024).unwrap();
+        block[257..265].copy_from_slice(b"ustar  \0");
+        // GNU keeps times here, not a prefix: never part of the name.
+        block[345..357].copy_from_slice(b"14771234567\0");
+        reseal(&mut block);
+        assert_eq!(decode(&block), Err(UstarError::NotUstar));
+        assert_eq!(
+            decode_any(&block),
+            Ok(Some(Entry {
+                name: "disk.vmdk".into(),
+                size: 1024
+            }))
+        );
+        block[156] = b'L';
+        reseal(&mut block);
+        assert_eq!(decode_any(&block), Err(UstarError::NotAFile('L')));
+        let posix = encode("a/b.ovf", 3).unwrap();
+        assert_eq!(decode_any(&posix), decode(&posix));
     }
 
     #[test]

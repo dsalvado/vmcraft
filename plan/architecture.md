@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs), `package` (move packages), `logging` (the programs' log, on craft-libs' logger) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs), `package` (move packages), `ovf` (OVF and OVA files), `logging` (the programs' log, on craft-libs' logger) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
@@ -1862,3 +1862,49 @@ template's clone list. The result carries the compatibility rows, which networks
 made, and warnings. Logs never travel; secrets stay in each host's keyring, so a VM
 moving back finds its own again. Report as SSD's Automatic is worked out at each start,
 so it follows this host's storage by itself.
+
+### Import from OVA and OVF (M7.5)
+
+The `ovf` crate (low layer) reads what other VM software exports, every byte as hostile:
+
+- `envelope::parse`: the descriptor, through roxmltree (already in the workspace, so
+  no quick-xml) with DTDs refused (so no entities) and at most 200,000 nodes in 4 MiB.
+  Elements and attributes are matched by local name, so OVF 1.x and 2.0 (`StorageItem`,
+  `EthernetPortItem`) read alike. It gives the files, disks, the one virtual system
+  (a collection is refused: one VM at a time), its OS, annotation and hardware items,
+  VMware's `vmw:Config` (firmware, Secure Boot) and VirtualBox's own `Machine`
+  section (firmware, TPM, MAC addresses).
+- `manifest`: `ALG(name)= hex` in any spacing, SHA-1, SHA-256 or SHA-512 (ring);
+  `Hashes` computes all three in one pass.
+- `ova`: the tar, through `package::ustar::decode_any` (POSIX ustar, and GNU's
+  header without its prefix field; links, folders and long-name records refused). The
+  descriptor must come first; every entry must be a plain file name, written once with
+  `create_new` and hashed as it is written.
+- `vmdk::check`: a disk is taken only as one sparse file. A VMDK can be a text
+  descriptor naming other files anywhere on the host, and a sparse header with no
+  capacity is read through its embedded descriptor the same way, so a hostile package
+  could make qemu-img copy host files into the guest's disk. `check` wants the `KDMV`
+  header, a capacity, and an embedded descriptor (if any) of the `streamOptimized` or
+  `monolithicSparse` kind with one extent and no parent. `engine::disk::vmdk_size`
+  then checks qemu-img's own reading (`qemu-img info`: one extent, the file itself, no
+  backing file) before `disk::import_vmdk` converts it with `-f vmdk`.
+
+`engine::import_ovf` maps the descriptor onto a spec (`map`): processors, memory,
+firmware, TPM (a new, empty one, said so), disks, one CD/DVD drive and the adapters,
+each with a row (`Row { item, state, detail }`, the states of `compat`), and every
+device left out named (floppy, parallel port, sound, other devices). Devices are the
+ones the guest has drivers for (`Devices::Compatible`: SATA disks, NVMe kept, e1000e
+adapters for Windows and unknown guests, virtio-net for Linux and BSD) or virtio
+(`Devices::Virtio`). Compressed or chunked files and formats other than VMDK refuse
+the import. Every adapter starts on the VM's own NAT with a new MAC unless asked to
+keep the package's. The guest family comes from the OS names in the descriptor, then
+from the CIM id; a Windows VM gets the tools drive at start when virtio-win is here.
+
+`vm.ovf-info` describes a package from its descriptor alone. `vm.import-ovf` is a job:
+`plan` reads and maps the descriptor (qemu-img is needed only when there are disks);
+`Plan::run` unpacks an OVA into `<folder>/.importing-<uuid>/files` (an OVF's files
+are hashed where they are), checks the descriptor didn't change, checks every file
+against the manifest when there is one (a file the manifest doesn't list refuses the
+import), makes the bundle in the staging folder and converts each disk; `Built::finish`
+places it with `move_in::free_folder` and adds it to the library under the engine,
+with the rows and `compat::check`'s. The staging folder goes however the import ends.

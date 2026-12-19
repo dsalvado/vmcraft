@@ -482,7 +482,7 @@ impl Plan {
 }
 
 /// `<folder>/<name>.vmcraft`, or `<name> 2.vmcraft` and so on when taken.
-fn free_folder(folder: &Path, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn free_folder(folder: &Path, name: &str) -> Result<PathBuf, String> {
     for n in 1..100 {
         let candidate = if n == 1 {
             bundle::folder_name_for(name)
@@ -518,7 +518,7 @@ fn remap(spec: &mut VmSpec, attachments: &BTreeMap<String, NetworkAttachment>) -
 }
 
 /// Moves `from` to `to`, a new path; nothing is replaced.
-fn place(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn place(from: &Path, to: &Path) -> Result<(), String> {
     if to.symlink_metadata().is_ok() {
         return Err(format!("{} exists already.", to.display()));
     }
@@ -739,7 +739,7 @@ impl Unpacked {
     }
 }
 
-fn entry(bundle: &Bundle) -> Entry {
+pub(crate) fn entry(bundle: &Bundle) -> Entry {
     Entry {
         bundle: fs::canonicalize(bundle.root()).unwrap_or_else(|_| bundle.root().to_owned()),
         id: bundle.spec().id,

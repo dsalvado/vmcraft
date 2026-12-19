@@ -22,6 +22,7 @@ unattend = { path = "crates/unattend" }
 spec = { path = "crates/spec" }
 bundle = { path = "crates/bundle" }
 package = { path = "crates/package" }
+ovf = { path = "crates/ovf" }
 qmp = { path = "crates/qmp" }
 net = { path = "crates/net" }
 dhcp = { path = "crates/dhcp" }

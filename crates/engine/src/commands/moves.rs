@@ -11,7 +11,7 @@ use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec,
 use crate::Engine;
 use crate::jobs::Outcome;
 use crate::move_out::{Linked, plan};
-use crate::{compat, move_in};
+use crate::{compat, import_ovf, move_in};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
@@ -76,6 +76,54 @@ const MOVE_IN_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const OVF_SOURCE: ParamSpec = ParamSpec::required(
+    "source",
+    ParamKind::Path,
+    "The OVA file, or the OVF descriptor (.ovf) with its disks and manifest beside it, as other VM software exports them.",
+);
+
+const OVF_DEVICES: ParamSpec = ParamSpec::with_default(
+    "devices",
+    ParamKind::Choice(&["compatible", "virtio"]),
+    "compatible",
+    "compatible gives the VM devices its guest has drivers for already (SATA disks, NVMe kept; e1000e adapters for Windows); virtio gives the faster virtio devices, for guests with virtio drivers (a Linux guest made for clouds, whose kernel has no SATA driver, needs them). A Windows VM can switch to virtio later, once vmcraft's guest tools are in.",
+);
+
+const OVF_GUEST: ParamSpec = ParamSpec::optional(
+    "guest",
+    ParamKind::Choice(&["linux", "windows", "bsd", "other"]),
+    "The guest OS family, when the package doesn't say or says wrongly.",
+);
+
+const OVF_KEEP_MACS: ParamSpec = ParamSpec::with_default(
+    "keep-macs",
+    ParamKind::Bool,
+    "false",
+    "Keep the adapters' MAC addresses from the package. Off, they get new ones, so the original and the copy can share a network.",
+);
+
+const OVF_NAME: ParamSpec = ParamSpec::optional(
+    "name",
+    ParamKind::Text { max_len: 100 },
+    "The VM's name; by default the package's.",
+);
+
+const IMPORT_OVF_PARAMS: &[ParamSpec] = &[
+    OVF_SOURCE,
+    ParamSpec::optional(
+        "folder",
+        ParamKind::Path,
+        "The folder the VM goes to (made when missing); by default the folder new VMs go to.",
+    ),
+    OVF_DEVICES,
+    OVF_GUEST,
+    OVF_KEEP_MACS,
+    OVF_NAME,
+];
+
+const OVF_INFO_PARAMS: &[ParamSpec] =
+    &[OVF_SOURCE, OVF_DEVICES, OVF_GUEST, OVF_KEEP_MACS, OVF_NAME];
+
 const COMPATIBILITY_PARAMS: &[ParamSpec] = &[
     ParamSpec::optional(
         "bundle",
@@ -99,6 +147,24 @@ pub fn commands() -> Vec<Command> {
             params: MOVE_IN_PARAMS,
             enabled: always,
             implementation: Implementation::Ready(move_in),
+        },
+        Command {
+            id: "vm.import-ovf",
+            label: "Import OVA or OVF",
+            description: "Imports a VM another program exported as an OVA or OVF: its processors, memory, firmware, disks, CD/DVD drive and network adapters become a vmcraft VM, every device it leaves out named in the result's rows. Every file is checked against the package's manifest when it has one; each VMDK disk is checked to be one sparse file and converted to qcow2. Adapters start on the VM's own NAT. Runs as a job (job.list follows it); cancelled or failed, it leaves nothing behind. vm.ovf-info says what the import makes before it runs.",
+            shortcut: None,
+            params: IMPORT_OVF_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(import_ovf),
+        },
+        Command {
+            id: "vm.ovf-info",
+            label: "Describe OVA or OVF",
+            description: "Says what importing an OVA or OVF (vm.import-ovf) makes, part by part, from its descriptor alone: name, guest OS, processors, memory, disks and adapters, and each device left out. Nothing is unpacked or changed.",
+            shortcut: None,
+            params: OVF_INFO_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(ovf_info),
         },
         Command {
             id: "vm.compatibility",
@@ -253,6 +319,62 @@ fn move_in(engine: &mut Engine, params: &Params) -> Output {
         )
         .map_err(CommandError::Disabled)?;
     Ok(json!({"job": job.id()}))
+}
+
+fn ovf_choices(params: &Params) -> import_ovf::Choices {
+    import_ovf::Choices {
+        devices: params
+            .text("devices")
+            .and_then(import_ovf::Devices::parse)
+            .unwrap_or(import_ovf::Devices::Compatible),
+        guest: params.text("guest").map(|g| match g {
+            "windows" => spec::GuestFamily::Windows,
+            "bsd" => spec::GuestFamily::Bsd,
+            "other" => spec::GuestFamily::Other,
+            _ => spec::GuestFamily::Linux,
+        }),
+        keep_macs: params.flag("keep-macs").unwrap_or(false),
+        name: params.text("name").map(str::to_owned),
+    }
+}
+
+fn import_ovf(engine: &mut Engine, params: &Params) -> Output {
+    let source = params
+        .path("source")
+        .ok_or_else(|| CommandError::Failed("source is required".into()))?;
+    let folder = params
+        .path("folder")
+        .unwrap_or_else(|| engine.host.vm_folder.clone());
+    let machine = super::vm::chosen_machine(&engine.host, None)?;
+    let plan = import_ovf::plan(
+        &engine.host,
+        &source,
+        &folder,
+        &ovf_choices(params),
+        crate::host::version_text(machine),
+    )
+    .map_err(CommandError::Disabled)?;
+    let label = format!("Importing {}", plan.name());
+    let job = engine
+        .jobs()
+        .start(
+            "vm.import-ovf",
+            label,
+            None,
+            Box::new(move |ticket| {
+                let built = plan.run(ticket)?;
+                Ok(Outcome::Finish(built.finish()))
+            }),
+        )
+        .map_err(CommandError::Disabled)?;
+    Ok(json!({"job": job.id()}))
+}
+
+fn ovf_info(_: &mut Engine, params: &Params) -> Output {
+    let source = params
+        .path("source")
+        .ok_or_else(|| CommandError::Failed("source is required".into()))?;
+    import_ovf::describe(&source, &ovf_choices(params)).map_err(CommandError::Disabled)
 }
 
 fn compatibility(engine: &mut Engine, params: &Params) -> Output {

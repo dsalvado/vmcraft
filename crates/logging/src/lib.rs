@@ -47,6 +47,7 @@ pub const CRATES: &[&str] = &[
     "net",
     "netd",
     "openpgp_verify",
+    "ovf",
     "package",
     "qmp",
     "release_verify",
