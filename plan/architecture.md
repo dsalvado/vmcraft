@@ -809,6 +809,21 @@ states record the layout they ran with (`RunningVm::layout`), and `launcher::Sav
 `cmdline::OLDEST_LAYOUT` (8) on can still be made, so states suspended before PERF.4
 still resume.
 
+Processors (PERF.5): new VMs keep the host's own CPU model (`host`, fastest). At
+detection QEMU is asked once, with KVM, which features of each baseline model
+(`host::BASELINES`, the x86-64 levels as `cmdline::qemu_cpu_model` maps them) this
+host's KVM can't give (`query-cpu-definitions`' `unavailable-features`, over `-qmp
+stdio` with `-machine none`): `Host::cpu_baselines`, `best_baseline` (the highest run
+whole) and `missing_features`, in `host.info` and `vm.info`. `compat`'s processor row
+names the best baseline when a VM on `host` comes from another processor, and turns a
+baseline this host lacks features of to "off" with the missing features. `vm.move-in`
+takes `cpu-model` (the VM's own spec only; snapshots keep theirs, as their memory was
+saved with it). Settings › Hardware › Processors shows the same hint. `-smp` is written
+out in full when the spec gives no cores per socket (`N,sockets=1,cores=N,threads=1`,
+what QEMU's default has been since 6.2), so the layout doesn't depend on QEMU's
+default; threads stay 1, since host threads aren't pinned. A state saved with the old
+`-smp N` loads with it (checked on QEMU 8.2 and 11.2).
+
 QEMU versions (QEMU.1): vmcraft supports QEMU 8.2 and newer (`host::OLDEST_QEMU`).
 `Host::detect` reads the q35 machine versions QEMU offers from `-machine help`
 (`host::parse_machine_versions`: numbered ones from 8.2 on, newest first, and those

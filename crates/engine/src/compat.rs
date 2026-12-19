@@ -81,7 +81,7 @@ pub fn check(host: &Host, spec: &VmSpec, networks: Option<&Networks>, facts: &Fa
             ),
         });
     }
-    rows.push(cpu(spec, facts));
+    rows.push(cpu(host, spec, facts));
     if cmdline::clipboard_port(spec) {
         rows.push(if host.vdagent {
             Row::new("Clipboard", State::Ok, "Shared with the console.")
@@ -230,16 +230,27 @@ fn firmware_row(host: &Host, spec: &VmSpec) -> Row {
     }
 }
 
-fn cpu(spec: &VmSpec, facts: &Facts) -> Row {
-    if spec.cpu.model != "host" {
-        return Row::new(
-            "Processor model",
-            State::Ok,
-            format!(
-                "{}, a baseline model that moves between computers.",
-                spec.cpu.model
+fn cpu(host: &Host, spec: &VmSpec, facts: &Facts) -> Row {
+    let model = spec.cpu.model.as_str();
+    if model != "host" {
+        return match host.missing_features(model) {
+            Some(missing) => Row::new(
+                "Processor model",
+                State::Off,
+                format!(
+                    "{model}: this computer's processor lacks some of its features ({}), so the guest starts without them, and software that needs them won't run.{}",
+                    missing.join(", "),
+                    host.best_baseline()
+                        .map(|best| format!(" {best} runs whole here."))
+                        .unwrap_or_default()
+                ),
             ),
-        );
+            None => Row::new(
+                "Processor model",
+                State::Ok,
+                format!("{model}, a baseline model that moves between computers."),
+            ),
+        };
     }
     let here = logging::host::Facts::read().cpu;
     match (&facts.origin_cpu, here) {
@@ -247,7 +258,13 @@ fn cpu(spec: &VmSpec, facts: &Facts) -> Row {
             "Processor model",
             State::Note,
             format!(
-                "The VM sees the computer's own processor: it ran on {there}, and this one is {here}. Most guests adjust at their next start; some (Windows among them) may ask to be activated again. Settings › Hardware › Processors can choose a baseline model instead."
+                "The VM sees the computer's own processor: it ran on {there}, and this one is {here}. Most guests adjust at their next start; some (Windows among them) may ask to be activated again. {}",
+                match host.best_baseline() {
+                    Some(best) => format!(
+                        "A baseline model keeps it the same on every computer: {best} is the highest this one runs whole (Settings › Hardware › Processors)."
+                    ),
+                    None => "A baseline model in Settings › Hardware › Processors keeps it the same on every computer.".to_owned(),
+                }
             ),
         ),
         _ => Row::new(

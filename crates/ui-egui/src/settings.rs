@@ -184,6 +184,21 @@ pub enum Pane {
 /// The fewest MiB of memory the backend takes.
 const MIN_MEMORY_MIB: u64 = 16;
 
+/// What to know about choosing `wanted` on a computer whose highest whole baseline is
+/// `best`: whether it lacks some of the model's features, else which baseline is best.
+fn baseline_hint(wanted: &str, best: Option<&str>) -> Option<String> {
+    let best = best?;
+    let rank = |model: &str| CPU_MODELS.iter().position(|(known, _)| *known == model);
+    if wanted != "host" && rank(wanted) > rank(best) {
+        return Some(format!(
+            "This computer's processor lacks some of {wanted}'s features: the guest starts without them. {best} is the highest it runs whole."
+        ));
+    }
+    Some(format!(
+        "{best} is the highest baseline this computer runs whole."
+    ))
+}
+
 /// The CPU models the backend takes, with what each means.
 const CPU_MODELS: &[(&str, &str)] = &[
     ("host", "This computer's CPU (fastest)"),
@@ -280,6 +295,8 @@ pub struct NetworkSettings {
     pub cpus_text: String,
     cpu_model: String,
     pub cpu_model_wanted: String,
+    /// The highest baseline model this computer runs whole, when QEMU said.
+    pub best_baseline: Option<String>,
     /// Cores per processor, nested virtualization and performance counters (UI.9): as
     /// the VM has them, and as the pane's fields say.
     cpu_extras: CpuExtras,
@@ -733,6 +750,11 @@ impl NetworkSettings {
                 .unwrap_or_default(),
             cpu_extras: CpuExtras::read(&spec),
             cpu_extras_wanted: CpuExtras::read(&spec),
+            best_baseline: info
+                .get("best_baseline")
+                .and_then(Value::as_str)
+                .filter(|model| CPU_MODELS.iter().any(|(known, _)| known == model))
+                .map(str::to_owned),
             page: HARDWARE,
             autostart_on: autostart.on,
             autostart_order: autostart.order.to_string(),
@@ -1126,6 +1148,9 @@ impl NetworkSettings {
                     .show(ui);
             }
         });
+        if let Some(hint) = baseline_hint(&self.cpu_model_wanted, self.best_baseline.as_deref()) {
+            Text::new(hint).shade(Shade::Faint).show(ui);
+        }
         look::section(ui, "Virtualization engine");
         Checkbox::new(Bind::bound(&mut self.cpu_extras_wanted.nested))
             .label("Give the guest the processor's virtualization extensions (nested VMs)")
@@ -2185,6 +2210,24 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
+
+    #[test]
+    fn the_best_baseline_is_named_and_a_bigger_one_warned_of() {
+        assert_eq!(baseline_hint("x86-64-v4", None), None);
+        let best = Some("x86-64-v3");
+        let warned = baseline_hint("x86-64-v4", best).unwrap();
+        assert!(
+            warned.contains("lacks some of x86-64-v4's features"),
+            "{warned}"
+        );
+        for fine in ["host", "x86-64-v2", "x86-64-v3"] {
+            let hint = baseline_hint(fine, best).unwrap();
+            assert_eq!(
+                hint,
+                "x86-64-v3 is the highest baseline this computer runs whole."
+            );
+        }
+    }
 
     fn target(running: bool) -> Target {
         Target {

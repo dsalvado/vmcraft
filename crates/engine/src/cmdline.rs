@@ -861,7 +861,8 @@ fn cpu(args: &mut Args, launch: &Launch<'_>) {
     args.push(model);
 }
 
-/// `-smp`: the number of CPUs, and how they sit on sockets when the spec says.
+/// `-smp`: the number of CPUs and how they sit on sockets: as the spec says, else all
+/// on one socket.
 pub fn smp(cpu: &spec::Cpu) -> String {
     match cpu.cores_per_socket {
         Some(cores) if cores > 0 && cpu.count.is_multiple_of(cores) => format!(
@@ -869,7 +870,11 @@ pub fn smp(cpu: &spec::Cpu) -> String {
             cpu.count,
             cpu.count / cores
         ),
-        _ => cpu.count.to_string(),
+        // One socket of single-thread cores, written out rather than left to QEMU's
+        // default (the same since QEMU 6.2), so the guest sees the same layout on every
+        // QEMU and host. Threads stay 1: the host schedules each virtual CPU on any of
+        // its own, so pairing them as hyper-threads would mislead the guest's scheduler.
+        _ => format!("{0},sockets=1,cores={0},threads=1", cpu.count),
     }
 }
 
@@ -1610,7 +1615,7 @@ mod tests {
                  hv-runtime,hv-synic,hv-stimer,hv-frequencies,hv-tlbflush,hv-ipi"
             ]
         );
-        assert_eq!(values(&args, "-smp"), ["4"]);
+        assert_eq!(values(&args, "-smp"), ["4,sockets=1,cores=4,threads=1"]);
         assert_eq!(values(&args, "-m"), ["8192M"]);
         assert_eq!(values(&args, "-rtc"), ["base=localtime"]);
         assert!(values(&args, "-sandbox")[0].starts_with("on,"));

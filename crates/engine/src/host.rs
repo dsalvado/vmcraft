@@ -1,7 +1,9 @@
 //! What this host offers: QEMU and its tools, KVM, firmware, a private runtime folder.
 
+use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use spec::Arch;
 use vm_core::branding::{DIR_NAME, NETWORK_HELPER};
@@ -53,6 +55,10 @@ pub struct Host {
     /// vmcraft's first run sets up): taps and macvtaps then move packets in the
     /// kernel (vhost-net) instead of through QEMU.
     pub vhost_net: bool,
+    /// For each baseline CPU model ([`BASELINES`]), the features this host's KVM can't
+    /// give a guest of it, as QEMU says (`query-cpu-definitions`): an empty list means
+    /// the model runs whole here. `None` when QEMU couldn't be asked (no KVM, no QEMU).
+    pub cpu_baselines: Option<BTreeMap<String, Vec<String>>>,
     /// Where sysfs is (`/sys`): the host's USB devices are read there. Tests use a
     /// folder of their own.
     pub sysfs: PathBuf,
@@ -156,6 +162,7 @@ impl Host {
                     std::env::var_os("PULSE_SERVER").is_some(),
                 )
             }),
+            cpu_baselines: qemu_x86_64.as_deref().and_then(cpu_baselines),
             qemu_x86_64,
             qemu_aarch64: find_program("qemu-system-aarch64"),
             qemu_img: find_program("qemu-img"),
@@ -251,6 +258,7 @@ impl Host {
             firmware: Vec::new(),
             kvm: false,
             vhost_net: false,
+            cpu_baselines: None,
             sysfs: runtime_root.join("sysfs"),
             sandbox: true,
             library: runtime_root.join("library.json"),
@@ -528,6 +536,91 @@ pub fn has_monitor_objects(program: &Path) -> bool {
         .is_ok_and(|output| lists_monitor_objects(&String::from_utf8_lossy(&output.stdout)))
 }
 
+/// The baseline CPU models a VM can have instead of the host's own, lowest first: each
+/// x86-64 psABI level, as [`crate::cmdline::qemu_cpu_model`] maps it to a QEMU model.
+pub const BASELINES: [&str; 3] = ["x86-64-v2", "x86-64-v3", "x86-64-v4"];
+
+/// Asks `program` (QEMU, with KVM) which features of each baseline model this host
+/// lacks. `None` when it can't be asked.
+pub fn cpu_baselines(program: &Path) -> Option<BTreeMap<String, Vec<String>>> {
+    let mut child = Command::new(program)
+        .args([
+            "-machine",
+            "none",
+            "-accel",
+            "kvm",
+            "-nodefaults",
+            "-display",
+            "none",
+            "-qmp",
+            "stdio",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if let Some(mut input) = child.stdin.take() {
+        // QEMU answers each line in turn, then quits; a write error means it is gone.
+        let _ = input.write_all(
+            b"{\"execute\":\"qmp_capabilities\"}\n{\"execute\":\"query-cpu-definitions\"}\n{\"execute\":\"quit\"}\n",
+        );
+    }
+    let output = child.wait_with_output().ok()?;
+    parse_cpu_baselines(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// The missing features of each baseline model in QMP's answer to
+/// `query-cpu-definitions` (one JSON object per line).
+pub fn parse_cpu_baselines(text: &str) -> Option<BTreeMap<String, Vec<String>>> {
+    let definitions = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|reply| reply.get("return")?.as_array().cloned())?;
+    let mut found = BTreeMap::new();
+    for baseline in BASELINES {
+        let model = crate::cmdline::qemu_cpu_model(baseline);
+        let definition = definitions
+            .iter()
+            .find(|d| d.get("name").and_then(serde_json::Value::as_str) == Some(model))?;
+        let mut missing: Vec<String> = definition
+            .get("unavailable-features")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|feature| feature.len() <= 64)
+            .map(str::to_owned)
+            .collect();
+        missing.sort();
+        missing.dedup();
+        found.insert(baseline.to_owned(), missing);
+    }
+    Some(found)
+}
+
+impl Host {
+    /// The highest baseline model this host runs whole, if QEMU said.
+    pub fn best_baseline(&self) -> Option<&'static str> {
+        let baselines = self.cpu_baselines.as_ref()?;
+        BASELINES
+            .iter()
+            .rev()
+            .find(|b| baselines.get(**b).is_some_and(Vec::is_empty))
+            .copied()
+    }
+
+    /// The features of baseline `model` this host lacks; `None` when it has them all or
+    /// isn't known.
+    pub fn missing_features(&self, model: &str) -> Option<&[String]> {
+        self.cpu_baselines
+            .as_ref()?
+            .get(model)
+            .map(Vec::as_slice)
+            .filter(|missing| !missing.is_empty())
+    }
+}
+
 /// Whether `program` lists the `usb-host` device (`-device help`).
 pub fn has_usb_host(program: &Path) -> bool {
     Command::new(program)
@@ -720,6 +813,34 @@ pub fn split_dev(dev: u64) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_which_baselines_this_host_runs_whole() {
+        let reply = concat!(
+            r#"{"QMP": {"version": {}}}"#,
+            "\n",
+            r#"{"return": {}}"#,
+            "\n",
+            r#"{"return": [{"name": "host", "unavailable-features": []},"#,
+            r#"{"name": "Nehalem", "unavailable-features": []},"#,
+            r#"{"name": "Haswell-noTSX", "unavailable-features": []},"#,
+            r#"{"name": "Skylake-Server-noTSX-IBRS", "unavailable-features": ["pku", "avx512f", "avx512f"]}]}"#,
+            "\n",
+        );
+        let baselines = parse_cpu_baselines(reply).unwrap();
+        assert_eq!(baselines["x86-64-v2"], Vec::<String>::new());
+        assert_eq!(baselines["x86-64-v4"], ["avx512f", "pku"]);
+        let mut host = Host::empty(PathBuf::from("/run/test"));
+        assert_eq!(host.best_baseline(), None);
+        host.cpu_baselines = Some(baselines);
+        assert_eq!(host.best_baseline(), Some("x86-64-v3"));
+        assert_eq!(host.missing_features("x86-64-v3"), None);
+        assert_eq!(
+            host.missing_features("x86-64-v4").unwrap(),
+            ["avx512f", "pku"]
+        );
+        assert!(parse_cpu_baselines("not json").is_none());
+    }
 
     #[test]
     fn sound_goes_to_the_server_the_user_runs() {

@@ -652,14 +652,20 @@ fn networks_are_mapped_or_disconnected_as_asked() {
     here.run("vm.delete", json!({"bundle": bundle.root()}))
         .unwrap();
 
+    // The processor model can be chosen on the way in.
+    assert_eq!(described["cpu_model"], "x86-64-v2");
     let result = here
-        .move_in(&package, json!({"networks": "lab=disconnect"}))
+        .move_in(
+            &package,
+            json!({"networks": "lab=disconnect", "cpu-model": "host"}),
+        )
         .unwrap();
     let bundle = Bundle::open(Path::new(result["bundle"].as_str().unwrap())).unwrap();
     assert_eq!(
         json!(bundle.spec().nics[0].network),
         json!({"mode": "disconnected"})
     );
+    assert_eq!(bundle.spec().cpu.model, "host");
 }
 
 /// Moving a VM back to the host it left: its old copy, marked moved away, is replaced

@@ -215,3 +215,61 @@ fn networks_must_be_here_with_the_mode_the_adapter_expects() {
     let rows = check(&full_host(), &spec, Some(&networks), &Facts::default());
     assert_eq!(row(&rows, "Network").state, State::Ok);
 }
+
+#[test]
+fn a_baseline_this_processor_lacks_is_off_and_the_best_one_named() {
+    let mut host = full_host();
+    let missing = vec!["avx512f".to_owned(), "pku".to_owned()];
+    host.cpu_baselines = Some(
+        [
+            ("x86-64-v2".to_owned(), Vec::new()),
+            ("x86-64-v3".to_owned(), Vec::new()),
+            ("x86-64-v4".to_owned(), missing),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let v4 = spec_with(|v| v["cpu"]["model"] = json!("x86-64-v4"));
+    let rows = check(&host, &v4, None, &Facts::default());
+    let cpu = row(&rows, "Processor model");
+    assert_eq!(cpu.state, State::Off);
+    assert!(cpu.detail.contains("avx512f, pku"), "{}", cpu.detail);
+    assert!(
+        cpu.detail.contains("x86-64-v3 runs whole"),
+        "{}",
+        cpu.detail
+    );
+    let v3 = spec_with(|_| {});
+    let rows = check(&host, &v3, None, &Facts::default());
+    assert_eq!(row(&rows, "Processor model").state, State::Ok);
+
+    let own = spec_with(|v| v["cpu"]["model"] = json!("host"));
+    let facts = Facts {
+        origin_cpu: Some("A processor no computer has".into()),
+        ..Facts::default()
+    };
+    let rows = check(&host, &own, None, &facts);
+    if logging::host::Facts::read().cpu.is_some() {
+        assert!(
+            row(&rows, "Processor model")
+                .detail
+                .contains("x86-64-v3 is the highest")
+        );
+    }
+}
+
+/// QEMU with KVM says which baselines this processor runs whole: x86-64-v2 everywhere
+/// vmcraft runs.
+#[test]
+#[ignore = "needs QEMU and KVM; run with --ignored"]
+fn this_host_runs_the_lowest_baseline_whole() {
+    let host = Host::detect();
+    if !host.kvm || host.qemu_x86_64.is_none() {
+        eprintln!("skipped: no QEMU or KVM");
+        return;
+    }
+    let baselines = host.cpu_baselines.as_ref().expect("QEMU answered");
+    assert_eq!(baselines.len(), 3, "{baselines:?}");
+    assert_eq!(host.missing_features("x86-64-v2"), None, "{baselines:?}");
+    assert!(host.best_baseline().is_some());
+}

@@ -1267,6 +1267,7 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
         "password": password_report(engine, &bundle),
         "dates": dates_report(&bundle),
         "machine_note": machine_note(engine, &bundle),
+        "best_baseline": engine.host.best_baseline(),
     }))
 }
 

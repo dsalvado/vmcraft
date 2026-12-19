@@ -234,6 +234,8 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "virtiofsd": host.virtiofsd,
         "kvm": host.kvm,
         "vhost_net": host.vhost_net,
+        "cpu_baselines": host.cpu_baselines,
+        "best_baseline": host.best_baseline(),
         "huge_pages": {
             "memory": crate::host::huge_pages(std::path::Path::new("/sys/kernel/mm/transparent_hugepage/enabled")),
             "shared_memory": crate::host::huge_pages(std::path::Path::new("/sys/kernel/mm/transparent_hugepage/shmem_enabled")),

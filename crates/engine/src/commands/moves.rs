@@ -63,6 +63,11 @@ const MOVE_IN_PARAMS: &[ParamSpec] = &[
         ParamKind::Text { max_len: 4096 },
         "What each network the VM's adapters name becomes here, as name=action pairs separated by commas: keep (the network of that name here), create (made here from the package's definition), to:<network> (another network here) or disconnect. A network left out keeps the one of its name here when it has the same mode, else is made from the package's definition; vm.compatibility with the package says what each becomes.",
     ),
+    ParamSpec::optional(
+        "cpu-model",
+        ParamKind::Choice(&["host", "x86-64-v2", "x86-64-v3", "x86-64-v4"]),
+        "The processor model the VM gets here: host (this computer's own) or a baseline x86-64 level, which stays the same on every computer. By default the VM keeps its own. vm.compatibility with the package names the highest baseline this computer runs whole. The VM's snapshots keep theirs.",
+    ),
     ParamSpec::with_default(
         "replace",
         ParamKind::Bool,
@@ -231,7 +236,8 @@ fn move_in(engine: &mut Engine, params: &Params) -> Output {
         None => Default::default(),
     };
     let replace = params.flag("replace").unwrap_or(false);
-    let plan = move_in::plan(&engine.host, &package, &folder, actions, replace)
+    let cpu_model = params.text("cpu-model").map(str::to_owned);
+    let plan = move_in::plan(&engine.host, &package, &folder, actions, replace, cpu_model)
         .map_err(CommandError::Disabled)?;
     let label = format!("Moving in {}", plan.name());
     let job = engine

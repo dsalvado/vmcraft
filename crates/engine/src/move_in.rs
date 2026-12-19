@@ -266,6 +266,8 @@ pub fn describe(host: &Host, path: &Path) -> Result<Value, String> {
         "origin": {"qemu": origin.qemu.map(crate::host::version_text), "cpu": origin.cpu},
         "networks": networks,
         "already_here": copy,
+        "cpu_model": spec.as_ref().ok().map(|s| s.cpu.model.clone()),
+        "best_baseline": host.best_baseline(),
         "rows": rows,
         "starts": compat::starts(&rows),
     }))
@@ -294,6 +296,8 @@ pub struct Plan {
     template_here: Option<PathBuf>,
     /// The copy of the VM that moved away from here, to be replaced.
     replace: Option<PathBuf>,
+    /// The processor model the VM gets here, when asked.
+    cpu_model: Option<String>,
 }
 
 /// Checks that the package at `package` can move into `folder` (made when missing) and
@@ -306,6 +310,7 @@ pub fn plan(
     folder: &Path,
     asked: BTreeMap<String, Action>,
     replace: bool,
+    cpu_model: Option<String>,
 ) -> Result<Plan, String> {
     let header = package::peek(package).map_err(|e| e.to_string())?;
     let spec = match header_spec(&header) {
@@ -314,6 +319,9 @@ pub fn plan(
         Err(_) if header.spec.is_none() => None,
         Err(why) => return Err(why),
     };
+    if cpu_model.as_deref().is_some_and(|m| m != "host") && header.vm.arch != spec::Arch::X86_64 {
+        return Err("Baseline processor models are x86-64 levels; this VM isn't x86-64.".into());
+    }
     if spec.as_ref().is_some_and(|s| s.id != header.vm.id) {
         return Err("The package is damaged: its header describes another VM.".into());
     }
@@ -395,6 +403,7 @@ pub fn plan(
         actions,
         template_here,
         replace,
+        cpu_model,
     })
 }
 
@@ -417,6 +426,7 @@ pub struct Unpacked {
     actions: BTreeMap<String, Action>,
     template_here: Option<PathBuf>,
     replace: Option<PathBuf>,
+    cpu_model: Option<String>,
 }
 
 impl Plan {
@@ -466,6 +476,7 @@ impl Plan {
             actions: self.actions,
             template_here: self.template_here,
             replace: self.replace,
+            cpu_model: self.cpu_model,
         })
     }
 }
@@ -589,7 +600,14 @@ impl Unpacked {
             }
         }
         let mut spec = vm.spec().clone();
-        if remap(&mut spec, &attachments) {
+        let mut changed = remap(&mut spec, &attachments);
+        if let Some(model) = &self.cpu_model
+            && *model != spec.cpu.model
+        {
+            spec.cpu.model.clone_from(model);
+            changed = true;
+        }
+        if changed {
             vm.save_spec(spec).map_err(|e| e.to_string())?;
         }
         let tree = vm.snapshots().map_err(|e| e.to_string())?;
