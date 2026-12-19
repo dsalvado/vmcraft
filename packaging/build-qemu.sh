@@ -10,7 +10,8 @@
 # ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev liburing-dev
 # libcap-ng-dev libseccomp-dev flex bison libpipewire-0.3-dev libgbm-dev
 # libepoxy-dev libzstd-dev libgnutls28-dev libspice-protocol-dev libusb-1.0-0-dev
-# gnupg curl xz-utils. libusb gives QEMU its usb-host device (host USB passthrough).
+# libpng-dev gnupg curl xz-utils. libusb gives QEMU its usb-host device (host USB
+# passthrough); libpng its PNG screenshots (Capture Screen).
 # gnutls gives qemu-img disk encryption; spice-protocol's headers (only headers: no
 # SPICE server is built) give the clipboard agent, qemu-vdagent. configure stops when
 # either is missing, so the build matches what distributions ship.
@@ -21,7 +22,7 @@ set -eu
 
 version=${1:?usage: build-qemu.sh <version> <prefix>}
 prefix=${2:?usage: build-qemu.sh <version> <prefix>}
-release_key=CEACC9E15534EBABB82D3FA03353C9CEF108B584
+signer=CEACC9E15534EBABB82D3FA03353C9CEF108B584
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -33,10 +34,10 @@ curl -sSfLO "https://download.qemu.org/$tarball.sig"
 
 export GNUPGHOME="$work/gnupg"
 mkdir -m 700 "$GNUPGHOME"
-gpg --batch --quiet --keyserver hkps://keyserver.ubuntu.com --recv-keys "$release_key"
+gpg --batch --quiet --keyserver hkps://keyserver.ubuntu.com --recv-keys "$signer"
 gpg --batch --status-fd 1 --verify "$tarball.sig" "$tarball" 2>/dev/null \
-    | grep -Eq "^\[GNUPG:\] VALIDSIG .* $release_key\$" \
-    || { echo "$tarball is not signed by QEMU's release key" >&2; exit 1; }
+    | grep -Eq "^\[GNUPG:\] VALIDSIG .* $signer\$" \
+    || { echo "$tarball is not signed by QEMU's release signer" >&2; exit 1; }
 
 tar -xJf "$tarball"
 mkdir build
@@ -44,7 +45,7 @@ cd build
 "../qemu-$version/configure" --prefix="$prefix" --target-list=x86_64-softmmu \
     --enable-kvm --enable-slirp --enable-linux-io-uring --enable-seccomp \
     --enable-cap-ng --enable-pipewire --enable-vnc --enable-dbus-display \
-    --enable-gnutls --enable-spice-protocol --enable-libusb --disable-spice \
+    --enable-gnutls --enable-spice-protocol --enable-libusb --enable-png --disable-spice \
     --enable-tools --disable-docs --disable-werror >configure.log
 make -j"$(nproc)" >make.log
 make install >install.log
