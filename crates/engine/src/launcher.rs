@@ -1638,7 +1638,7 @@ fn start_swtpm(
 }
 
 /// Whether `program` (virtiofsd) can share a folder read-only.
-fn virtiofsd_offers_read_only(program: &Path) -> bool {
+pub fn virtiofsd_offers_read_only(program: &Path) -> bool {
     Command::new(program)
         .arg("--help")
         .stdin(Stdio::null())

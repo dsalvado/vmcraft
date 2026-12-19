@@ -1784,3 +1784,44 @@ phase and cancelling on Ctrl+C; with the agent it prints how to follow the job. 
 window's Move to Another Host asks for a folder (`PickFor::MoveFolder`) and runs
 `vm.move` with the defaults; a moved VM's summary shows its state and `SUMMARY_MOVED`
 (Take Move Back, View VM Log).
+
+### Move in and compatibility (M7.4)
+
+The package header (`package::Header`) also carries a copy of the VM's spec (as JSON, so
+a newer spec still reads) and `Origin`: the old host's QEMU version, its processor's
+name and the newest QEMU that saved a snapshot's memory. Both are a preview for checking
+before unpacking; the move-in itself uses the bundle's own spec, verified by the
+manifest. `vm.move` fills them in (a flattened clone's spec without `base`). Older
+headers without them still read.
+
+`compat::check(host, spec, networks, facts)` gives one `Row` per need (item, state
+`ok`/`note`/`off`/`blocks`, detail): architecture (a QEMU for it), machine version
+(`Host::machine_blocker`, deprecated as a note), suspended state and snapshots with
+memory saved by a newer QEMU, firmware (`firmware::select`), TPM (swtpm), processor
+model (`host` from another processor is a note), clipboard (`Host::vdagent`), USB
+devices (`Host::usb_host`), shared folders (virtiofsd, 1.11+ for read-only), network
+speed (vhost-net on taps) and, for a VM here, each named network (present, with the mode
+its adapters expect). `vm.compatibility` (read-only) runs it for a `bundle`, or for a
+`package` through `move_in::describe`, which adds the template (and whether it is here),
+each network with what it becomes by default (or why the user must choose), and any copy
+of the VM already in the library.
+
+`vm.move-in` runs `move_in::plan` under the engine: the header read, the VM's id looked
+up in the library (a live copy refuses; a copy marked moved away is replaced only with
+`replace`), each network named by the header or the spec decided (`networks` gives
+`name=keep|create|disconnect|to:<network>`; left out: keep the one of that name when its
+mode matches, else create from the package's definition, else the user must choose) and
+tried against a copy of the registry, the template found in the library or planned to
+come along, and a linked clone whose template is neither refused. `Plan::run` (the job's
+work) extracts into a hidden `.moving-in-<uuid>` folder in the destination (removed
+however it ends) and opens the VM and template as bundles, `verify_files` included. Its
+last step, `Unpacked::finish`, checks the library again, makes the networks
+(`Networks::update`; a bridged network's host adapter missing here is dropped, so the
+default route's is used), rewrites the adapters of the VM's spec and every snapshot's
+spec, places the template (`<name>.vmcraft`, then `<name> 2`) and the VM (an old copy
+being replaced first steps aside to `.<folder>.replaced`, so the VM takes its folder,
+and is restored if placing fails), updates the library, and records the clone in its
+template's clone list. The result carries the compatibility rows, which networks were
+made, and warnings. Logs never travel; secrets stay in each host's keyring, so a VM
+moving back finds its own again. Report as SSD's Automatic is worked out at each start,
+so it follows this host's storage by itself.

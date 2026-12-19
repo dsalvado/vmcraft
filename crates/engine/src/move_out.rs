@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bundle::{Bundle, MovedAway, SPEC_FILE, SnapshotTree, snapshots::snapshot_folder};
-use package::{Header, Item, Part, Source};
+use package::{Header, Item, Origin, Part, Source};
 use serde_json::{Value, json};
 use spec::{BundlePath, Disk, VmSpec};
 use uuid::Uuid;
@@ -56,7 +56,10 @@ pub struct Plan {
 /// is where the package goes, `linked` what a linked clone does, and `library` and
 /// `networks` this host's. A suspended VM moves only when `discard_state` is set, and
 /// then its saved state is dropped here (another host's QEMU can't load it). The caller
-/// makes sure no process runs the VM. Errors are sentences for the user.
+/// makes sure no process runs the VM. `origin` describes this host (its QEMU and
+/// processor); the newest QEMU that saved a snapshot's memory is added here. Errors are
+/// sentences for the user.
+#[allow(clippy::too_many_arguments)]
 pub fn plan(
     bundle: &Bundle,
     folder: &Path,
@@ -65,6 +68,7 @@ pub fn plan(
     library: &Path,
     networks: &Path,
     qemu_img: Option<&Path>,
+    mut origin: Origin,
 ) -> Result<Plan, String> {
     let spec = bundle.spec().clone();
     if bundle.moved_away().map_err(|e| e.to_string())?.is_some() {
@@ -194,8 +198,14 @@ pub fn plan(
         }
     }
 
+    origin.memory_saved_by = tree
+        .snapshots()
+        .iter()
+        .filter(|snapshot| snapshot.memory)
+        .filter_map(|snapshot| snapshot.qemu)
+        .max();
     let destination = free_name(folder, &spec.name)?;
-    let header = Header::new(
+    let mut header = Header::new(
         Item {
             id: spec.id,
             name: spec.name.clone(),
@@ -204,6 +214,16 @@ pub fn plan(
         template_item,
         named.into_values().collect(),
     );
+    // The spec as the package holds it: a flattened clone's disks no longer name a
+    // template.
+    let mut described = spec.clone();
+    if !flatten.is_empty() || !rewritten.is_empty() {
+        for disk in &mut described.disks {
+            disk.base = None;
+        }
+    }
+    header.spec = Some(serde_json::to_value(&described).map_err(|e| e.to_string())?);
+    header.origin = Some(origin);
     Ok(Plan {
         root: bundle.root().to_owned(),
         name: spec.name,

@@ -88,7 +88,13 @@ fn varied() -> Vec<(Part, &'static str, Vec<u8>)> {
 #[test]
 fn a_package_unpacks_to_the_same_files() {
     let fixture = Fixture::new(&varied());
-    let header = Header::new(item("Debian"), Some(item("Base")), vec![network()]);
+    let mut header = Header::new(item("Debian"), Some(item("Base")), vec![network()]);
+    header.spec = Some(serde_json::json!({"name": "Debian", "future": true}));
+    header.origin = Some(Origin {
+        qemu: Some((11, 2)),
+        cpu: Some("Some CPU".into()),
+        memory_saved_by: Some((10, 1)),
+    });
     let mut written_progress = 0;
     let manifest = write(
         &fixture.package(),
@@ -117,6 +123,8 @@ fn a_package_unpacks_to_the_same_files() {
     assert_eq!(peeked.vm, header.vm);
     assert_eq!(peeked.template, header.template);
     assert_eq!(peeked.networks, header.networks);
+    assert_eq!(peeked.spec, header.spec);
+    assert_eq!(peeked.origin, header.origin);
     assert_eq!(peeked.files, 6);
     assert_eq!(peeked.bytes, total);
 
@@ -617,4 +625,12 @@ fn peek_reads_only_the_header() {
 
     fs::write(&package, b"junk").unwrap();
     assert!(matches!(peek(&package), Err(PackageError::Damaged(_))));
+}
+
+#[test]
+fn a_header_without_spec_or_origin_still_reads() {
+    let text = r#"{"format": 1, "vm": {"id": "00000000-0000-0000-0000-000000000007", "name": "Old", "arch": "x86_64"}, "files": 0, "bytes": 0}"#;
+    let header: Header = serde_json::from_str(text).unwrap();
+    assert_eq!(header.spec, None);
+    assert_eq!(header.origin, None);
 }

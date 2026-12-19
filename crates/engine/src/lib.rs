@@ -27,6 +27,7 @@ pub mod cloud_init;
 pub mod cmdline;
 #[cfg(unix)]
 pub mod commands;
+pub mod compat;
 pub mod connect;
 pub mod delete;
 pub mod disk;
@@ -42,6 +43,7 @@ pub mod jobs;
 pub mod launcher;
 pub mod library;
 pub mod linked;
+pub mod move_in;
 pub mod move_out;
 pub mod shares;
 pub mod snapshot;

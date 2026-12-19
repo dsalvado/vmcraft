@@ -66,6 +66,14 @@ pub struct Header {
     pub files: u32,
     /// Their size in total, in bytes.
     pub bytes: u64,
+    /// A copy of the VM's spec, so the other host can say whether it runs the VM before
+    /// unpacking it. Only a preview: the import uses the spec in the bundle, verified by
+    /// the manifest. Kept as JSON, so a spec from a newer version still reads as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<serde_json::Value>,
+    /// The host the package was made on, as far as the VM depends on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 impl Header {
@@ -78,8 +86,26 @@ impl Header {
             networks,
             files: 0,
             bytes: 0,
+            spec: None,
+            origin: None,
         }
     }
+}
+
+/// What the old host was, as far as the VM depends on it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    /// Its QEMU's version (major, minor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qemu: Option<(u32, u32)>,
+    /// Its processor's model name, as the OS gives it (such as `AMD Ryzen 7 7840U`): a
+    /// VM on the host's CPU model saw that processor's features.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<String>,
+    /// The newest QEMU that saved memory with one of the VM's snapshots, when one has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_saved_by: Option<(u32, u32)>,
 }
 
 /// A VM (or template) in a package.

@@ -7,10 +7,11 @@ use bundle::Bundle;
 use serde_json::{Map, Value, json};
 
 use super::vm::{ELSEWHERE, open_repaired, vm_id};
-use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params};
+use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params, always};
 use crate::Engine;
 use crate::jobs::Outcome;
 use crate::move_out::{Linked, plan};
+use crate::{compat, move_in};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
@@ -46,8 +47,63 @@ pub const ON_MOVED: &[&str] = &[
     "library.favorite",
 ];
 
+const MOVE_IN_PARAMS: &[ParamSpec] = &[
+    ParamSpec::required(
+        "package",
+        ParamKind::Path,
+        "The package (.vmcraftpkg) another host wrote with vm.move.",
+    ),
+    ParamSpec::optional(
+        "folder",
+        ParamKind::Path,
+        "The folder the VM goes to (made when missing); by default the folder new VMs go to.",
+    ),
+    ParamSpec::optional(
+        "networks",
+        ParamKind::Text { max_len: 4096 },
+        "What each network the VM's adapters name becomes here, as name=action pairs separated by commas: keep (the network of that name here), create (made here from the package's definition), to:<network> (another network here) or disconnect. A network left out keeps the one of its name here when it has the same mode, else is made from the package's definition; vm.compatibility with the package says what each becomes.",
+    ),
+    ParamSpec::with_default(
+        "replace",
+        ParamKind::Bool,
+        "false",
+        "When the VM moved away from here earlier and its old copy is still in the library: replace that copy (its folder is deleted, its passwords in the keyring kept). Without it, the move-in is refused.",
+    ),
+];
+
+const COMPATIBILITY_PARAMS: &[ParamSpec] = &[
+    ParamSpec::optional(
+        "bundle",
+        ParamKind::Path,
+        "A VM in the library: what this computer gives it.",
+    ),
+    ParamSpec::optional(
+        "package",
+        ParamKind::Path,
+        "A package to move in: described from its header, without unpacking it.",
+    ),
+];
+
 pub fn commands() -> Vec<Command> {
     vec![
+        Command {
+            id: "vm.move-in",
+            label: "Move In from Another Host",
+            description: "Moves in a VM another host wrote as a package (vm.move): unpacks it with every checksum verified, makes or maps the networks its adapters name, brings in its template when it came along (or uses the one here), and adds it to the library. MAC addresses travel unchanged. Runs as a job (job.list follows it); cancelled or failed, it leaves nothing behind. The result lists what this computer gives the VM, as vm.compatibility does.",
+            shortcut: None,
+            params: MOVE_IN_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(move_in),
+        },
+        Command {
+            id: "vm.compatibility",
+            label: "Compatibility",
+            description: "Says what this computer gives a VM, need by need (architecture, machine version, firmware, TPM, processor model, clipboard, USB devices, shared folders, network speed, networks, saved memory): ok, note, off (the VM runs without it) or blocks (it can't start), each with the reason. Give bundle for a VM here, or package for one to move in: then also its template, its networks and what each becomes here, and any copy of it already here.",
+            shortcut: None,
+            params: COMPATIBILITY_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(compatibility),
+        },
         Command {
             id: "vm.move",
             label: "Move to Another Host",
@@ -125,6 +181,11 @@ fn move_vm(engine: &mut Engine, params: &Params) -> Output {
         &engine.host.library,
         &engine.host.networks,
         engine.host.qemu_img.as_deref(),
+        package::Origin {
+            qemu: engine.host.qemu_version,
+            cpu: logging::host::Facts::read().cpu,
+            memory_saved_by: None,
+        },
     )
     .map_err(CommandError::Disabled)?;
     let package = plan.destination.clone();
@@ -155,4 +216,70 @@ fn move_back(_: &mut Engine, params: &Params) -> Output {
     bundle.clear_moved_away().map_err(CommandError::failed)?;
     log::info!("VM {}: the move was taken back", bundle.spec().name);
     Ok(json!({"moved_back": true, "package": moved.package}))
+}
+
+fn move_in(engine: &mut Engine, params: &Params) -> Output {
+    let package = params
+        .path("package")
+        .ok_or_else(|| CommandError::Failed("package is required".into()))?;
+    let folder = params
+        .path("folder")
+        .unwrap_or_else(|| engine.host.vm_folder.clone());
+    let actions = match params.text("networks") {
+        Some(text) => move_in::parse_actions(text)
+            .map_err(|why| CommandError::BadArguments(vec![format!("networks: {why}")]))?,
+        None => Default::default(),
+    };
+    let replace = params.flag("replace").unwrap_or(false);
+    let plan = move_in::plan(&engine.host, &package, &folder, actions, replace)
+        .map_err(CommandError::Disabled)?;
+    let label = format!("Moving in {}", plan.name());
+    let job = engine
+        .jobs()
+        .start(
+            "vm.move-in",
+            label,
+            None,
+            Box::new(move |ticket| {
+                let unpacked = plan.run(ticket)?;
+                Ok(Outcome::Finish(unpacked.finish()))
+            }),
+        )
+        .map_err(CommandError::Disabled)?;
+    Ok(json!({"job": job.id()}))
+}
+
+fn compatibility(engine: &mut Engine, params: &Params) -> Output {
+    match (params.path("bundle"), params.path("package")) {
+        (Some(path), None) => {
+            let bundle = Bundle::open(&path).map_err(CommandError::failed)?;
+            let spec = bundle.spec();
+            let networks =
+                net::Networks::load(&engine.host.networks).map_err(CommandError::failed)?;
+            let facts = compat::Facts {
+                origin_cpu: None,
+                memory_saved_by: bundle
+                    .snapshots()
+                    .map_err(CommandError::failed)?
+                    .snapshots()
+                    .iter()
+                    .filter(|s| s.memory)
+                    .filter_map(|s| s.qemu)
+                    .max(),
+                suspended_by: bundle
+                    .suspended()
+                    .map_err(CommandError::failed)?
+                    .map(|info| info.qemu),
+                read_only_shares: move_in::read_only_shares(&engine.host, spec),
+            };
+            let rows = compat::check(&engine.host, spec, Some(&networks), &facts);
+            Ok(json!({"starts": compat::starts(&rows), "rows": rows}))
+        }
+        (None, Some(package)) => {
+            move_in::describe(&engine.host, &package).map_err(CommandError::Disabled)
+        }
+        _ => Err(CommandError::BadArguments(vec![
+            "give bundle or package, not both".into(),
+        ])),
+    }
 }

@@ -332,7 +332,16 @@ fn a_linked_clone_moves_flattened_or_with_its_template() {
     let flat = lab.move_vm(&clone, json!({}));
     assert_eq!(flat["flattened"], 1);
     let package = PathBuf::from(flat["package"].as_str().unwrap());
-    assert!(package::peek(&package).unwrap().template.is_none());
+    let header = package::peek(&package).unwrap();
+    assert!(header.template.is_none());
+    assert!(
+        header.spec.unwrap()["disks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d.get("base").is_none()),
+        "the header describes the flattened VM"
+    );
     let (_, staging) = lab.unpack(&package);
     let moved = Bundle::open(&staging.join("vm")).unwrap();
     assert!(moved.spec().disks.iter().all(|d| d.base.is_none()));
@@ -379,4 +388,375 @@ fn a_linked_clone_moves_flattened_or_with_its_template() {
     template.verify_files().unwrap();
     let moved = Bundle::open(&staging.join("vm")).unwrap();
     assert!(moved.spec().disks[0].base.is_some());
+
+    // Both packages move into another library. The flattened one stands alone; the
+    // other brings its template, which records its clone, and reads the same data.
+    let mut here = Lab::real();
+    here.run("network.create", json!({"name": "office", "mode": "nat"}))
+        .unwrap();
+    let flat_in = here
+        .move_in(&PathBuf::from(flat["package"].as_str().unwrap()), json!({}))
+        .unwrap();
+    let flat_vm = Bundle::open(Path::new(flat_in["bundle"].as_str().unwrap())).unwrap();
+    flat_vm.verify_files().unwrap();
+    assert_eq!(flat_in["template"], Value::Null);
+    let here_library = here.engine.host.library.clone();
+    let flat_chain = full_chains(&flat_vm, &here_library).unwrap()[0].clone();
+    for (slot, pattern) in [(0, 0x11), (1, 0x22), (2, 0x33)] {
+        assert!(reads(&flat_chain, slot, pattern), "flattened, slot {slot}");
+    }
+    here.run("vm.delete", json!({"bundle": flat_vm.root()}))
+        .unwrap();
+
+    let linked_in = here.move_in(&package, json!({})).unwrap();
+    assert_eq!(linked_in["template_added"], true);
+    let linked_vm = Bundle::open(Path::new(linked_in["bundle"].as_str().unwrap())).unwrap();
+    linked_vm.verify_files().unwrap();
+    let linked_chain = full_chains(&linked_vm, &here_library).unwrap()[0].clone();
+    for (slot, pattern) in [(0, 0x11), (1, 0x22), (2, 0x33)] {
+        assert!(reads(&linked_chain, slot, pattern), "linked, slot {slot}");
+    }
+    let template_here = Bundle::open(Path::new(linked_in["template"].as_str().unwrap())).unwrap();
+    let (clones, _) = engine::linked::live_clones(&template_here, &here_library).unwrap();
+    assert_eq!(clones.len(), 1, "the template knows its clone");
+    let refused = here
+        .run("vm.delete", json!({"bundle": template_here.root()}))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("linked clone"), "{refused}");
+    assert!(
+        linked_in["warnings"].as_array().unwrap().is_empty(),
+        "{linked_in}"
+    );
+
+    // Again, with the template here already: it is used, not brought in twice.
+    here.run("vm.delete", json!({"bundle": linked_vm.root()}))
+        .unwrap();
+    let again = here.move_in(&package, json!({})).unwrap();
+    assert_eq!(again["template_added"], false);
+    assert_eq!(again["template"], linked_in["template"]);
+    let again_vm = Bundle::open(Path::new(again["bundle"].as_str().unwrap())).unwrap();
+    let again_chain = full_chains(&again_vm, &here_library).unwrap()[0].clone();
+    assert!(reads(&again_chain, 2, 0x33));
+    here.nothing_left(&here.dir.path().join("vms"));
+}
+
+/// A VM's adapters are pointed at their networks here in its snapshots too.
+#[test]
+#[ignore = "needs qemu-img; run with --ignored"]
+fn snapshots_follow_the_network_mapping() {
+    let mut there = Lab::real();
+    there
+        .run(
+            "network.create",
+            json!({"name": "lab", "mode": "host-only"}),
+        )
+        .unwrap();
+    let vm = there.create("Snapped", 1);
+    there
+        .run("vm.network", json!({"bundle": vm, "network": "lab"}))
+        .unwrap();
+    there.run("vm.snapshot", json!({"bundle": vm})).unwrap();
+    let moved = there.move_vm(&vm, json!({}));
+    let package = PathBuf::from(moved["package"].as_str().unwrap());
+
+    let mut here = Lab::real();
+    here.run("network.create", json!({"name": "office", "mode": "nat"}))
+        .unwrap();
+    let result = here
+        .move_in(&package, json!({"networks": "lab=to:office"}))
+        .unwrap();
+    let bundle = Bundle::open(Path::new(result["bundle"].as_str().unwrap())).unwrap();
+    bundle.verify_files().unwrap();
+    let office = json!({"mode": "nat-network", "network": "office"});
+    assert_eq!(json!(bundle.spec().nics[0].network), office);
+    let tree = bundle.snapshots().unwrap();
+    let frozen = bundle.snapshot_spec(tree.snapshots()[0].id).unwrap();
+    assert_eq!(json!(frozen.nics[0].network), office, "the snapshot's too");
+}
+
+impl Lab {
+    /// Waits for job `id` and settles it.
+    fn settle(&mut self, id: u64) -> State {
+        let job = self.engine.jobs().get(id).unwrap();
+        let until = Instant::now() + Duration::from_secs(120);
+        while matches!(job.state(), State::Running { .. }) {
+            assert!(Instant::now() < until, "the job took too long");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.engine.settle_jobs();
+        self.engine.jobs().get(id).unwrap().state()
+    }
+
+    /// Moves `package` in with `extra` arguments and returns the job's result.
+    fn move_in(&mut self, package: &Path, extra: Value) -> Result<Value, String> {
+        let mut arguments = json!({"package": package, "folder": self.dir.path().join("vms")});
+        arguments.as_object_mut().unwrap().extend(args(extra));
+        let started = self
+            .run("vm.move-in", arguments)
+            .map_err(|e| e.to_string())?;
+        match self.settle(started["job"].as_u64().unwrap()) {
+            State::Done(result) => Ok(result),
+            State::Failed(why) => Err(why),
+            other => panic!("the move-in ended {other:?}"),
+        }
+    }
+
+    fn library_ids(&self) -> Vec<String> {
+        let listed = self
+            .registry
+            .run(
+                &mut Engine::new(self.engine.host.clone()),
+                "library.list",
+                &Map::new(),
+            )
+            .unwrap();
+        listed["vms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|vm| vm["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// No folder in `folder` is a staging folder left behind.
+    fn nothing_left(&self, folder: &Path) {
+        let Ok(entries) = fs::read_dir(folder) else {
+            return;
+        };
+        for entry in entries {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.starts_with(".moving-in"), "{name} was left behind");
+        }
+    }
+}
+
+/// A VM on a host-only network, moved out of one library and into another: the network
+/// is made there from the package's definition, and the VM keeps its MAC address.
+#[test]
+fn a_moved_vm_moves_into_another_library_with_its_network() {
+    let mut there = Lab::offline();
+    there
+        .run(
+            "network.create",
+            json!({"name": "lab", "mode": "host-only"}),
+        )
+        .unwrap();
+    let vm = there.create("Web Server", 0);
+    there
+        .run("vm.network", json!({"bundle": vm, "network": "lab"}))
+        .unwrap();
+    let spec = Bundle::open(&vm).unwrap().spec().clone();
+    let moved = there.move_vm(&vm, json!({}));
+    let package = PathBuf::from(moved["package"].as_str().unwrap());
+
+    let mut here = Lab::offline();
+    let described = here
+        .run("vm.compatibility", json!({"package": package}))
+        .unwrap();
+    assert_eq!(described["vm"]["name"], "Web Server");
+    assert_eq!(described["vm"]["id"], json!(spec.id));
+    assert_eq!(described["networks"][0]["name"], "lab");
+    assert_eq!(described["networks"][0]["mode"], "host-only");
+    assert_eq!(described["networks"][0]["here"], Value::Null);
+    assert_eq!(described["networks"][0]["default"], "create");
+    assert_eq!(described["origin"]["qemu"], "8.2");
+    assert_eq!(described["already_here"], Value::Null);
+    // This test host has no QEMU at all: the summary says so before anything moves.
+    assert_eq!(described["starts"], false);
+    assert!(
+        described["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["item"] == "Architecture" && row["state"] == "blocks")
+    );
+
+    let result = here.move_in(&package, json!({})).unwrap();
+    let bundle = PathBuf::from(result["bundle"].as_str().unwrap());
+    assert_eq!(bundle, here.dir.path().join("vms/Web Server.vmcraft"));
+    assert_eq!(result["created_networks"], json!(["lab"]));
+    let arrived = Bundle::open(&bundle).unwrap();
+    assert_eq!(arrived.spec(), &spec, "the spec travels unchanged");
+    assert!(!bundle::is_moved_away(&bundle));
+    assert_eq!(here.library_ids(), [spec.id.to_string()]);
+    let networks = here.run("network.list", json!({})).unwrap();
+    assert_eq!(networks["networks"][0]["name"], "lab");
+    assert_eq!(networks["networks"][0]["mode"], "host-only");
+    here.nothing_left(&here.dir.path().join("vms"));
+
+    // Moved in twice: the copy here is live, so the second is refused.
+    let refused = here.move_in(&package, json!({})).unwrap_err();
+    assert!(refused.contains("in the library already"), "{refused}");
+
+    // The package still describes itself from either library, as described from here.
+    let again = here
+        .run("vm.compatibility", json!({"package": package}))
+        .unwrap();
+    assert_eq!(again["already_here"]["moved_away"], false);
+    assert_eq!(again["networks"][0]["default"], "keep");
+}
+
+/// A network here with another mode must be chosen for: mapped to another network, or
+/// the adapters disconnected. (Snapshots' adapters: the linked clone's real test.)
+#[test]
+fn networks_are_mapped_or_disconnected_as_asked() {
+    let mut there = Lab::offline();
+    there
+        .run(
+            "network.create",
+            json!({"name": "lab", "mode": "host-only"}),
+        )
+        .unwrap();
+    let vm = there.create("Db", 0);
+    there
+        .run("vm.network", json!({"bundle": vm, "network": "lab"}))
+        .unwrap();
+    let moved = there.move_vm(&vm, json!({}));
+    let package = PathBuf::from(moved["package"].as_str().unwrap());
+
+    let mut here = Lab::offline();
+    here.run("network.create", json!({"name": "lab", "mode": "private"}))
+        .unwrap();
+    here.run("network.create", json!({"name": "office", "mode": "nat"}))
+        .unwrap();
+    let described = here
+        .run("vm.compatibility", json!({"package": package}))
+        .unwrap();
+    assert_eq!(described["networks"][0]["default"], Value::Null);
+    assert!(
+        described["networks"][0]["problem"]
+            .as_str()
+            .unwrap()
+            .contains("private here")
+    );
+    let refused = here.move_in(&package, json!({})).unwrap_err();
+    assert!(refused.contains("private here"), "{refused}");
+    let refused = here
+        .move_in(&package, json!({"networks": "lab=create"}))
+        .unwrap_err();
+    assert!(refused.contains("is here already"), "{refused}");
+    let refused = here
+        .move_in(&package, json!({"networks": "elsewhere=disconnect"}))
+        .unwrap_err();
+    assert!(refused.contains("named elsewhere"), "{refused}");
+
+    let result = here
+        .move_in(&package, json!({"networks": "lab=to:office"}))
+        .unwrap();
+    let bundle = Bundle::open(Path::new(result["bundle"].as_str().unwrap())).unwrap();
+    let office = json!({"mode": "nat-network", "network": "office"});
+    assert_eq!(json!(bundle.spec().nics[0].network), office);
+    bundle.verify_files().unwrap();
+    assert_eq!(result["created_networks"], json!([]));
+    here.run("vm.delete", json!({"bundle": bundle.root()}))
+        .unwrap();
+
+    let result = here
+        .move_in(&package, json!({"networks": "lab=disconnect"}))
+        .unwrap();
+    let bundle = Bundle::open(Path::new(result["bundle"].as_str().unwrap())).unwrap();
+    assert_eq!(
+        json!(bundle.spec().nics[0].network),
+        json!({"mode": "disconnected"})
+    );
+}
+
+/// Moving a VM back to the host it left: its old copy, marked moved away, is replaced
+/// only when asked, and takes the old folder's place.
+#[test]
+fn a_vm_moving_back_replaces_its_old_copy_when_asked() {
+    let mut lab = Lab::offline();
+    let vm = lab.create("Round Trip", 0);
+    let id = Bundle::open(&vm).unwrap().spec().id;
+    let moved = lab.move_vm(&vm, json!({}));
+    let package = PathBuf::from(moved["package"].as_str().unwrap());
+    assert!(bundle::is_moved_away(&vm));
+
+    let described = lab
+        .run("vm.compatibility", json!({"package": package}))
+        .unwrap();
+    assert_eq!(described["already_here"]["moved_away"], true);
+    let refused = lab
+        .run(
+            "vm.move-in",
+            json!({"package": package, "folder": lab.dir.path()}),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("moved away from here earlier"),
+        "{refused}"
+    );
+
+    let folder = lab.dir.path().to_owned();
+    let mut arguments = json!({"package": package, "folder": folder, "replace": true});
+    let started = lab.run("vm.move-in", arguments.take()).unwrap();
+    let State::Done(result) = lab.settle(started["job"].as_u64().unwrap()) else {
+        panic!("the move-in failed");
+    };
+    assert_eq!(PathBuf::from(result["bundle"].as_str().unwrap()), vm);
+    assert_eq!(PathBuf::from(result["replaced"].as_str().unwrap()), vm);
+    assert!(
+        !bundle::is_moved_away(&vm),
+        "the copy that came back isn't marked"
+    );
+    assert_eq!(lab.library_ids(), [id.to_string()]);
+    assert!(fs::read_dir(&folder).unwrap().all(|e| {
+        !e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".replaced")
+    }));
+    lab.nothing_left(&folder);
+}
+
+/// A damaged package is found out before anything is placed, and a cancelled move-in
+/// leaves nothing either.
+#[test]
+fn a_damaged_or_cancelled_move_in_leaves_nothing() {
+    let mut there = Lab::offline();
+    let vm = there.create("Fragile", 0);
+    let moved = there.move_vm(&vm, json!({}));
+    let package = PathBuf::from(moved["package"].as_str().unwrap());
+
+    // One byte changed in the VM's spec, inside the archive.
+    let mut bytes = fs::read(&package).unwrap();
+    let at = bytes
+        .windows(b"Fragile".len())
+        .rposition(|w| w == b"Fragile")
+        .expect("the last time the name appears is in the bundle's spec");
+    bytes[at] = b'f';
+    let damaged = there.away.join("damaged.vmcraftpkg");
+    fs::write(&damaged, bytes).unwrap();
+
+    let mut here = Lab::offline();
+    let why = here.move_in(&damaged, json!({})).unwrap_err();
+    assert!(why.contains("damaged") || why.contains("checksum"), "{why}");
+    here.nothing_left(&here.dir.path().join("vms"));
+    assert!(here.library_ids().is_empty());
+
+    let folder = here.dir.path().join("vms");
+    let started = here
+        .run("vm.move-in", json!({"package": package, "folder": folder}))
+        .unwrap();
+    let id = started["job"].as_u64().unwrap();
+    here.run("job.cancel", json!({"id": id})).unwrap();
+    here.settle(id);
+    // A cancelled job says so at once; its thread then removes what it unpacked.
+    let until = Instant::now() + Duration::from_secs(30);
+    while !here.engine.jobs().idle() {
+        assert!(Instant::now() < until, "the cancelled move-in didn't stop");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    here.nothing_left(&folder);
+    assert!(
+        fs::read_dir(&folder).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".vmcraft"))
+            || here.library_ids().len() == 1,
+        "either cancelled in time, or moved in whole"
+    );
 }
