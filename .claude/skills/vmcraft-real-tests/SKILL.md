@@ -42,6 +42,20 @@ cargo test --workspace --no-fail-fast -- --ignored --skip freebsd 2>&1 \
 
 One test: `cargo test -p engine --test <file> <name> -- --ignored --nocapture`.
 
+## Two QEMU versions
+
+Run the usual run twice: once with the system's QEMU (Ubuntu 24.04's 8.2, the oldest
+supported) and once with a newer release built by `packaging/build-qemu.sh` into a
+folder of its own, put first on the `PATH`:
+
+```bash
+PATH="$HOME/opt/qemu-11.2.0/bin:$PATH" VMCRAFT_TEST_...=... cargo test --workspace ...
+```
+
+Check `qemu-system-x86_64 --version` with the same `PATH` first, and report both sums.
+CI does the same (`qemu (system)` and `qemu (11.2.0)`). Never install the newer QEMU
+system-wide.
+
 ## Never
 
 - Never write the user's real library (`~/.local/share/<app>/library.json`), config,

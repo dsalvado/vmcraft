@@ -45,7 +45,9 @@ pub enum LaunchError {
     MissingProgram(&'static str),
     #[error("no UEFI firmware{} is installed for this VM", if *.secure_boot { " with Secure Boot and Microsoft's keys" } else { "" })]
     NoFirmware { secure_boot: bool },
-    #[error("this VM needs QEMU {needs} or newer, but QEMU {has} is installed")]
+    #[error(
+        "this VM has machine version {needs}, newer than this computer's QEMU ({has}): start it on a computer with QEMU {needs} or newer"
+    )]
     QemuTooOld { needs: String, has: String },
     #[error("the VM is already running")]
     AlreadyRunning,
@@ -194,6 +196,9 @@ pub struct RunningVm {
     /// The Hyper-V enlightenment set it started with ([`cmdline::HYPERV_SET`]), which
     /// a saved state records.
     hyperv: u32,
+    /// The version of the QEMU it runs on, which a snapshot with memory records: an
+    /// older QEMU can't load the memory.
+    qemu_version: Option<(u32, u32)>,
     /// How QEMU does each disk's I/O, by disk id: a snapshot's overlay gets the same.
     disk_io: Vec<(String, cmdline::DiskIo)>,
     /// The adapters whose cable is pulled out ([`RunningVm::set_link`]), by id.
@@ -532,6 +537,8 @@ fn launch(
         switch_dir: host.switch_dir(),
         qemu_version: host.qemu_version,
         dbus_display: host.dbus_display,
+        vdagent: host.vdagent,
+        monitor_objects: host.monitor_objects,
         audio: host.audio,
         accel,
         host_virtualization: facts.virtualization,
@@ -644,6 +651,7 @@ fn launch(
         usb: Vec::new(),
         accel,
         hyperv,
+        qemu_version: host.qemu_version,
         disk_io: spec
             .disks
             .iter()
@@ -1082,6 +1090,11 @@ impl RunningVm {
     /// state saved now records it.
     pub fn hyperv(&self) -> u32 {
         self.hyperv
+    }
+
+    /// The version of the QEMU the VM runs on, when it is known.
+    pub fn qemu_version(&self) -> Option<(u32, u32)> {
+        self.qemu_version
     }
 
     /// How QEMU does disk `id`'s I/O ([`cmdline::DiskIo`]).

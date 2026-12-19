@@ -28,6 +28,7 @@ fn snapshot(n: u8, parent: Option<u8>, memory: bool) -> Snapshot {
         memory,
         devices: 2,
         hyperv: 1,
+        qemu: None,
     }
 }
 

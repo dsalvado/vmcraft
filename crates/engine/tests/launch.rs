@@ -305,6 +305,7 @@ fn a_vm_with_a_snapshot_runs_on_the_chain_vmcraft_gives() {
         memory: false,
         devices: engine::cmdline::DEVICE_LAYOUT,
         hyperv: 1,
+        qemu: None,
     })
     .unwrap();
     bundle.save_snapshots(&tree).unwrap();
@@ -563,7 +564,18 @@ fn reverting_to_a_snapshot_with_memory_brings_the_memory_back() {
     std::thread::sleep(Duration::from_millis(500));
     vm.power_off().unwrap();
 
-    let reverted = engine::snapshot::revert(&mut bundle, qemu_img, taken.snapshot.id).unwrap();
+    // The QEMU that saved the memory is recorded: an older one doesn't load it, and
+    // the VM is left shut down at the snapshot's disks.
+    assert_eq!(taken.snapshot.qemu, host.qemu_version);
+    let reverted =
+        engine::snapshot::revert(&mut bundle, qemu_img, taken.snapshot.id, Some((1, 0))).unwrap();
+    assert_eq!(reverted.memory, None);
+    assert_eq!(reverted.memory_saved_by_newer, host.qemu_version);
+
+    let reverted =
+        engine::snapshot::revert(&mut bundle, qemu_img, taken.snapshot.id, host.qemu_version)
+            .unwrap();
+    assert_eq!(reverted.memory_saved_by_newer, None);
     let memory = reverted.memory.expect("the snapshot saved memory");
     assert_eq!(reverted.snapshot.hyperv, engine::cmdline::HYPERV_SET);
     let hyperv = reverted.snapshot.hyperv;
@@ -575,7 +587,8 @@ fn reverting_to_a_snapshot_with_memory_brings_the_memory_back() {
 
     // The snapshot's memory stays, for the next revert.
     assert!(memory.exists());
-    let reverted = engine::snapshot::revert(&mut bundle, qemu_img, taken.snapshot.id).unwrap();
+    let reverted =
+        engine::snapshot::revert(&mut bundle, qemu_img, taken.snapshot.id, None).unwrap();
     let memory = reverted.memory.unwrap();
     let mut vm = launcher::start_from_state(&bundle, &host, &memory, hyperv).unwrap();
     assert!(dump(&mut vm, "again.bin") == at_snapshot);

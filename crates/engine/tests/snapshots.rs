@@ -264,9 +264,6 @@ fn running_setup(dir: &TempDir, qemu_version: Option<(u32, u32)>) -> (Registry, 
     host.runtime_root = dir.path().join("run");
     host.library = dir.path().join("library.json");
     host.networks = dir.path().join("networks.json");
-    if qemu_version.is_some() {
-        host.qemu_version = qemu_version;
-    }
     let mut engine = Engine::new(host);
     let created = registry
         .run(
@@ -280,6 +277,11 @@ fn running_setup(dir: &TempDir, qemu_version: Option<(u32, u32)>) -> (Registry, 
     registry
         .run(&mut engine, "vm.power-on", &args(json!({"bundle": bundle})))
         .unwrap();
+    // The VM runs on this host's QEMU; the engine then takes it for the version asked,
+    // as if it were older, for what it allows a running VM.
+    if qemu_version.is_some() {
+        engine.host.qemu_version = qemu_version;
+    }
     (registry, engine, bundle)
 }
 
@@ -430,6 +432,7 @@ fn an_interrupted_snapshot_is_undone_by_check_files() {
         memory: false,
         devices: 2,
         hyperv: 1,
+        qemu: None,
     })
     .unwrap();
     bundle.save_snapshots(&tree).unwrap();

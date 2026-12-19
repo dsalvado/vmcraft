@@ -209,8 +209,13 @@ fn revert_inner(engine: &mut Engine, params: &Params, target: Uuid) -> Output {
         vm.power_off().map_err(CommandError::failed)?;
     }
     let kept = Kept::of(bundle.spec());
-    let reverted = revert(&mut bundle, engine.host.qemu_img.as_deref(), target)
-        .map_err(CommandError::failed)?;
+    let reverted = revert(
+        &mut bundle,
+        engine.host.qemu_img.as_deref(),
+        target,
+        engine.host.qemu_version,
+    )
+    .map_err(CommandError::failed)?;
     // The description, the guest tools reminder and the options are about the VM, not
     // settings of its hardware: the current ones stay.
     let mut after = Bundle::open(bundle.root()).map_err(CommandError::failed)?;
@@ -232,6 +237,21 @@ fn revert_inner(engine: &mut Engine, params: &Params, target: Uuid) -> Output {
         object.insert(
             "warning".into(),
             json!("Reverted, but the snapshot's memory was saved by an earlier vmcraft whose virtual hardware differs, so the VM is shut down."),
+        );
+    }
+    if let Some(saved) = reverted.memory_saved_by_newer
+        && let Some(object) = result.as_object_mut()
+    {
+        let has = engine
+            .host
+            .qemu_version
+            .map_or_else(|| "?".to_owned(), crate::host::version_text);
+        object.insert(
+            "warning".into(),
+            json!(format!(
+                "Reverted, but the snapshot's memory was saved by QEMU {}, newer than this computer's QEMU ({has}), so the VM is shut down.",
+                crate::host::version_text(saved)
+            )),
         );
     }
     if let Some(memory) = reverted.memory {

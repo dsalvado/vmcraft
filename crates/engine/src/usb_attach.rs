@@ -97,6 +97,11 @@ pub fn attach(engine: &mut Engine, id: &Uuid, port: &str) -> Result<AttachedUsb,
         }
         None => {}
     }
+    if !engine.host.usb_host {
+        return Err(
+            "This computer's QEMU was built without host USB support (its usb-host device needs libusb), so USB devices can't be connected to VMs. Distributions' QEMU packages have it.".into(),
+        );
+    }
     let device = usb::at(&engine.host.sysfs, port)
         .ok_or_else(|| format!("There's no USB device a VM can be given at port {port}."))?;
     let opened =

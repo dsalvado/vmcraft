@@ -791,6 +791,27 @@ suspend records and snapshots with memory store it (`hyperv`; records from befor
 set 1), and a resume or a revert with memory starts QEMU with the saved set, so the
 guest's saved state always meets the enlightenments it ran with.
 
+QEMU versions (QEMU.1): vmcraft supports QEMU 8.2 and newer (`host::OLDEST_QEMU`).
+`Host::detect` reads the q35 machine versions QEMU offers from `-machine help`
+(`host::parse_machine_versions`: numbered ones from 8.2 on, newest first, and those
+marked deprecated), which `host.info` lists. `vm.create` takes `machine-version` (one
+of them; this QEMU's newest without it), the Custom wizard's Compatibility choice.
+A newer QEMU runs older machine versions, never the reverse: `Host::machine_blocker`
+and `commands::vm::qemu_blocker` (machine version, then a suspended state's QEMU)
+disable Power On with the reason, `vm.info`'s `machine_note` gives it or says the
+machine version is deprecated, and the launcher still refuses at start
+(`LaunchError::QemuTooOld`). `RunningVm` keeps the version of the QEMU it runs on;
+snapshots with memory record it (`qemu`, absent before), and `snapshot::revert` given
+the host's version leaves the VM shut down (`Reverted::memory_saved_by_newer`) when the
+memory came from a newer QEMU. `packaging/build-qemu.sh` builds a newer QEMU into a
+folder of its own for testing; CI runs the real tests with each. Detection also reads
+what a given QEMU build has: `Host::vdagent` (`-chardev help` lists `qemu-vdagent`,
+built only with spice-protocol's headers; without it VMs start without clipboard
+sharing) and `Host::monitor_objects` (`-object help` lists `monitor-qmp`: QEMU 11.x
+deprecates `-mon`, so monitors are made as objects where QEMU has them, `-mon` before)
+and `Host::usb_host` (`-device help` lists `usb-host`, built only with libusb inside
+QEMU; without it connecting a USB device says so instead of failing in QEMU).
+
 Import opens each source file with `O_NOFOLLOW` and re-checks it is a regular file, so
 a file swapped for a link after `verify_files` can't redirect the copy. (Windows hosts
 will need `FILE_FLAG_OPEN_REPARSE_POINT` in v1.1.) At launch, QEMU opens the disks

@@ -32,17 +32,40 @@ jobs:
           tool: cargo-deny
       - run: cargo xtask ci
 
-  # Tests marked #[ignore] because they need a real QEMU.
+  # Tests marked #[ignore] because they need a real QEMU: once with Ubuntu 24.04's
+  # (8.2, the oldest vmcraft supports) and once with a newer release built from
+  # source (packaging/build-qemu.sh), first on the PATH.
   qemu:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        qemu: [system, 11.2.0]
+    name: qemu (${{ matrix.qemu }})
     steps:
       # The runner's preinstalled SDKs leave too little disk for the craft-libs build.
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - uses: actions/checkout@v4
       # iproute2 and nftables for the network helper's namespace test; polkitd so it
       # can ask polkit (D-Bus activated); gnome-keyring and dbus for the keyring test,
-      # which runs its own private session; ssh for the cloud image test.
+      # which runs its own private session; ssh for the cloud image test. The system's
+      # QEMU stays for the newer build too: its firmware (OVMF) and swtpm are shared.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils swtpm ovmf iproute2 nftables polkitd gnome-keyring dbus openssh-client
+      - if: matrix.qemu != 'system'
+        id: qemu-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/qemu-${{ matrix.qemu }}
+          key: qemu-${{ matrix.qemu }}-${{ hashFiles('packaging/build-qemu.sh') }}
+      - if: matrix.qemu != 'system' && steps.qemu-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev liburing-dev libcap-ng-dev libseccomp-dev flex bison libpipewire-0.3-dev libgbm-dev libepoxy-dev libzstd-dev libgnutls28-dev libspice-protocol-dev libusb-1.0-0-dev gnupg xz-utils
+          packaging/build-qemu.sh "${{ matrix.qemu }}" "$RUNNER_TEMP/qemu-${{ matrix.qemu }}"
+      - if: matrix.qemu != 'system'
+        run: |
+          sudo apt-get install -y --no-install-recommends libslirp0 liburing2 libpipewire-0.3-0t64 libgnutls30t64 libusb-1.0-0
+          echo "$RUNNER_TEMP/qemu-${{ matrix.qemu }}/bin" >> "$GITHUB_PATH"
+      - run: qemu-system-x86_64 --version && qemu-img --version
       # A Debian cloud image for the cloud-init test, checked against Debian's sums and
       # cached until Debian publishes a new one.
       - run: mkdir -p "$RUNNER_TEMP/cloud" && curl -sfL -o cloud-image.sums https://cloud.debian.org/images/cloud/bookworm/latest/SHA512SUMS
@@ -76,7 +99,7 @@ jobs:
       - run: |
           bin=$(cargo test -p engine --test bridged --locked --no-run --message-format=json \
             | jq -r 'select(.executable != null and .target.name == "bridged") | .executable')
-          sudo "$bin" --exact a_bridged_vm_reaches_the_network_through_its_macvtap --ignored --nocapture
+          sudo env PATH="$PATH" "$bin" --exact a_bridged_vm_reaches_the_network_through_its_macvtap --ignored --nocapture
 
   secrets:
     runs-on: ubuntu-24.04

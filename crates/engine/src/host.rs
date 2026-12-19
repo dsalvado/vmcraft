@@ -17,10 +17,25 @@ pub struct Host {
     pub qemu_img: Option<PathBuf>,
     /// The installed QEMU's version, used to pin new VMs' machine version.
     pub qemu_version: Option<(u32, u32)>,
+    /// The q35 machine versions this QEMU offers from [`OLDEST_QEMU`] on, newest
+    /// first: what a new VM can be made compatible with ([`Host::machine_choices`]).
+    pub machine_versions: Vec<(u32, u32)>,
+    /// The machine versions QEMU marks deprecated: they still run, but a later QEMU
+    /// drops them (QEMU removes a machine version about six years after its release).
+    pub deprecated_machines: Vec<(u32, u32)>,
     /// Whether QEMU has its D-Bus display (`-display dbus`), which the console uses. On
     /// Debian and Ubuntu it comes in `qemu-system-modules-opengl`; without it VMs run
     /// headless.
     pub dbus_display: bool,
+    /// Whether QEMU has its clipboard agent (the `qemu-vdagent` chardev, built only
+    /// with spice-protocol's headers): without it VMs run without clipboard sharing.
+    pub vdagent: bool,
+    /// Whether QEMU makes monitors as objects (`-object monitor-qmp`, QEMU 11.x), which
+    /// replace the deprecated `-mon`.
+    pub monitor_objects: bool,
+    /// Whether QEMU can pass host USB devices through (its `usb-host` device, built
+    /// only with libusb): without it, USB devices can't be connected to VMs.
+    pub usb_host: bool,
     /// Whether QEMU can do disk I/O with io_uring ([`has_io_uring`]); else it uses its
     /// thread pool.
     pub io_uring: bool,
@@ -111,9 +126,18 @@ impl Host {
     /// Looks at this host.
     pub fn detect() -> Self {
         let qemu_x86_64 = find_program("qemu-system-x86_64");
+        let machines = qemu_x86_64
+            .as_deref()
+            .map(machine_versions)
+            .unwrap_or_default();
         Self {
             qemu_version: qemu_x86_64.as_deref().and_then(qemu_version),
+            machine_versions: machines.0,
+            deprecated_machines: machines.1,
             dbus_display: qemu_x86_64.as_deref().is_some_and(has_dbus_display),
+            vdagent: qemu_x86_64.as_deref().is_some_and(has_vdagent),
+            monitor_objects: qemu_x86_64.as_deref().is_some_and(has_monitor_objects),
+            usb_host: qemu_x86_64.as_deref().is_some_and(has_usb_host),
             io_uring: find_program("qemu-img")
                 .as_deref()
                 .is_some_and(has_io_uring),
@@ -205,7 +229,12 @@ impl Host {
             qemu_aarch64: None,
             qemu_img: None,
             qemu_version: None,
+            machine_versions: Vec::new(),
+            deprecated_machines: Vec::new(),
             dbus_display: false,
+            vdagent: false,
+            monitor_objects: false,
+            usb_host: false,
             io_uring: false,
             audio: Audio::None,
             swtpm: None,
@@ -372,6 +401,145 @@ fn is_executable(path: &Path) -> bool {
 pub fn qemu_version(program: &Path) -> Option<(u32, u32)> {
     let output = Command::new(program).arg("--version").output().ok()?;
     parse_qemu_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// The oldest QEMU vmcraft supports (Ubuntu 24.04's), and so the oldest machine version
+/// a new VM can be made with.
+pub const OLDEST_QEMU: (u32, u32) = (8, 2);
+
+/// QEMU or machine versions as (major, minor).
+pub type Versions = Vec<(u32, u32)>;
+
+/// The q35 machine versions `program` offers (`-machine help`), from [`OLDEST_QEMU`]
+/// on, newest first, and those of them it marks deprecated.
+pub fn machine_versions(program: &Path) -> (Versions, Versions) {
+    Command::new(program)
+        .args(["-machine", "help"])
+        .output()
+        .map(|output| parse_machine_versions(&String::from_utf8_lossy(&output.stdout)))
+        .unwrap_or_default()
+}
+
+/// The numbered `pc-q35-<major>.<minor>` machines in `-machine help`'s text, from
+/// [`OLDEST_QEMU`] on, newest first, and those marked `(deprecated)`. Distribution
+/// names (`pc-q35-noble`) and three-part versions are left out.
+pub fn parse_machine_versions(text: &str) -> (Versions, Versions) {
+    let mut versions = Vec::new();
+    let mut deprecated = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let Some(version) = words
+            .next()
+            .and_then(|name| name.strip_prefix("pc-q35-"))
+            .and_then(parse_version_text)
+            .filter(|version| *version >= OLDEST_QEMU)
+        else {
+            continue;
+        };
+        if !versions.contains(&version) {
+            versions.push(version);
+        }
+        if line.contains("(deprecated)") && !deprecated.contains(&version) {
+            deprecated.push(version);
+        }
+    }
+    versions.sort_unstable_by(|a, b| b.cmp(a));
+    deprecated.sort_unstable_by(|a, b| b.cmp(a));
+    (versions, deprecated)
+}
+
+/// "8.2" from (8, 2).
+pub fn version_text((major, minor): (u32, u32)) -> String {
+    format!("{major}.{minor}")
+}
+
+/// (8, 2) from "8.2"; `None` for anything else.
+pub fn parse_version_text(text: &str) -> Option<(u32, u32)> {
+    let (major, minor) = text.split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+impl Host {
+    /// The machine versions a new VM can have, newest first: those QEMU listed, or
+    /// just its own version when it listed none.
+    pub fn machine_choices(&self) -> Vec<(u32, u32)> {
+        if self.machine_versions.is_empty() {
+            self.qemu_version.into_iter().collect()
+        } else {
+            self.machine_versions.clone()
+        }
+    }
+
+    /// Why a VM with machine version `version` can't start on this host's QEMU, if it
+    /// can't: QEMU runs older machine versions, never newer ones. `None` when QEMU's
+    /// version isn't known (the start itself then says what is missing).
+    pub fn machine_blocker(&self, version: &str) -> Option<String> {
+        let has = self.qemu_version?;
+        match parse_version_text(version) {
+            Some(needs) if needs <= has => None,
+            Some(_) => Some(too_new(version, has)),
+            None => Some(format!(
+                "The VM's machine version ({version}) can't be read."
+            )),
+        }
+    }
+}
+
+impl Host {
+    /// Whether this QEMU marks machine version `version` deprecated: the VM runs, but
+    /// should move to a newer machine version before a later QEMU drops it.
+    pub fn machine_deprecated(&self, version: &str) -> bool {
+        parse_version_text(version)
+            .is_some_and(|version| self.deprecated_machines.contains(&version))
+    }
+}
+
+/// Why a VM with a machine version newer than this host's QEMU can't start.
+pub fn too_new(version: &str, has: (u32, u32)) -> String {
+    let has = version_text(has);
+    format!(
+        "This VM has machine version {version}, newer than this computer's QEMU ({has}): start it on a computer with QEMU {version} or newer. VMs only move forward: a newer QEMU runs older VMs, never the reverse."
+    )
+}
+
+/// Whether `program` lists the `qemu-vdagent` chardev (`-chardev help`).
+pub fn has_vdagent(program: &Path) -> bool {
+    Command::new(program)
+        .args(["-chardev", "help"])
+        .output()
+        .is_ok_and(|output| lists_vdagent(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Whether `program` lists the `monitor-qmp` object (`-object help`).
+pub fn has_monitor_objects(program: &Path) -> bool {
+    Command::new(program)
+        .args(["-object", "help"])
+        .output()
+        .is_ok_and(|output| lists_monitor_objects(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Whether `program` lists the `usb-host` device (`-device help`).
+pub fn has_usb_host(program: &Path) -> bool {
+    Command::new(program)
+        .args(["-device", "help"])
+        .output()
+        .is_ok_and(|output| lists_usb_host(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Whether `-device help`'s text lists the `usb-host` device.
+pub fn lists_usb_host(text: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim_start().starts_with("name \"usb-host\""))
+}
+
+/// Whether `-object help`'s text lists `monitor-qmp`.
+pub fn lists_monitor_objects(text: &str) -> bool {
+    text.lines().any(|line| line.trim() == "monitor-qmp")
+}
+
+/// Whether `-chardev help`'s text lists `qemu-vdagent`.
+pub fn lists_vdagent(text: &str) -> bool {
+    text.lines().any(|line| line.trim() == "qemu-vdagent")
 }
 
 /// Whether `program` lists the D-Bus display among its displays (`-display help`).
@@ -541,6 +709,67 @@ mod tests {
         // "pa" inside another name isn't the driver.
         assert_eq!(pick_audio("spa paw", None, true, true), Audio::None);
         assert_eq!(Audio::PulseAudio.driver(), "pa");
+    }
+
+    #[test]
+    fn reads_machine_versions_from_the_oldest_supported_on() {
+        let text = "Supported machines are:\n\
+            q35                  Standard PC (Q35 + ICH9, 2009) (alias of pc-q35-11.2)\n\
+            pc-q35-11.2          Standard PC (Q35 + ICH9, 2009) (default)\n\
+            pc-q35-9.0           Standard PC (Q35 + ICH9, 2009)\n\
+            pc-q35-10.1          Standard PC (Q35 + ICH9, 2009)\n\
+            pc-q35-noble         Ubuntu 24.04 PC (Q35 + ICH9, 2009)\n\
+            pc-q35-8.2           Standard PC (Q35 + ICH9, 2009) (deprecated) (secure)\n\
+            pc-q35-8.1           Standard PC (Q35 + ICH9, 2009)\n\
+            pc-q35-4.0.1         Standard PC (Q35 + ICH9, 2009)\n\
+            pc-i440fx-11.2       Standard PC (i440FX + PIIX, 1996)\n";
+        let (versions, deprecated) = parse_machine_versions(text);
+        assert_eq!(versions, [(11, 2), (10, 1), (9, 0), (8, 2)]);
+        assert_eq!(deprecated, [(8, 2)]);
+        assert!(parse_machine_versions("").0.is_empty());
+        let mut host = Host::empty(PathBuf::from("/nonexistent"));
+        host.deprecated_machines = deprecated;
+        assert!(host.machine_deprecated("8.2"));
+        assert!(!host.machine_deprecated("11.2"));
+    }
+
+    #[test]
+    fn newer_machine_versions_are_refused_with_the_reason() {
+        let mut host = Host::empty(PathBuf::from("/nonexistent"));
+        assert_eq!(host.machine_blocker("11.2"), None, "QEMU's version unknown");
+        assert!(host.machine_choices().is_empty());
+        host.qemu_version = Some((8, 2));
+        assert_eq!(host.machine_choices(), [(8, 2)]);
+        assert_eq!(host.machine_blocker("8.2"), None);
+        assert_eq!(host.machine_blocker("7.1"), None);
+        let why = host.machine_blocker("10.1").unwrap();
+        assert!(why.contains("machine version 10.1"), "{why}");
+        assert!(why.contains("QEMU (8.2)"), "{why}");
+        assert!(host.machine_blocker("ten").is_some());
+        assert_eq!(parse_version_text("11.2"), Some((11, 2)));
+        assert_eq!(version_text((9, 0)), "9.0");
+    }
+
+    #[test]
+    fn finds_the_clipboard_agent_among_chardevs() {
+        assert!(lists_vdagent(
+            "Available chardev backend types:\n  qemu-vdagent\n  socket\n"
+        ));
+        assert!(!lists_vdagent(
+            "Available chardev backend types:\n  socket\n  pty\n"
+        ));
+        assert!(lists_usb_host(
+            "USB devices:\nname \"usb-host\", bus usb-bus\nname \"usb-hub\", bus usb-bus\n"
+        ));
+        assert!(!lists_usb_host(
+            "USB devices:\nname \"usb-hub\", bus usb-bus\n"
+        ));
+        assert!(lists_monitor_objects(
+            "List of user creatable objects:\n  monitor-hmp\n  monitor-qmp\n"
+        ));
+        assert!(!lists_monitor_objects(
+            "List of user creatable objects:\n  memory-backend-file\n"
+        ));
     }
 
     #[test]

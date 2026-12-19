@@ -248,6 +248,10 @@ pub fn details(info: &Value, bundle: &str) -> Vec<(String, String)> {
         _ => "Unknown".to_owned(),
     };
     details.push(("Machine".to_owned(), machine));
+    if let Some(note) = info.pointer("/machine_note").and_then(Value::as_str) {
+        let note: String = note.chars().take(MAX_TEXT * 4).collect();
+        details.push(("Compatibility".to_owned(), note));
+    }
     if let Some(isolation) = text(info, "/spec/isolation") {
         let mut words = isolation.clone();
         if let Some(first) = words.get_mut(..1) {

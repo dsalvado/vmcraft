@@ -1868,3 +1868,85 @@ fn usb_version_and_sound_devices_are_kept() {
         .unwrap();
     assert!(listed["outputs"].is_array());
 }
+
+/// An engine whose QEMU is `version` and offers `machines` (newest first), the first
+/// of `deprecated` marked so.
+fn engine_with_qemu(
+    dir: &TempDir,
+    version: (u32, u32),
+    machines: &[(u32, u32)],
+    deprecated: &[(u32, u32)],
+) -> Engine {
+    let mut host = Host::empty(dir.path().join("run"));
+    host.qemu_version = Some(version);
+    host.machine_versions = machines.to_vec();
+    host.deprecated_machines = deprecated.to_vec();
+    Engine::new(host)
+}
+
+#[test]
+fn new_vms_can_be_made_for_an_older_qemu_and_newer_ones_dont_start() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut newer = engine_with_qemu(&dir, (11, 2), &[(11, 2), (10, 1), (8, 2)], &[(8, 2)]);
+    let info = registry.run(&mut newer, "host.info", &Map::new()).unwrap();
+    assert_eq!(info["machine_versions"], json!(["11.2", "10.1", "8.2"]));
+    assert_eq!(info["deprecated_machines"], json!(["8.2"]));
+
+    let spec_version = |bundle: &PathBuf, engine: &mut Engine| {
+        let arguments = args(json!({"bundle": bundle.to_str().unwrap()}));
+        registry.run(engine, "vm.info", &arguments).unwrap()
+    };
+    let newest = create(&registry, &mut newer, &dir, json!({"name": "Newest"}));
+    let made = spec_version(&newest, &mut newer);
+    assert_eq!(made["spec"]["machine"]["version"], "11.2");
+    assert_eq!(made["machine_note"], Value::Null);
+
+    let older = create(
+        &registry,
+        &mut newer,
+        &dir,
+        json!({"name": "Older", "machine-version": "8.2"}),
+    );
+    let made = spec_version(&older, &mut newer);
+    assert_eq!(made["spec"]["machine"]["version"], "8.2");
+    let note = made["machine_note"].as_str().unwrap();
+    assert!(note.contains("deprecated"), "{note}");
+
+    let mut arguments = args(json!({
+        "folder": dir.path().to_str().unwrap(),
+        "name": "Unknown",
+        "disk-gib": 0,
+        "machine-version": "9.0",
+    }));
+    let refused = registry.run(&mut newer, "vm.create", &arguments);
+    assert!(
+        matches!(&refused, Err(CommandError::BadArguments(why)) if why[0].contains("11.2, 10.1, 8.2")),
+        "{refused:?}"
+    );
+    arguments.insert("machine-version".into(), json!("eleven"));
+    assert!(registry.run(&mut newer, "vm.create", &arguments).is_err());
+    assert!(!dir.path().join("Unknown.vmcraft").exists());
+
+    // The same VMs on a computer with QEMU 8.2: the older one starts, the newer one
+    // says why it can't.
+    let mut old = engine_with_qemu(&dir, (8, 2), &[(8, 2)], &[]);
+    let on = |bundle: &PathBuf| args(json!({"bundle": bundle.to_str().unwrap()}));
+    assert_eq!(
+        registry.availability(&old, "vm.power-on", &on(&older)),
+        Availability::Enabled
+    );
+    let Availability::Disabled(why) = registry.availability(&old, "vm.power-on", &on(&newest))
+    else {
+        panic!("a VM newer than QEMU can be started");
+    };
+    assert!(why.contains("machine version 11.2"), "{why}");
+    assert!(why.contains("QEMU (8.2)"), "{why}");
+    assert!(matches!(
+        registry.run(&mut old, "vm.power-on", &on(&newest)),
+        Err(CommandError::Disabled(_))
+    ));
+    let made = spec_version(&newest, &mut old);
+    assert_eq!(made["machine_note"].as_str(), Some(why.as_str()));
+    assert_eq!(spec_version(&older, &mut old)["machine_note"], Value::Null);
+}

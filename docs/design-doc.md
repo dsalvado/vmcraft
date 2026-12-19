@@ -327,6 +327,17 @@ Polish is a release requirement, not a later pass. VMware's lead over QEMU-based
 | Errors | Every error in the test pass has a mapped, plain message |
 | First run on a fresh distribution | Ready to create a VM in under 5 minutes, including fixes |
 
+### QEMU versions: VMs only move forward
+
+Decided 18 Dec 2026. vmcraft supports QEMU 8.2 (Ubuntu 24.04's) and newer, and is tested with both the oldest and the newest: CI runs the real tests with Ubuntu's 8.2 and with the latest release built from source. Each VM is pinned to a QEMU machine version when it is made. A newer QEMU runs older machine versions with the same virtual hardware; an older QEMU can't run newer ones, and saved state (Suspend, snapshots with memory) loads only on the same QEMU or newer. Disk images are not affected. So vmcraft:
+
+- greys out Power On, with the reason, for a VM whose machine version or saved state is newer than this computer's QEMU, and leaves a reverted snapshot shut down when its memory was saved by a newer QEMU;
+- offers a **Compatibility** choice in the Custom wizard (and `machine-version` in `vm.create`): the oldest QEMU the VM will start on, this QEMU's newest by default;
+- notes VMs whose machine version this QEMU marks deprecated (QEMU deprecates a machine version after about three years and drops it about three years later), pointing to Upgrade Machine Version;
+- checks the machine version when a VM moves in (M7.4) with the same message.
+
+Features that need a newer QEMU turn on only where it is found, with the reason shown otherwise (clipboard state kept by Suspend from machine version 10.1; virtqueue mapping across I/O threads from QEMU 9.0).
+
 ### Storage: SSD reporting, TRIM and zero detection
 
 Each virtual disk tells the guest it is a solid-state drive when the host storage behind it is an SSD, automatically, with a user override. This is what VirtualBox's "Solid-state drive" checkbox does by hand and what VMware does automatically ([VMware docs](https://docs.vmware.com/en/VMware-Fusion/12/com.vmware.fusion.using.doc/GUID-3FBBB031-D8BA-4D02-99C2-282F806F47E8.html)). The speed-up comes from the guest: it stops scheduled defragmentation, uses an SSD-suited I/O scheduler and read-ahead, and sends TRIM. The host disk itself does not get faster.

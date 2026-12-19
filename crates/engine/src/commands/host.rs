@@ -219,6 +219,17 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "qemu_aarch64": host.qemu_aarch64,
         "qemu_img": host.qemu_img,
         "qemu_version": host.qemu_version.map(|(major, minor)| format!("{major}.{minor}")),
+        "machine_versions": host
+            .machine_choices()
+            .into_iter()
+            .map(crate::host::version_text)
+            .collect::<Vec<_>>(),
+        "deprecated_machines": host
+            .deprecated_machines
+            .iter()
+            .copied()
+            .map(crate::host::version_text)
+            .collect::<Vec<_>>(),
         "swtpm": host.swtpm,
         "virtiofsd": host.virtiofsd,
         "kvm": host.kvm,

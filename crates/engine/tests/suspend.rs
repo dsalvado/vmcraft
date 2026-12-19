@@ -34,9 +34,6 @@ fn running(
     host.runtime_root = dir.path().join("run");
     host.library = dir.path().join("library.json");
     host.networks = dir.path().join("networks.json");
-    if qemu_version.is_some() {
-        host.qemu_version = qemu_version;
-    }
     let mut engine = Engine::new(host);
     let created = registry
         .run(
@@ -50,6 +47,11 @@ fn running(
         .unwrap();
     let on = args(json!({"bundle": created["bundle"]}));
     registry.run(&mut engine, "vm.power-on", &on).unwrap();
+    // The VM runs on this host's QEMU; the engine then takes it for the version asked,
+    // as if it were older, for what it allows a running VM.
+    if qemu_version.is_some() {
+        engine.host.qemu_version = qemu_version;
+    }
     (registry, engine, on)
 }
 

@@ -21,10 +21,12 @@
 
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::Entry;
 use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::layout_components::Stack;
+use craft::ui::pickers::Select;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
@@ -43,6 +45,8 @@ const WIZARD_BAND: f32 = 540.0;
 
 /// The longest text kept from the backend.
 const MAX_TEXT: usize = 500;
+/// The most machine versions the Compatibility choice lists.
+const MAX_MACHINES: usize = 64;
 
 /// The most catalog entries kept from the backend.
 const MAX_OSES: usize = 500;
@@ -263,6 +267,13 @@ pub struct NewVmForm {
     /// Whether the host has swtpm (a TPM for Windows 11), and qemu-img (disks).
     pub swtpm: bool,
     pub qemu_img: bool,
+    /// The machine versions this QEMU offers, newest first, as `host.info` lists them,
+    /// and those it marks deprecated.
+    pub machine_versions: Vec<String>,
+    pub deprecated_machines: Vec<String>,
+    /// Custom: the machine version chosen (the oldest QEMU the VM starts on); blank or
+    /// the first of [`Self::machine_versions`] is this QEMU's newest.
+    pub machine_version: String,
     /// The download of the chosen OS's image, as last read.
     pub download: Option<DownloadView>,
     request: Option<(String, Map<String, Value>)>,
@@ -334,6 +345,24 @@ impl NewVmForm {
                 .collect()
         };
         let present = |key: &str| info.get(key).is_some_and(|v| !v.is_null());
+        let versions = |key: &str| -> Vec<String> {
+            info.get(key)
+                .and_then(Value::as_array)
+                .map(|listed| {
+                    listed
+                        .iter()
+                        .take(MAX_MACHINES)
+                        .filter_map(Value::as_str)
+                        .filter(|version| {
+                            version.len() <= 8
+                                && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+                        })
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let machine_versions = versions("machine_versions");
         let (oses, catalog_error) = match catalog {
             Ok(listed) => (
                 listed
@@ -384,6 +413,9 @@ impl NewVmForm {
                 .map(|version| version.chars().take(MAX_TEXT).collect()),
             swtpm: present("swtpm"),
             qemu_img: present("qemu_img"),
+            machine_version: machine_versions.first().cloned().unwrap_or_default(),
+            machine_versions,
+            deprecated_machines: versions("deprecated_machines"),
             download: None,
             request: None,
             last_poll: None,
@@ -649,6 +681,9 @@ impl NewVmForm {
         if self.tpm {
             arguments.insert("tpm".into(), json!(true));
         }
+        if let Some(version) = self.older_machine() {
+            arguments.insert("machine-version".into(), json!(version));
+        }
         match self.source {
             Source::CloudImage | Source::Empty => {}
             Source::Installer => {
@@ -699,6 +734,31 @@ impl NewVmForm {
             id: "vm.create".into(),
             arguments,
         })
+    }
+
+    /// Custom: the machine version chosen when it isn't this QEMU's newest.
+    pub fn older_machine(&self) -> Option<&str> {
+        let newest = self.machine_versions.first()?;
+        (self.mode == Mode::Custom
+            && !self.machine_version.is_empty()
+            && self.machine_version != *newest
+            && self.machine_versions.contains(&self.machine_version))
+        .then_some(self.machine_version.as_str())
+    }
+
+    /// What the Compatibility choice says for machine version `version`.
+    pub fn machine_words(&self, version: &str) -> String {
+        if self
+            .machine_versions
+            .first()
+            .is_some_and(|newest| newest == version)
+        {
+            format!("QEMU {version} and newer (this computer's)")
+        } else if self.deprecated_machines.iter().any(|old| old == version) {
+            format!("QEMU {version} and newer (deprecated by this QEMU)")
+        } else {
+            format!("QEMU {version} and newer")
+        }
     }
 
     /// What will happen, for the Summary page.
@@ -759,6 +819,11 @@ impl NewVmForm {
             },
             if self.tpm { ", a TPM" } else { "" }
         ));
+        if let Some(version) = self.older_machine() {
+            lines.push(format!(
+                "Machine version {version}: the VM starts on QEMU {version} and newer."
+            ));
+        }
         if let Some(note) = self.windows_note() {
             lines.push(note);
         }
@@ -1223,6 +1288,22 @@ impl NewVmForm {
             Checkbox::new(Bind::bound(&mut self.tpm))
                 .label("TPM 2.0 (Windows 11 needs one)")
                 .show(ui);
+        }
+        if self.machine_versions.len() > 1 {
+            let entries: Vec<Entry<String>> = self
+                .machine_versions
+                .iter()
+                .map(|version| Entry::new(version.clone(), self.machine_words(version)))
+                .collect();
+            Field::new("Compatibility")
+                .help(Help::Text(
+                    "The oldest QEMU the VM will start on. A newer QEMU runs older VMs, never the reverse: choose an older version to keep the VM usable on computers with an older QEMU. Clipboard sharing with Suspend needs 10.1 or newer."
+                        .into(),
+                ))
+                .show(ui, |ui, _| {
+                    Select::new("Compatibility", Bind::bound(&mut self.machine_version), &entries)
+                        .show(ui)
+                });
         }
     }
 

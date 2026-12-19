@@ -167,6 +167,11 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         "host",
         "host is fastest; an x86-64 level keeps the VM movable between different hosts.",
     ),
+    ParamSpec::optional(
+        "machine-version",
+        ParamKind::Text { max_len: 16 },
+        "The QEMU machine version, such as 8.2: the oldest QEMU the VM will start on. Without it, this QEMU's newest. A newer QEMU runs older machine versions, never the reverse. host.info lists the choices.",
+    ),
     ParamSpec::with_default(
         "disk-gib",
         ParamKind::Integer { min: 0, max: 65536 },
@@ -663,10 +668,63 @@ fn when_not_template(_: &Engine, arguments: &Map<String, Value>) -> Result<(), S
     not_template(arguments)
 }
 
-/// Stopped, and not a template.
+/// The machine version a new VM gets: `asked` when this QEMU offers it, else this
+/// QEMU's newest.
+fn chosen_machine(
+    host: &crate::host::Host,
+    asked: Option<&str>,
+) -> Result<(u32, u32), CommandError> {
+    let choices = host.machine_choices();
+    let newest = choices
+        .first()
+        .copied()
+        .ok_or_else(|| CommandError::Failed("QEMU is not installed".into()))?;
+    let Some(asked) = asked else {
+        return Ok(newest);
+    };
+    crate::host::parse_version_text(asked)
+        .filter(|version| choices.contains(version))
+        .ok_or_else(|| {
+            let offered: Vec<String> = choices
+                .iter()
+                .map(|v| crate::host::version_text(*v))
+                .collect();
+            CommandError::BadArguments(vec![format!(
+                "machine-version {asked:?} isn't one this QEMU offers ({})",
+                offered.join(", ")
+            )])
+        })
+}
+
+/// Stopped, not a template, and runnable on this host's QEMU.
 fn when_startable(engine: &Engine, arguments: &Map<String, Value>) -> Result<(), String> {
     when_stopped(engine, arguments)?;
-    not_template(arguments)
+    not_template(arguments)?;
+    let Some(bundle) = arguments
+        .get("bundle")
+        .and_then(Value::as_str)
+        .and_then(|path| Bundle::open(Path::new(path)).ok())
+    else {
+        return Ok(());
+    };
+    qemu_blocker(engine, &bundle).map_or(Ok(()), Err)
+}
+
+/// Why this host's QEMU can't start the VM in `bundle`, if it can't: its machine
+/// version, or its suspended state, is newer than QEMU.
+pub fn qemu_blocker(engine: &Engine, bundle: &Bundle) -> Option<String> {
+    if let Some(why) = engine.host.machine_blocker(&bundle.spec().machine.version) {
+        return Some(why);
+    }
+    let has = engine.host.qemu_version?;
+    let saved = bundle.suspended().ok().flatten()?.qemu;
+    (saved > has).then(|| {
+        format!(
+            "The VM was suspended by QEMU {}, newer than this computer's QEMU ({}): resume it on a computer with QEMU {0} or newer, or discard its saved state.",
+            crate::host::version_text(saved),
+            crate::host::version_text(has)
+        )
+    })
 }
 
 /// Startable, and not suspended: a fresh start, as Power On to Firmware needs.
@@ -846,10 +904,11 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         Some("other") => GuestFamily::Other,
         _ => GuestFamily::Linux,
     };
-    let (major, minor) = engine
+    engine
         .host
         .qemu_version
         .ok_or_else(|| CommandError::Failed("QEMU is not installed".into()))?;
+    let machine_version = chosen_machine(&engine.host, params.text("machine-version"))?;
     let firmware = match text("firmware", |os| os.firmware) {
         Some("bios") => Firmware::Bios {},
         Some("uefi-secure-boot") => Firmware::Uefi { secure_boot: true },
@@ -975,7 +1034,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         arch: Arch::X86_64,
         machine: Machine {
             kind: MachineType::Q35,
-            version: format!("{major}.{minor}"),
+            version: crate::host::version_text(machine_version),
         },
         cpu: Cpu {
             count: u32::try_from(integer("cpus", |os| os.cpus).unwrap_or(2))
@@ -1206,7 +1265,21 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
         ),
         "password": password_report(engine, &bundle),
         "dates": dates_report(&bundle),
+        "machine_note": machine_note(engine, &bundle),
     }))
+}
+
+/// What to know about the VM's machine version on this host, if anything: too new for
+/// this QEMU, or deprecated by it.
+fn machine_note(engine: &Engine, bundle: &Bundle) -> Option<String> {
+    let version = &bundle.spec().machine.version;
+    qemu_blocker(engine, bundle).or_else(|| {
+        engine.host.machine_deprecated(version).then(|| {
+            format!(
+                "This QEMU marks machine version {version} as deprecated: the VM runs, but a later QEMU will drop it. Upgrade Machine Version (VM menu) moves it to a newer one; the VM then starts only on that QEMU or newer."
+            )
+        })
+    })
 }
 
 /// When the VM's folder was made here (`created`) and its latest run started

@@ -80,6 +80,12 @@ pub struct Launch<'a> {
     /// Whether QEMU has its D-Bus display ([`crate::host::Host::dbus_display`]): the
     /// console connects to it. Without it the VM runs headless with the same devices.
     pub dbus_display: bool,
+    /// Whether QEMU has its clipboard agent ([`crate::host::Host::vdagent`]): without
+    /// it the VM runs without clipboard sharing.
+    pub vdagent: bool,
+    /// Whether QEMU makes monitors as objects ([`crate::host::Host::monitor_objects`])
+    /// instead of the deprecated `-mon`.
+    pub monitor_objects: bool,
     /// Where QEMU plays the guest's sound ([`crate::host::Host::audio`]).
     pub audio: crate::host::Audio,
     pub accel: Accel,
@@ -395,16 +401,14 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
         "socket,id=qmp,path={},server=on,wait=off",
         escape(utf8(&launch.qmp_socket)?)
     ));
-    args.push("-mon");
-    args.push("chardev=qmp,mode=control");
+    monitor(&mut args, launch, "qmp");
     if let Some(keys) = &launch.keys_socket {
         args.push("-chardev");
         args.push(format!(
             "socket,id=keys,path={},server=on,wait=off",
             escape(utf8(keys)?)
         ));
-        args.push("-mon");
-        args.push("chardev=keys,mode=control");
+        monitor(&mut args, launch, "keys");
     }
 
     storage(&mut args, launch)?;
@@ -416,6 +420,17 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     tpm(&mut args, launch)?;
     shared_folders(&mut args, launch)?;
     Ok(args.0)
+}
+
+/// A QMP monitor on chardev `chardev`: an object where QEMU has them, else `-mon`.
+fn monitor(args: &mut Args, launch: &Launch<'_>, chardev: &str) {
+    if launch.monitor_objects {
+        args.push("-object");
+        args.push(format!("monitor-qmp,id=mon_{chardev},chardev={chardev}"));
+    } else {
+        args.push("-mon");
+        args.push(format!("chardev={chardev},mode=control"));
+    }
 }
 
 /// The memory backend of VMs with shared folders.
@@ -502,7 +517,7 @@ fn guest_agent(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError>
     // The clipboard: QEMU's vdagent speaks the spice-vdagent protocol to the guest and
     // passes the clipboard to the console (the D-Bus display). Its pointer stays off:
     // the USB tablet points.
-    if !clipboard_port(launch.spec) {
+    if !clipboard_port(launch.spec) || !launch.vdagent {
         return Ok(());
     }
     args.push("-chardev");
@@ -1222,6 +1237,8 @@ mod tests {
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
+            vdagent: true,
+            monitor_objects: false,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             host_virtualization: Some("VT-x"),
@@ -1749,6 +1766,29 @@ mod tests {
     }
 
     #[test]
+    fn a_qemu_without_the_clipboard_agent_runs_vms_without_it() {
+        let spec = spec_with(|v| v["machine"]["version"] = json!("11.2"));
+        let fw = firmware(true);
+        let mut launch = launch_for(&spec, &fw);
+        launch.vdagent = false;
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        assert!(
+            !values(&args, "-chardev")
+                .iter()
+                .any(|c| c.starts_with("qemu-vdagent"))
+        );
+        assert!(
+            !json_values(&args, "-device")
+                .iter()
+                .any(|d| d["name"] == CLIPBOARD_PORT)
+        );
+    }
+
+    #[test]
     fn the_console_gets_a_display_the_guest_can_drive() {
         let display = |family: &str, dbus: bool| {
             let spec = spec_with(|v| v["guest"]["family"] = json!(family));
@@ -1973,6 +2013,8 @@ mod tests {
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
+            vdagent: true,
+            monitor_objects: false,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             host_virtualization: Some("VT-x"),
@@ -2070,6 +2112,8 @@ mod tests {
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
+            vdagent: true,
+            monitor_objects: false,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             host_virtualization: Some("VT-x"),
@@ -2200,6 +2244,21 @@ mod tests {
             values(&args, "-mon"),
             ["chardev=qmp,mode=control", "chardev=keys,mode=control"]
         );
+        let mut launch = launch.clone();
+        launch.monitor_objects = true;
+        let objects: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        assert!(values(&objects, "-mon").is_empty());
+        let made = values(&objects, "-object");
+        for monitor in [
+            "monitor-qmp,id=mon_qmp,chardev=qmp",
+            "monitor-qmp,id=mon_keys,chardev=keys",
+        ] {
+            assert!(made.contains(&monitor), "{made:?}");
+        }
         assert!(
             values(&args, "-chardev")
                 .contains(&"socket,id=keys,path=/run/vm/keys.sock,server=on,wait=off")

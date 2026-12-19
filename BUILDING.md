@@ -19,7 +19,56 @@ commit in the top-level `Cargo.toml`, with the egui and winit forks they need un
 
 Running VMs needs QEMU, qemu-img, OVMF and swtpm (on Debian and Ubuntu:
 `qemu-system-x86 qemu-utils ovmf swtpm`). The tests that start real VMs are ignored by
-default; run them with `cargo test --workspace -- --ignored`, as the CI `qemu` job does.
+default; run them with `cargo test --workspace -- --ignored`, as the CI `qemu` jobs do.
+
+## QEMU versions
+
+vmcraft supports QEMU 8.2 (Ubuntu 24.04's) and newer, and finds QEMU on the `PATH`.
+
+**VMs only move forward.** Each VM is pinned to a QEMU *machine version* when it is
+made, such as `pc-q35-8.2` under QEMU 8.2 or `pc-q35-11.2` under QEMU 11.2, so the
+hardware the guest sees never changes under it.
+
+- A newer QEMU runs older machine versions: a VM made under QEMU 8.2 keeps working
+  after QEMU is upgraded, with the same virtual hardware.
+- An older QEMU can't run newer ones: a VM made under QEMU 9.0 or later doesn't start
+  on QEMU 8.2. vmcraft greys out Power On and says why.
+- Saved state goes forward only too: a VM suspended, or a snapshot's memory saved, by a
+  newer QEMU can't be loaded by an older one. vmcraft says so; reverting such a
+  snapshot leaves the VM shut down at the snapshot's disks.
+- Disk images (qcow2) are not the problem: both read them.
+- QEMU deprecates a machine version about three years after its release and drops it
+  about three years later. vmcraft shows a note on such VMs; VM › Upgrade Machine
+  Version moves one to this QEMU's newest (the VM then starts only on that QEMU or
+  newer).
+
+To keep a VM usable on computers with an older QEMU, make it with that machine
+version: the New VM wizard's Custom setup has a **Compatibility** choice, and
+`vm.create` takes `machine-version` (`host.info` lists the choices).
+
+### Testing with two QEMU versions
+
+The system's QEMU stays the oldest supported; a newer release is built into a folder
+of its own, never installed system-wide:
+
+```sh
+packaging/build-qemu.sh 11.2.0 "$HOME/opt/qemu-11.2.0"
+```
+
+The script checks the release's signature and lists the packages the build needs. Put
+its `bin` folder first on the `PATH` to test with it, and leave it out to test with the
+system's:
+
+```sh
+PATH="$HOME/opt/qemu-11.2.0/bin:$PATH" cargo test --workspace -- --ignored
+cargo test --workspace -- --ignored
+```
+
+Both QEMUs share the system's firmware (OVMF) and swtpm. CI runs the real tests with
+each (the `qemu (system)` and `qemu (11.2.0)` jobs). VMs made while the newer QEMU is
+first on the `PATH` get its machine version, and then start only with it.
+
+## Quality gate
 
 Before every commit, run the quality gate:
 

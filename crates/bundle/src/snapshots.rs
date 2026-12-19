@@ -74,6 +74,10 @@ pub struct Snapshot {
     /// [`crate::SuspendInfo::hyperv`].
     #[serde(default = "crate::first_hyperv")]
     pub hyperv: u32,
+    /// The QEMU version (major, minor) that saved the memory, when it saved some: an
+    /// older QEMU can't load it. Unrecorded before QEMU.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qemu: Option<(u32, u32)>,
 }
 
 /// Why a snapshot tree is refused.
@@ -328,6 +332,7 @@ mod tests {
             memory: false,
             devices: 2,
             hyperv: 1,
+            qemu: None,
         }
     }
 

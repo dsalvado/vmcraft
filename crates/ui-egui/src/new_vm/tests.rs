@@ -269,3 +269,47 @@ fn choosing_another_os_renames_only_a_name_it_gave() {
     form.choose("debian-13");
     assert_eq!(form.name, "My box");
 }
+
+#[test]
+fn custom_can_make_a_vm_for_an_older_qemu() {
+    let mut with_machines = info();
+    with_machines["machine_versions"] = json!(["11.2", "10.1", "8.2", "bad;one"]);
+    with_machines["deprecated_machines"] = json!(["8.2"]);
+    let mut form = NewVmForm::new(Ok(with_machines), Ok(catalog()));
+    assert_eq!(form.machine_versions, ["11.2", "10.1", "8.2"]);
+    assert_eq!(
+        form.machine_version, "11.2",
+        "this QEMU's newest by default"
+    );
+    assert_eq!(
+        form.machine_words("11.2"),
+        "QEMU 11.2 and newer (this computer's)"
+    );
+    assert_eq!(
+        form.machine_words("8.2"),
+        "QEMU 8.2 and newer (deprecated by this QEMU)"
+    );
+    assert_eq!(form.machine_words("10.1"), "QEMU 10.1 and newer");
+    form.name = "Mine".into();
+    form.choose("");
+    assert!(!arguments(&form).contains_key("machine-version"));
+
+    form.machine_version = "8.2".into();
+    assert!(
+        !arguments(&form).contains_key("machine-version"),
+        "Typical always takes the newest"
+    );
+    form.mode = Mode::Custom;
+    assert_eq!(arguments(&form)["machine-version"], "8.2");
+    assert!(
+        form.summary()
+            .iter()
+            .any(|line| line.contains("QEMU 8.2 and newer")),
+        "{:?}",
+        form.summary()
+    );
+    form.machine_version = "11.2".into();
+    assert!(!arguments(&form).contains_key("machine-version"));
+    // An older host's form, or one that lists nothing, sends nothing either.
+    assert!(self::form().machine_versions.is_empty());
+}
