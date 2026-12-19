@@ -49,6 +49,10 @@ pub struct Host {
     pub firmware: Vec<Firmware>,
     /// Whether `/dev/kvm` can be opened by this user.
     pub kvm: bool,
+    /// Whether `/dev/vhost-net` can be opened by this user (the `kvm` group, as
+    /// vmcraft's first run sets up): taps and macvtaps then move packets in the
+    /// kernel (vhost-net) instead of through QEMU.
+    pub vhost_net: bool,
     /// Where sysfs is (`/sys`): the host's USB devices are read there. Tests use a
     /// folder of their own.
     pub sysfs: PathBuf,
@@ -163,6 +167,11 @@ impl Host {
                 .write(true)
                 .open("/dev/kvm")
                 .is_ok(),
+            vhost_net: std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/vhost-net")
+                .is_ok(),
             sysfs: PathBuf::from("/sys"),
             sandbox: true,
             runtime_root: default_runtime_root(),
@@ -241,6 +250,7 @@ impl Host {
             virtiofsd: None,
             firmware: Vec::new(),
             kvm: false,
+            vhost_net: false,
             sysfs: runtime_root.join("sysfs"),
             sandbox: true,
             library: runtime_root.join("library.json"),

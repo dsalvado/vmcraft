@@ -233,6 +233,7 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "swtpm": host.swtpm,
         "virtiofsd": host.virtiofsd,
         "kvm": host.kvm,
+        "vhost_net": host.vhost_net,
         "dbus_display": host.dbus_display,
         "audio": host.audio.as_str(),
         "firmware": host.firmware.iter().map(|f| json!({

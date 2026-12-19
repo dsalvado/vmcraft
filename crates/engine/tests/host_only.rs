@@ -203,6 +203,10 @@ fn vm_on_bridge(dir: &TempDir, mode: Mode, octet: u8) -> Engine {
     assert_eq!(engine.bridges().serving(), ["lab"]);
 
     let vm = launcher::start(&bundle, &engine.host).unwrap();
+    // Where this user can open /dev/vhost-net, the kernel moves the tap's packets.
+    let cmdline = std::fs::read(format!("/proc/{}/cmdline", vm.pid())).unwrap();
+    let vhost = String::from_utf8_lossy(&cmdline).contains("vhost=on");
+    assert_eq!(vhost, engine.host.vhost_net, "vhost-net as the host allows");
     let mac = bundle.spec().nics[0].mac.to_string();
     let start = Instant::now();
     let lease = loop {

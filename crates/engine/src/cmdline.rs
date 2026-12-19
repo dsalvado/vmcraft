@@ -86,6 +86,8 @@ pub struct Launch<'a> {
     /// Whether QEMU makes monitors as objects ([`crate::host::Host::monitor_objects`])
     /// instead of the deprecated `-mon`.
     pub monitor_objects: bool,
+    /// Whether taps and macvtaps get vhost-net ([`crate::host::Host::vhost_net`]).
+    pub vhost_net: bool,
     /// Where QEMU plays the guest's sound ([`crate::host::Host::audio`]).
     pub audio: crate::host::Audio,
     pub accel: Accel,
@@ -1092,15 +1094,16 @@ fn network(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
                     ))
                 })?;
                 args.push("-netdev");
-                args.push(format!("tap,id={id},fd={fd}"));
+                args.push(format!("tap,id={id},fd={fd}{}", tap_speed(launch)));
             }
             NetworkAttachment::HostOnly { .. } | NetworkAttachment::NatNetwork { .. } => {
                 // The adapter's own tap, made by the network helper on the network's
                 // bridge before QEMU starts (`crate::bridges`).
                 args.push("-netdev");
                 args.push(format!(
-                    "tap,id={id},ifname={},script=no,downscript=no",
-                    net::interfaces::adapter_tap(&spec.id, id)
+                    "tap,id={id},ifname={},script=no,downscript=no{}",
+                    net::interfaces::adapter_tap(&spec.id, id),
+                    tap_speed(launch)
                 ));
                 if let Some(object) = device.as_object_mut() {
                     object.insert("netdev".into(), json!(id));
@@ -1117,6 +1120,12 @@ fn network(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
         args.json("-device", &device);
     }
     Ok(())
+}
+
+/// What a tap or macvtap backend adds for speed: vhost-net, where this user can open
+/// it, so the kernel moves the packets instead of QEMU.
+fn tap_speed(launch: &Launch<'_>) -> &'static str {
+    if launch.vhost_net { ",vhost=on" } else { "" }
 }
 
 fn tpm(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
@@ -1239,6 +1248,7 @@ mod tests {
             dbus_display: true,
             vdagent: true,
             monitor_objects: false,
+            vhost_net: false,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             host_virtualization: Some("VT-x"),
@@ -1612,6 +1622,21 @@ mod tests {
             assert_eq!(
                 values(&args, "-netdev"),
                 [format!("tap,id=net0,ifname={tap},script=no,downscript=no")]
+            );
+            // With vhost-net, the kernel moves the packets.
+            let fw = firmware(false);
+            let mut launch = launch_for(&spec, &fw);
+            launch.vhost_net = true;
+            let args: Vec<String> = qemu_args(&launch)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect();
+            assert_eq!(
+                values(&args, "-netdev"),
+                [format!(
+                    "tap,id=net0,ifname={tap},script=no,downscript=no,vhost=on"
+                )]
             );
         }
     }
@@ -2015,6 +2040,7 @@ mod tests {
             dbus_display: true,
             vdagent: true,
             monitor_objects: false,
+            vhost_net: false,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             host_virtualization: Some("VT-x"),
@@ -2114,6 +2140,7 @@ mod tests {
             dbus_display: true,
             vdagent: true,
             monitor_objects: false,
+            vhost_net: false,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             host_virtualization: Some("VT-x"),
@@ -2298,6 +2325,26 @@ mod tests {
             .map(|s| s.into_string().unwrap())
             .collect();
         assert!(args.contains(&"tap,id=net0,fd=7".to_owned()), "{args:?}");
+        launch.vhost_net = true;
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        assert!(
+            args.contains(&"tap,id=net0,fd=7,vhost=on".to_owned()),
+            "{args:?}"
+        );
+        // The VM's own NAT (slirp) and private networks never get it.
+        let nat = spec_with(|_| {});
+        let mut launch = launch_for(&nat, &uefi);
+        launch.vhost_net = true;
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        assert!(!args.iter().any(|a| a.contains("vhost=on")), "{args:?}");
     }
 
     #[test]

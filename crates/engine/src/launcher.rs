@@ -539,6 +539,7 @@ fn launch(
         dbus_display: host.dbus_display,
         vdagent: host.vdagent,
         monitor_objects: host.monitor_objects,
+        vhost_net: host.vhost_net,
         audio: host.audio,
         accel,
         host_virtualization: facts.virtualization,

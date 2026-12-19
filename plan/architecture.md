@@ -791,6 +791,12 @@ suspend records and snapshots with memory store it (`hyperv`; records from befor
 set 1), and a resume or a revert with memory starts QEMU with the saved set, so the
 guest's saved state always meets the enlightenments it ran with.
 
+Networks (PERF.3): taps (host-only, NAT networks) and macvtaps (bridged) get
+`vhost=on` where this user can open `/dev/vhost-net` (`Host::vhost_net`, the `kvm`
+group), so the kernel moves their packets; the VM's own NAT (slirp) and private
+networks (stream sockets) are unchanged. One queue per adapter: a multiqueue tap must
+be made for its queue count, and measuring showed no clear gain yet.
+
 QEMU versions (QEMU.1): vmcraft supports QEMU 8.2 and newer (`host::OLDEST_QEMU`).
 `Host::detect` reads the q35 machine versions QEMU offers from `-machine help`
 (`host::parse_machine_versions`: numbered ones from 8.2 on, newest first, and those
