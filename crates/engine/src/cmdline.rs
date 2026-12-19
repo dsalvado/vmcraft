@@ -88,6 +88,9 @@ pub struct Launch<'a> {
     pub monitor_objects: bool,
     /// Whether taps and macvtaps get vhost-net ([`crate::host::Host::vhost_net`]).
     pub vhost_net: bool,
+    /// The device layout to make ([`DEVICE_LAYOUT`] for a fresh start, a saved state's
+    /// for one being loaded).
+    pub layout: u32,
     /// Where QEMU plays the guest's sound ([`crate::host::Host::audio`]).
     pub audio: crate::host::Audio,
     pub accel: Accel,
@@ -145,9 +148,25 @@ pub enum CmdlineError {
 ///   it when their disks don't need it): minimal kernels such as Debian's cloud one have
 ///   no SATA (AHCI) driver, and so never saw it.
 ///
+/// - 9: PERF.4 adds the memory balloon with free page reporting ([`BALLOON`]), last of
+///   all devices so the others keep their PCI slots.
+///
 /// Devices that follow the spec (the clipboard port, the microphone) need no number of
-/// their own: a saved state keeps the spec it was saved with.
-pub const DEVICE_LAYOUT: u32 = 8;
+/// their own: a saved state keeps the spec it was saved with. Layouts from
+/// [`OLDEST_LAYOUT`] on can still be made, so a state saved with one starts QEMU with
+/// that layout again ([`Launch::layout`]).
+pub const DEVICE_LAYOUT: u32 = 9;
+
+/// The oldest device layout this code can still make, for saved states.
+pub const OLDEST_LAYOUT: u32 = 8;
+
+/// Whether a state saved with device layout `layout` can be loaded.
+pub fn loadable_layout(layout: u32) -> bool {
+    (OLDEST_LAYOUT..=DEVICE_LAYOUT).contains(&layout)
+}
+
+/// The memory balloon's device id.
+pub const BALLOON: &str = "balloon_0";
 
 /// The Hyper-V enlightenments Windows guests start with under KVM. A saved state
 /// (a suspend, a snapshot's memory) records the set it ran with and is loaded with
@@ -421,7 +440,37 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     sound(&mut args, launch);
     tpm(&mut args, launch)?;
     shared_folders(&mut args, launch)?;
+    // Last of all, so every device before it keeps its PCI slot.
+    balloon(&mut args, launch);
     Ok(args.0)
+}
+
+/// The memory balloon, from device layout 9, with free page reporting: the guest tells
+/// QEMU which of its pages are free, and QEMU gives them back to the host. It never
+/// takes memory from the guest. Windows guests get it only with virtio drivers (from
+/// virtio-win, whose balloon driver reports), since without them it would be a device
+/// Windows has no driver for.
+fn balloon(args: &mut Args, launch: &Launch<'_>) {
+    let spec = launch.spec;
+    if launch.layout < 9 || !has_virtio_drivers(spec) {
+        return;
+    }
+    args.json(
+        "-device",
+        &json!({"driver": "virtio-balloon-pci", "id": BALLOON,
+                "free-page-reporting": true}),
+    );
+}
+
+/// Whether the guest has virtio drivers: any guest but Windows, and Windows when one of
+/// its disks or network adapters is virtio (set up with virtio-win).
+fn has_virtio_drivers(spec: &VmSpec) -> bool {
+    spec.guest.family != GuestFamily::Windows
+        || spec
+            .disks
+            .iter()
+            .any(|disk| matches!(disk.bus, DiskBus::VirtioScsi | DiskBus::VirtioBlk))
+        || spec.nics.iter().any(|nic| nic.model == NicModel::VirtioNet)
 }
 
 /// A QMP monitor on chardev `chardev`: an object where QEMU has them, else `-mon`.
@@ -1249,6 +1298,7 @@ mod tests {
             vdagent: true,
             monitor_objects: false,
             vhost_net: false,
+            layout: DEVICE_LAYOUT,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             host_virtualization: Some("VT-x"),
@@ -1585,7 +1635,8 @@ mod tests {
                 "usb-tablet",
                 "ich9-intel-hda",
                 "hda-output",
-                "tpm-crb"
+                "tpm-crb",
+                "virtio-balloon-pci"
             ]
         );
         assert_eq!(devices[1]["rotation_rate"], 1);
@@ -1788,6 +1839,50 @@ mod tests {
         assert!(!machine_saves_clipboard("9.10"));
         assert!(!machine_saves_clipboard("ten"));
         assert!(!machine_saves_clipboard(""));
+    }
+
+    #[test]
+    fn the_balloon_reports_free_pages_last_of_all_devices_from_layout_9() {
+        let devices = |spec: &VmSpec, layout: u32| -> Vec<Value> {
+            let fw = firmware(true);
+            let mut launch = launch_for(spec, &fw);
+            launch.layout = layout;
+            let args: Vec<String> = qemu_args(&launch)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect();
+            json_values(&args, "-device")
+        };
+        let linux = spec_with(|v| v["guest"]["family"] = json!("linux"));
+        let now = devices(&linux, DEVICE_LAYOUT);
+        assert_eq!(
+            now.last().unwrap(),
+            &json!({"driver": "virtio-balloon-pci", "id": BALLOON, "free-page-reporting": true})
+        );
+        // A state saved with layout 8 gets the devices it had, in the same slots.
+        let before = devices(&linux, 8);
+        assert!(!before.iter().any(|d| d["driver"] == "virtio-balloon-pci"));
+        assert_eq!(before.as_slice(), now.split_last().unwrap().1);
+        // Windows without virtio drivers would see a device it has no driver for.
+        let plain = spec_with(|v| {
+            v["guest"]["family"] = json!("windows");
+            v["disks"][0]["bus"] = json!("sata");
+            v["nics"][0]["model"] = json!("e1000e");
+        });
+        assert!(
+            !devices(&plain, DEVICE_LAYOUT)
+                .iter()
+                .any(|d| d["driver"] == "virtio-balloon-pci")
+        );
+        let windows = spec_with(|v| v["guest"]["family"] = json!("windows"));
+        assert!(
+            devices(&windows, DEVICE_LAYOUT)
+                .iter()
+                .any(|d| d["driver"] == "virtio-balloon-pci")
+        );
+        assert!(loadable_layout(8) && loadable_layout(9));
+        assert!(!loadable_layout(7) && !loadable_layout(10));
     }
 
     #[test]
@@ -2041,6 +2136,7 @@ mod tests {
             vdagent: true,
             monitor_objects: false,
             vhost_net: false,
+            layout: DEVICE_LAYOUT,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             host_virtualization: Some("VT-x"),
@@ -2141,6 +2237,7 @@ mod tests {
             vdagent: true,
             monitor_objects: false,
             vhost_net: false,
+            layout: DEVICE_LAYOUT,
             audio: crate::host::Audio::PipeWire,
             accel: Accel::Kvm,
             host_virtualization: Some("VT-x"),
@@ -2395,7 +2492,8 @@ mod tests {
                 "usb-kbd",
                 "intel-hda",
                 "hda-output",
-                "tpm-tis-device"
+                "tpm-tis-device",
+                "virtio-balloon-pci"
             ]
         );
     }

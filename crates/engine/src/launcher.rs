@@ -196,6 +196,9 @@ pub struct RunningVm {
     /// The Hyper-V enlightenment set it started with ([`cmdline::HYPERV_SET`]), which
     /// a saved state records.
     hyperv: u32,
+    /// The device layout it started with ([`cmdline::DEVICE_LAYOUT`], or a saved
+    /// state's): a state saved now records it.
+    layout: u32,
     /// The version of the QEMU it runs on, which a snapshot with memory records: an
     /// older QEMU can't load the memory.
     qemu_version: Option<(u32, u32)>,
@@ -317,7 +320,7 @@ pub fn resume_with(
     devices: AdapterDevices,
 ) -> Result<RunningVm, LaunchError> {
     let info = bundle.suspended()?.ok_or(LaunchError::NotSuspended)?;
-    if info.devices != cmdline::DEVICE_LAYOUT {
+    if !cmdline::loadable_layout(info.devices) {
         return Err(LaunchError::OtherDevices);
     }
     if let Some(has) = host.qemu_version
@@ -331,20 +334,32 @@ pub fn resume_with(
     let memory = bundle
         .suspend_memory_path()
         .ok_or(LaunchError::NotSuspended)?;
-    start_from_state_with(bundle, host, &memory, info.hyperv, devices)
+    let saved = Saved {
+        hyperv: info.hyperv,
+        layout: info.devices,
+    };
+    start_from_state_with(bundle, host, &memory, saved, devices)
+}
+
+/// What a saved state (a suspend's, or a snapshot's memory) ran with, which QEMU must
+/// start with again to load it: its Hyper-V enlightenment set
+/// ([`cmdline::HYPERV_SET`]) and device layout ([`cmdline::DEVICE_LAYOUT`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Saved {
+    pub hyperv: u32,
+    pub layout: u32,
 }
 
 /// Starts the VM in `bundle` from the saved state in `file` (a suspend's, or a
 /// snapshot's memory) and leaves it paused; [`RunningVm::cont`] lets it run. The disks
-/// must be as they were when the state was saved, and `hyperv` the Hyper-V
-/// enlightenment set it recorded ([`cmdline::HYPERV_SET`]).
+/// must be as they were when the state was saved, and `saved` what it recorded.
 pub fn start_from_state(
     bundle: &Bundle,
     host: &Host,
     file: &Path,
-    hyperv: u32,
+    saved: Saved,
 ) -> Result<RunningVm, LaunchError> {
-    start_from_state_with(bundle, host, file, hyperv, AdapterDevices::default())
+    start_from_state_with(bundle, host, file, saved, AdapterDevices::default())
 }
 
 /// [`start_from_state`], with the open devices of the VM's bridged adapters.
@@ -352,24 +367,27 @@ pub fn start_from_state_with(
     bundle: &Bundle,
     host: &Host,
     file: &Path,
-    hyperv: u32,
+    saved: Saved,
     devices: AdapterDevices,
 ) -> Result<RunningVm, LaunchError> {
-    let mut vm = launch(bundle, host, Some(hyperv), devices, Boot::Normal)?;
+    if !cmdline::loadable_layout(saved.layout) {
+        return Err(LaunchError::OtherDevices);
+    }
+    let mut vm = launch(bundle, host, Some(saved), devices, Boot::Normal)?;
     vm.load_state(file, bundle.spec().memory_mib)?;
     Ok(vm)
 }
 
-/// Starts QEMU for the VM in `bundle`: afresh when `saved_hyperv` is `None`, else
-/// waiting for a saved state that ran with that Hyper-V enlightenment set.
+/// Starts QEMU for the VM in `bundle`: afresh when `saved` is `None`, else waiting for
+/// a saved state that ran with that Hyper-V enlightenment set and device layout.
 fn launch(
     bundle: &Bundle,
     host: &Host,
-    saved_hyperv: Option<u32>,
+    saved: Option<Saved>,
     devices: AdapterDevices,
     boot: Boot,
 ) -> Result<RunningVm, LaunchError> {
-    let incoming = saved_hyperv.is_some();
+    let incoming = saved.is_some();
     let spec = bundle.spec();
     let uefi = matches!(spec.firmware, SpecFirmware::Uefi { .. });
     let to_firmware = boot == Boot::Firmware && !incoming;
@@ -513,7 +531,11 @@ fn launch(
     let ssd_reported = disk_ssd.clone();
     let accel = host.accel_for(spec.arch);
     let facts = logging::host::Facts::read();
-    let hyperv = saved_hyperv.unwrap_or_else(|| cmdline::hyperv_set_for(facts.kernel.as_deref()));
+    let hyperv = saved.map_or_else(
+        || cmdline::hyperv_set_for(facts.kernel.as_deref()),
+        |saved| saved.hyperv,
+    );
+    let layout = saved.map_or(cmdline::DEVICE_LAYOUT, |saved| saved.layout);
     let args = cmdline::qemu_args(&Launch {
         spec,
         disk_chains,
@@ -546,6 +568,7 @@ fn launch(
         sandbox: host.sandbox,
         incoming,
         hyperv,
+        layout,
         boot_menu_wait: to_firmware.then_some(if uefi { UEFI_MENU_WAIT } else { BIOS_MENU_WAIT }),
         virtiofs_sockets,
         disk_key,
@@ -652,6 +675,7 @@ fn launch(
         usb: Vec::new(),
         accel,
         hyperv,
+        layout,
         qemu_version: host.qemu_version,
         disk_io: spec
             .disks
@@ -1091,6 +1115,12 @@ impl RunningVm {
     /// state saved now records it.
     pub fn hyperv(&self) -> u32 {
         self.hyperv
+    }
+
+    /// The device layout QEMU started with ([`cmdline::DEVICE_LAYOUT`], or that of
+    /// the saved state it loaded): a state saved now records it.
+    pub fn layout(&self) -> u32 {
+        self.layout
     }
 
     /// The version of the QEMU the VM runs on, when it is known.

@@ -234,6 +234,10 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "virtiofsd": host.virtiofsd,
         "kvm": host.kvm,
         "vhost_net": host.vhost_net,
+        "huge_pages": {
+            "memory": crate::host::huge_pages(std::path::Path::new("/sys/kernel/mm/transparent_hugepage/enabled")),
+            "shared_memory": crate::host::huge_pages(std::path::Path::new("/sys/kernel/mm/transparent_hugepage/shmem_enabled")),
+        },
         "dbus_display": host.dbus_display,
         "audio": host.audio.as_str(),
         "firmware": host.firmware.iter().map(|f| json!({

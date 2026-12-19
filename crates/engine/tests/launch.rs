@@ -69,6 +69,17 @@ fn a_bios_vm_starts_and_powers_off() {
     assert!(status.running, "{:?}", status.status);
     assert_eq!(status.status, RunState::running);
     assert_eq!(vm.swtpm_pid(), None);
+    // The memory balloon gives freed guest pages back to the host, and the VM started
+    // with the newest device layout, which a state saved now records.
+    let reporting = vm
+        .qmp()
+        .execute_raw(
+            "qom-get",
+            json!({"path": engine::cmdline::BALLOON, "property": "free-page-reporting"}),
+        )
+        .unwrap();
+    assert_eq!(reporting, json!(true));
+    assert_eq!(vm.layout(), engine::cmdline::DEVICE_LAYOUT);
 
     // A second start of the same VM is refused while the first runs.
     assert!(matches!(
@@ -578,8 +589,13 @@ fn reverting_to_a_snapshot_with_memory_brings_the_memory_back() {
     assert_eq!(reverted.memory_saved_by_newer, None);
     let memory = reverted.memory.expect("the snapshot saved memory");
     assert_eq!(reverted.snapshot.hyperv, engine::cmdline::HYPERV_SET);
-    let hyperv = reverted.snapshot.hyperv;
-    let mut vm = launcher::start_from_state(&bundle, &host, &memory, hyperv).unwrap();
+    // The running VM's layout is recorded: this one started afresh, so the newest.
+    assert_eq!(reverted.snapshot.devices, engine::cmdline::DEVICE_LAYOUT);
+    let saved = launcher::Saved {
+        hyperv: reverted.snapshot.hyperv,
+        layout: reverted.snapshot.devices,
+    };
+    let mut vm = launcher::start_from_state(&bundle, &host, &memory, saved).unwrap();
     assert!(dump(&mut vm, "reverted.bin") == at_snapshot);
     vm.cont().unwrap();
     assert!(vm.status().unwrap().running);
@@ -590,7 +606,7 @@ fn reverting_to_a_snapshot_with_memory_brings_the_memory_back() {
     let reverted =
         engine::snapshot::revert(&mut bundle, qemu_img, taken.snapshot.id, None).unwrap();
     let memory = reverted.memory.unwrap();
-    let mut vm = launcher::start_from_state(&bundle, &host, &memory, hyperv).unwrap();
+    let mut vm = launcher::start_from_state(&bundle, &host, &memory, saved).unwrap();
     assert!(dump(&mut vm, "again.bin") == at_snapshot);
     vm.power_off().unwrap();
     bundle.verify_files().unwrap();

@@ -547,6 +547,28 @@ pub fn lists_monitor_objects(text: &str) -> bool {
     text.lines().any(|line| line.trim() == "monitor-qmp")
 }
 
+/// The host's transparent huge page setting in `file` (`/sys/kernel/mm/
+/// transparent_hugepage/enabled` for ordinary memory, `shmem_enabled` for shared
+/// memory, which VMs with shared folders use): the word in brackets, such as
+/// `madvise`. QEMU asks for huge pages on guest memory, so `always`, `madvise` (and
+/// for shared memory `advise` or `within_size`) give guests them.
+pub fn huge_pages(file: &Path) -> Option<String> {
+    parse_huge_pages(&std::fs::read_to_string(file).ok()?)
+}
+
+/// The bracketed word of a transparent huge page setting (`always [madvise] never`).
+pub fn parse_huge_pages(text: &str) -> Option<String> {
+    let start = text.find('[')?.checked_add(1)?;
+    let rest = text.get(start..)?;
+    let word = rest.get(..rest.find(']')?)?;
+    (!word.is_empty()
+        && word.len() <= 16
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '+'))
+    .then(|| word.to_owned())
+}
+
 /// Whether `-chardev help`'s text lists `qemu-vdagent`.
 pub fn lists_vdagent(text: &str) -> bool {
     text.lines().any(|line| line.trim() == "qemu-vdagent")
@@ -758,6 +780,20 @@ mod tests {
         assert!(host.machine_blocker("ten").is_some());
         assert_eq!(parse_version_text("11.2"), Some((11, 2)));
         assert_eq!(version_text((9, 0)), "9.0");
+    }
+
+    #[test]
+    fn reads_the_huge_page_settings() {
+        assert_eq!(
+            parse_huge_pages("always [madvise] never\n").as_deref(),
+            Some("madvise")
+        );
+        assert_eq!(
+            parse_huge_pages("always within_size advise [never] deny force\n").as_deref(),
+            Some("never")
+        );
+        assert_eq!(parse_huge_pages("always madvise never"), None);
+        assert_eq!(parse_huge_pages("[$(rm)]"), None);
     }
 
     #[test]

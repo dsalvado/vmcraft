@@ -262,7 +262,10 @@ fn revert_inner(engine: &mut Engine, params: &Params, target: Uuid) -> Output {
                     &bundle,
                     &engine.host,
                     &memory,
-                    reverted.snapshot.hyperv,
+                    launcher::Saved {
+                        hyperv: reverted.snapshot.hyperv,
+                        layout: reverted.snapshot.devices,
+                    },
                     prepared.devices,
                 )
             })

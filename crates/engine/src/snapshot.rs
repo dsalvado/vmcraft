@@ -121,7 +121,14 @@ pub fn take_offline(
     new: NewSnapshot,
 ) -> Result<Taken, SnapshotError> {
     let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
-    let plan = Plan::new(bundle, new, false, crate::cmdline::HYPERV_SET, None)?;
+    let plan = Plan::new(
+        bundle,
+        new,
+        false,
+        crate::cmdline::HYPERV_SET,
+        None,
+        crate::cmdline::DEVICE_LAYOUT,
+    )?;
     let result = (|| {
         let folder = make_folder(bundle, &plan.snapshot)?;
         copy_state(bundle, &folder, &plan.files)?;
@@ -151,7 +158,14 @@ pub fn take_running(
     memory: bool,
 ) -> Result<Taken, SnapshotError> {
     let qemu_img = qemu_img.ok_or(SnapshotError::NoQemuImg)?;
-    let plan = Plan::new(bundle, new, memory, vm.hyperv(), vm.qemu_version())?;
+    let plan = Plan::new(
+        bundle,
+        new,
+        memory,
+        vm.hyperv(),
+        vm.qemu_version(),
+        vm.layout(),
+    )?;
     let result = (|| {
         let folder = make_folder(bundle, &plan.snapshot)?;
         create_overlays(bundle, qemu_img, &plan.overlays)?;
@@ -249,7 +263,6 @@ pub fn revert(
     let spec = bundle.snapshot_spec(target)?;
     let folder = snapshot_folder(target).ok_or(SnapshotError::Internal("snapshot folder"))?;
     let (spec, overlays) = overlays_on(&spec, Uuid::new_v4())?;
-    let layout = crate::cmdline::DEVICE_LAYOUT;
     let left: Vec<BundlePath> = bundle.spec().disks.iter().map(|d| d.file.clone()).collect();
     let created = overlays.iter().map(|o| o.image.clone()).collect();
     bundle.begin_undoable(&lock, created, true)?;
@@ -271,7 +284,7 @@ pub fn revert(
     let saved_by_newer = snapshot
         .qemu
         .filter(|saved| snapshot.memory && qemu.is_some_and(|has| has < *saved));
-    let usable = snapshot.devices == layout;
+    let usable = crate::cmdline::loadable_layout(snapshot.devices);
     let memory = (snapshot.memory && usable && saved_by_newer.is_none())
         .then(|| bundle.snapshot_dir(target).map(|dir| dir.join(MEMORY_FILE)))
         .flatten();
@@ -454,13 +467,14 @@ struct Plan {
 impl Plan {
     /// `hyperv` is the running VM's Hyper-V enlightenment set, which a memory snapshot
     /// is restored with; `qemu` the version of the QEMU it runs on, recorded with the
-    /// memory.
+    /// memory; `layout` the device layout it runs with.
     fn new(
         bundle: &Bundle,
         new: NewSnapshot,
         memory: bool,
         hyperv: u32,
         qemu: Option<(u32, u32)>,
+        layout: u32,
     ) -> Result<Self, SnapshotError> {
         let lock = bundle.lock()?;
         not_template(bundle)?;
@@ -478,7 +492,7 @@ impl Plan {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
             memory,
-            devices: crate::cmdline::DEVICE_LAYOUT,
+            devices: layout,
             hyperv,
             qemu: qemu.filter(|_| memory),
         };

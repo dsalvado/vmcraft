@@ -788,6 +788,7 @@ fn suspend(engine: &mut Engine, params: &Params) -> Output {
     let memory = bundle.prepare_suspend().map_err(CommandError::failed)?;
     let was_running = vm.status().map_err(CommandError::failed)?.running;
     let hyperv = vm.hyperv();
+    let layout = vm.layout();
     vm.pause().map_err(CommandError::failed)?;
     let saved = vm
         .save_state(&memory, bundle.spec().memory_mib)
@@ -799,7 +800,7 @@ fn suspend(engine: &mut Engine, params: &Params) -> Output {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs()),
                 qemu,
-                devices: crate::cmdline::DEVICE_LAYOUT,
+                devices: layout,
                 hyperv,
             };
             bundle.save_suspended(&info).map_err(CommandError::failed)

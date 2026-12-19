@@ -797,6 +797,18 @@ group), so the kernel moves their packets; the VM's own NAT (slirp) and private
 networks (stream sockets) are unchanged. One queue per adapter: a multiqueue tap must
 be made for its queue count, and measuring showed no clear gain yet.
 
+Memory (PERF.4): QEMU asks the kernel for transparent huge pages on guest memory
+itself, so with the host's setting at `always` or `madvise` (Ubuntu's default) guests
+get them; `host.info`'s `huge_pages` reports the host's settings for ordinary and
+shared memory (VMs with shared folders use a shared memfd, which gets huge pages only
+when `shmem_enabled` allows, a root-only host setting vmcraft leaves alone). Device
+layout 9 adds a `virtio-balloon-pci` with free page reporting, last of all devices so
+the others keep their PCI slots; Windows guests get it only with virtio drivers. Saved
+states record the layout they ran with (`RunningVm::layout`), and `launcher::Saved`
+(the Hyper-V set and the layout) starts QEMU with it again: layouts from
+`cmdline::OLDEST_LAYOUT` (8) on can still be made, so states suspended before PERF.4
+still resume.
+
 QEMU versions (QEMU.1): vmcraft supports QEMU 8.2 and newer (`host::OLDEST_QEMU`).
 `Host::detect` reads the q35 machine versions QEMU offers from `-machine help`
 (`host::parse_machine_versions`: numbered ones from 8.2 on, newest first, and those
