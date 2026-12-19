@@ -1,11 +1,12 @@
-//! OVF and OVA files, as other VM software writes them (M7.5).
+//! OVF and OVA files, as other VM software writes them (M7.5), and written for it (M7.6).
 //!
 //! An OVF package is a descriptor (`.ovf`, XML) naming the VM's hardware and its disk
 //! files, usually with a manifest (`.mf`) of their checksums; an OVA is the same files in
-//! one tar, the descriptor first. This crate reads them and nothing else: the descriptor
+//! one tar, the descriptor first. This crate reads them: the descriptor
 //! into an [`Envelope`] ([`envelope`]), the manifest ([`manifest`]), the OVA's entries
 //! ([`ova`]) and each VMDK disk's header ([`vmdk`]), so the engine can map the VM onto
-//! its own spec and hand qemu-img only disks it has checked. Every byte is hostile: the
+//! its own spec and hand qemu-img only disks it has checked. [`write`] makes the
+//! descriptor, manifest and OVA of an export. Every byte is hostile: the
 //! XML parser refuses DTDs (so no entities), sizes and counts are capped, and file names
 //! inside a package must be plain names.
 
@@ -13,6 +14,7 @@ pub mod envelope;
 pub mod manifest;
 pub mod ova;
 pub mod vmdk;
+pub mod write;
 
 pub use envelope::{DiskDef, Envelope, FileRef, Item, parse};
 pub use manifest::{Algorithm, Hashes, Manifest, Sums};

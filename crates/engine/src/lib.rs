@@ -33,6 +33,7 @@ pub mod delete;
 pub mod disk;
 pub mod download;
 pub mod encryption;
+pub mod export_ova;
 pub mod firmware;
 pub mod guest_tools;
 pub mod host;

@@ -16,7 +16,7 @@ Check which ones actually ran.
 | Setting | What it points to |
 | --- | --- |
 | `VMCRAFT_TEST_CLOUD_IMAGE` | A Debian 12 "genericcloud" amd64 qcow2 (cloud-init tests, Connect now, console login) |
-| `VMCRAFT_TEST_NESTED_IMAGE` | A Debian 13 "generic" amd64 qcow2 ("genericcloud" has no USB or SATA in its kernel): the throwaway VM the USB test runs `netd` in, and the imported VM of the OVA boot test |
+| `VMCRAFT_TEST_NESTED_IMAGE` | A Debian 13 "generic" amd64 qcow2 ("genericcloud" has no USB or SATA in its kernel): the throwaway VM the USB test runs `netd` in, and the VM of the OVA import and export boot tests |
 | `VMCRAFT_TEST_OVA` | An OVA or OVF another program exported (M7.5): imported, and booted to a login prompt when its guest is Linux. Made in a throwaway VirtualBox VM only, never from the user's own VMs |
 | `VMCRAFT_TEST_LIVE_ISO` | A small live ISO (Alpine "virt" works well) for boot, console and VNC tests |
 | `VMCRAFT_TEST_VIRTIO_WIN` | The virtio-win ISO |

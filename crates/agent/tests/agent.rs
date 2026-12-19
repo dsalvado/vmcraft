@@ -122,10 +122,10 @@ fn commands_run_in_the_shared_engine() {
     );
     assert_eq!(
         other
-            .availability("vm.export-ovf", &args(bundle.clone()))
+            .availability("vm.restart", &args(bundle.clone()))
             .unwrap(),
         Availability::NotImplemented {
-            planned: "M7".into()
+            planned: "M2".into()
         }
     );
     assert_eq!(agent.server.engine().running_count(), 0);
@@ -234,10 +234,10 @@ fn command_errors_arrive_intact() {
         Err(CommandError::Unknown("vm.explode".into()))
     );
     assert_eq!(
-        client.run("vm.export-ovf", &Map::new()),
+        client.run("vm.restart", &Map::new()),
         Err(CommandError::NotImplemented {
-            id: "vm.export-ovf".into(),
-            planned: "M7".into()
+            id: "vm.restart".into(),
+            planned: "M2".into()
         })
     );
     let Err(CommandError::BadArguments(problems)) =

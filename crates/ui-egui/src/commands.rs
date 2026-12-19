@@ -582,7 +582,7 @@ impl Commands {
             }
             return Ok(());
         }
-        if id == "vm.move" {
+        if id == "vm.move" || id == "vm.export-ovf" {
             // The app asks for the folder itself; the engine checks the VM.
             if context.bundle.is_none() {
                 return Err("Select a VM first.".into());
@@ -591,7 +591,8 @@ impl Commands {
                 return Err("This is the preview's sample VM, not a real one.".into());
             }
             if !context.can_pick {
-                return Err("Not in this app yet; use `vmcraft-cli vm move`.".into());
+                let cli = id.trim_start_matches("vm.");
+                return Err(format!("Not in this app yet; use `vmcraft-cli vm {cli}`."));
             }
             return Ok(());
         }

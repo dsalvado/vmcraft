@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs), `package` (move packages), `ovf` (OVF and OVA files), `logging` (the programs' log, on craft-libs' logger) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs), `package` (move packages), `ovf` (OVF and OVA files, read and written), `logging` (the programs' log, on craft-libs' logger) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
@@ -1908,3 +1908,29 @@ against the manifest when there is one (a file the manifest doesn't list refuses
 import), makes the bundle in the staging folder and converts each disk; `Built::finish`
 places it with `move_in::free_folder` and adds it to the library under the engine,
 with the rows and `compat::check`'s. The staging folder goes however the import ends.
+
+### Export to OVA (M7.6)
+
+`ovf::write` makes what other VM software imports: `descriptor` writes OVF 1.0 (the
+form every program reads) with one SATA controller holding every disk and the CD/DVD
+drive (`vmware.sata.ahci`, which VirtualBox reads too), E1000 adapters on one network
+named `NAT` with their MAC addresses in `rasd:Address`, UEFI and Secure Boot as
+optional `vmw:Config` settings, and the guest OS as a CIM id with both common
+importers' own type names (`vmw:osType`, `vbox:OSType`). Each item's `rasd` elements
+are sorted, as the CIM schema has them. `manifest` writes `SHA256(name)= hex` lines,
+`sha256_file` hashes a file with progress, and `pack` writes the OVA (ustar through
+`package::ustar::encode`): the descriptor first, the manifest right after it (the
+order OVF 1.x asks for), then the disks, under a hidden `.partial` name renamed into
+place once synced.
+
+`engine::export_ova::plan` checks the VM (x86_64, not moved away or suspended; an
+encrypted VM is refused by the command), works out each disk's whole chain with
+`linked::full_chains` (snapshots and a linked clone's template included) and the rows
+(`import_ovf::Row`): what each part becomes and what stays (TPM, shared folders, USB
+devices, other settings; UEFI's boot entries, so the guest starts from its fallback
+boot file). The OVA is named like a package (`move_out::free_file`) and its inner
+files from an ASCII stem of the VM's name. `Plan::run` (a job on the VM, so commands
+that would change it are refused meanwhile) writes each chain as a stream-optimized
+VMDK (`disk::export_vmdk`, the chain handed to qemu-img as `json:`, so no stored name
+is followed) into `<folder>/.exporting-<uuid>`, hashes them, and packs the OVA; the
+staging folder goes however it ends. The VM itself is never changed.

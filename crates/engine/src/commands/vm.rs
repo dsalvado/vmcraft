@@ -421,12 +421,6 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(open_bundle),
         },
         planned(
-            "vm.export-ovf",
-            "Export to OVA",
-            "Writes the shut-down VM as an OVA package for other VM software.",
-            "M7",
-        ),
-        planned(
             "vm.restart",
             "Restart Guest",
             "Asks the guest OS to restart.",

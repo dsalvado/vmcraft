@@ -94,6 +94,8 @@ pub enum PickFor {
     BarImage,
     /// Move to Another Host: the folder the package goes to.
     MoveFolder,
+    /// Export to OVA: the folder the OVA goes to.
+    ExportFolder,
     /// Import VM Folder: the bundle folder to copy.
     ImportSource,
     /// Import VM Folder: the folder the copy goes in.

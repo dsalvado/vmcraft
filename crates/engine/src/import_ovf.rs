@@ -203,7 +203,7 @@ pub fn guest_of(e: &Envelope) -> Option<GuestFamily> {
     }
 }
 
-fn family_name(family: GuestFamily) -> &'static str {
+pub(crate) fn family_name(family: GuestFamily) -> &'static str {
     match family {
         GuestFamily::Linux => "Linux",
         GuestFamily::Windows => "Windows",
@@ -212,7 +212,7 @@ fn family_name(family: GuestFamily) -> &'static str {
     }
 }
 
-fn bus_name(bus: DiskBus) -> &'static str {
+pub(crate) fn bus_name(bus: DiskBus) -> &'static str {
     match bus {
         DiskBus::VirtioScsi => "virtio-scsi",
         DiskBus::VirtioBlk => "virtio-blk",
@@ -221,7 +221,7 @@ fn bus_name(bus: DiskBus) -> &'static str {
     }
 }
 
-fn model_name(model: NicModel) -> &'static str {
+pub(crate) fn model_name(model: NicModel) -> &'static str {
     match model {
         NicModel::VirtioNet => "virtio-net",
         NicModel::E1000e => "e1000e",
@@ -229,7 +229,7 @@ fn model_name(model: NicModel) -> &'static str {
 }
 
 /// A size in GiB (or MiB below 1 GiB), for rows.
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     if bytes >= 1 << 30 {
         let tenths = (bytes * 10).div_ceil(1 << 30);
         if tenths.is_multiple_of(10) {

@@ -266,6 +266,24 @@ pub fn convert(qemu_img: &Path, chain: &[PathBuf], to: &Path) -> Result<(), Disk
         .arg(to))
 }
 
+/// Writes what the guest sees through `chain` (an image, then each image under it, as
+/// vmcraft worked them out) as a new stream-optimized VMDK at `to`, which must not exist:
+/// the form an OVA carries (M7.6). As with [`convert`], the chain is handed over whole,
+/// so no name stored in an image is followed.
+pub fn export_vmdk(qemu_img: &Path, chain: &[PathBuf], to: &Path) -> Result<(), DiskError> {
+    if !to.is_absolute() {
+        return Err(DiskError::NotAbsolute(to.display().to_string()));
+    }
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(DiskError::Exists(to.display().to_string()));
+    }
+    run(Command::new(qemu_img)
+        .args(["convert", "-q", "-O", "vmdk"])
+        .args(["-o", "subformat=streamOptimized"])
+        .arg(chain_json(chain)?)
+        .arg(to))
+}
+
 /// Writes the top image of `chain` (an image, then each image under it) again into a
 /// new qcow2 image at `to`, which must not exist, leaving out what reads as zeros and
 /// what it never wrote: Compact Disk (UI.9). With an image under it, `to` keeps only

@@ -1,5 +1,6 @@
 //! Moving a VM to another host (M7.3): `vm.move` writes it as a package and marks it
-//! moved away here ([`crate::move_out`]); `vm.move-back` takes the move back.
+//! moved away here ([`crate::move_out`]); `vm.move-back` takes the move back. Moving
+//! in (M7.4), and import from (M7.5) and export to (M7.6) other programs' OVAs.
 
 use std::path::Path;
 
@@ -11,7 +12,7 @@ use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec,
 use crate::Engine;
 use crate::jobs::Outcome;
 use crate::move_out::{Linked, plan};
-use crate::{compat, import_ovf, move_in};
+use crate::{compat, export_ova, import_ovf, move_in};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
@@ -124,6 +125,15 @@ const IMPORT_OVF_PARAMS: &[ParamSpec] = &[
 const OVF_INFO_PARAMS: &[ParamSpec] =
     &[OVF_SOURCE, OVF_DEVICES, OVF_GUEST, OVF_KEEP_MACS, OVF_NAME];
 
+const EXPORT_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "folder",
+        ParamKind::Path,
+        "The folder the OVA goes to, absolute. It is named after the VM.",
+    ),
+];
+
 const COMPATIBILITY_PARAMS: &[ParamSpec] = &[
     ParamSpec::optional(
         "bundle",
@@ -165,6 +175,15 @@ pub fn commands() -> Vec<Command> {
             params: OVF_INFO_PARAMS,
             enabled: always,
             implementation: Implementation::Ready(ovf_info),
+        },
+        Command {
+            id: "vm.export-ovf",
+            label: "Export to OVA",
+            description: "Writes the shut-down VM as an OVA (<name>.ova) for other VM software: an OVF 1.0 descriptor, each disk as a stream-optimized VMDK written as the VM is now (its snapshots merged in; the VM keeps them), and a SHA-256 manifest. Every disk and the CD/DVD drive go on a SATA controller and the adapters become E1000 on a NAT network, MAC addresses kept; the result's rows say what was written and what stays with this VM (TPM, shared folders, USB devices). Runs as a job (job.list follows it); cancelled or failed, it leaves nothing behind.",
+            shortcut: None,
+            params: EXPORT_PARAMS,
+            enabled: when_shut_down,
+            implementation: Implementation::Ready(export_ovf),
         },
         Command {
             id: "vm.compatibility",
@@ -368,6 +387,36 @@ fn import_ovf(engine: &mut Engine, params: &Params) -> Output {
         )
         .map_err(CommandError::Disabled)?;
     Ok(json!({"job": job.id()}))
+}
+
+fn export_ovf(engine: &mut Engine, params: &Params) -> Output {
+    let (bundle, _) = open_repaired(engine, params)?;
+    if let Some(why) = crate::encryption::blocker(bundle.spec()) {
+        return Err(CommandError::Disabled(why.into()));
+    }
+    let folder = params
+        .path("folder")
+        .ok_or_else(|| CommandError::Failed("folder is required".into()))?;
+    let plan = export_ova::plan(
+        &bundle,
+        &folder,
+        &engine.host.library,
+        engine.host.qemu_img.as_deref(),
+    )
+    .map_err(CommandError::Disabled)?;
+    let ova = plan.destination.clone();
+    let rows = plan.rows.clone();
+    let label = format!("Exporting {}", plan.name());
+    let job = engine
+        .jobs()
+        .start(
+            "vm.export-ovf",
+            label,
+            Some(bundle.root()),
+            Box::new(move |ticket| Ok(Outcome::Done(plan.run(ticket)?))),
+        )
+        .map_err(CommandError::Disabled)?;
+    Ok(json!({"job": job.id(), "ova": ova, "rows": rows}))
 }
 
 fn ovf_info(_: &mut Engine, params: &Params) -> Output {

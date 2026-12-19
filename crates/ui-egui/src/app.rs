@@ -271,6 +271,8 @@ pub struct Vmcraft {
     bar_drive: Option<(String, String)>,
     /// The VM Move to Another Host asked a folder for.
     move_target: Option<String>,
+    /// The VM Export to OVA asked a folder for.
+    export_target: Option<String>,
     /// Import VM Folder: the bundle folder picked, while the destination is asked.
     import_source: Option<String>,
     /// A folder to show in the file manager at the next frame.
@@ -402,6 +404,7 @@ impl Vmcraft {
             device_bar: None,
             bar_drive: None,
             move_target: None,
+            export_target: None,
             import_source: None,
             to_reveal: None,
             description: None,
@@ -1349,6 +1352,13 @@ impl Vmcraft {
                     );
                 }
             }
+            "vm.export-ovf" => {
+                let target = self.target();
+                if let (Some(picker), Some(target)) = (&mut self.picker, target) {
+                    self.export_target = Some(target.bundle);
+                    picker.ask(PickFor::ExportFolder, "Folder for the OVA", Pick::Folder);
+                }
+            }
             "vm.import" => {
                 if let Some(picker) = &mut self.picker {
                     self.import_source = None;
@@ -1710,6 +1720,7 @@ impl Vmcraft {
                     }
                     (PickFor::BarImage, _) => self.bar_picked(&path),
                     (PickFor::MoveFolder, _) => self.move_to(&path),
+                    (PickFor::ExportFolder, _) => self.export_to(&path),
                     (PickFor::ImportSource, _) => {
                         self.import_source = Some(path);
                         if let Some(picker) = &mut self.picker {
@@ -2739,6 +2750,25 @@ impl Vmcraft {
                     .unwrap_or(folder);
                 self.notes.push(format!(
                     "Moving to {package}. The status bar shows how far it got; when it is done, import the package on the other host."
+                ));
+                self.jobs.look_soon();
+            }
+            Err(error) => self.notes.push(error),
+        }
+    }
+
+    fn export_to(&mut self, folder: &str) {
+        let Some(bundle) = self.export_target.take() else {
+            return;
+        };
+        let mut arguments = Map::new();
+        arguments.insert("bundle".into(), Value::String(bundle));
+        arguments.insert("folder".into(), Value::String(folder.to_owned()));
+        match self.backend.run("vm.export-ovf", &arguments) {
+            Ok(started) => {
+                let ova = started.get("ova").and_then(Value::as_str).unwrap_or(folder);
+                self.notes.push(format!(
+                    "Exporting to {ova}. The status bar shows how far it got; the TPM, shared folders and USB devices stay with this VM."
                 ));
                 self.jobs.look_soon();
             }

@@ -260,11 +260,16 @@ fn image_of(
 
 /// `<folder>/<name>.vmcraftpkg`, or `<name> 2.vmcraftpkg` and so on when taken.
 pub fn free_name(folder: &Path, vm_name: &str) -> Result<PathBuf, String> {
+    free_file(folder, vm_name, vm_core::branding::PACKAGE_EXTENSION)
+}
+
+/// `<folder>/<name>.<extension>`, or `<name> 2.<extension>` and so on when taken, the
+/// name made safe as a bundle folder's is.
+pub fn free_file(folder: &Path, vm_name: &str, extension: &str) -> Result<PathBuf, String> {
     let bundle_name = bundle::folder_name_for(vm_name);
     let stem = bundle_name
         .strip_suffix(&format!(".{}", vm_core::branding::BUNDLE_EXTENSION))
         .unwrap_or("vm");
-    let extension = vm_core::branding::PACKAGE_EXTENSION;
     for n in 1..100 {
         let name = if n == 1 {
             format!("{stem}.{extension}")
@@ -277,7 +282,7 @@ pub fn free_name(folder: &Path, vm_name: &str) -> Result<PathBuf, String> {
         }
     }
     Err(format!(
-        "{} holds too many packages of this VM already.",
+        "{} holds too many exports of this VM already.",
         folder.display()
     ))
 }
