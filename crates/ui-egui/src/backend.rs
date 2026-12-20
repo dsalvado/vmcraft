@@ -76,7 +76,7 @@ pub trait HostClipboard {
 }
 
 /// What a path is picked for, so its answer goes back to what asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PickFor {
     /// Open VM Bundle: a bundle folder.
     OpenBundle,
@@ -96,6 +96,14 @@ pub enum PickFor {
     MoveFolder,
     /// Export to OVA: the folder the OVA goes to.
     ExportFolder,
+    /// Move In: the package another host wrote.
+    Package,
+    /// Move In: the folder the VM goes in.
+    MoveInFolder,
+    /// Import OVA or OVF: the file.
+    ImportOvfSource,
+    /// Import OVA or OVF: the folder the VM goes in.
+    ImportOvfFolder,
     /// Import VM Folder: the bundle folder to copy.
     ImportSource,
     /// Import VM Folder: the folder the copy goes in.

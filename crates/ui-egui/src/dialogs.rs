@@ -60,7 +60,7 @@ pub enum Outcome {
     Closed,
 }
 
-fn run(id: &str, arguments: Value) -> Outcome {
+pub(crate) fn run(id: &str, arguments: Value) -> Outcome {
     Outcome::Run {
         id: id.into(),
         arguments: arguments.as_object().cloned().unwrap_or_default(),
@@ -68,7 +68,7 @@ fn run(id: &str, arguments: Value) -> Outcome {
 }
 
 /// The OK and Cancel pair, OK labelled `accept`.
-fn ok_cancel(accept: &str) -> [FooterButton; 2] {
+pub(crate) fn ok_cancel(accept: &str) -> [FooterButton; 2] {
     [
         FooterButton::new(accept.to_owned(), DialogRole::Accept),
         FooterButton::new("Cancel", DialogRole::Cancel),

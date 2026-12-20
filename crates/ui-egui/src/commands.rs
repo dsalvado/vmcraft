@@ -583,17 +583,20 @@ impl Commands {
             return Ok(());
         }
         if id == "vm.move" || id == "vm.export-ovf" {
-            // The app asks for the folder itself; the engine checks the VM.
+            // The app asks for the folder in its form; the engine checks the VM.
             if context.bundle.is_none() {
                 return Err("Select a VM first.".into());
             }
             if context.sample {
                 return Err("This is the preview's sample VM, not a real one.".into());
             }
-            if !context.can_pick {
-                let cli = id.trim_start_matches("vm.");
-                return Err(format!("Not in this app yet; use `vmcraft-cli vm {cli}`."));
+            if context.running == Some(true) {
+                return Err("Shut the VM down first.".into());
             }
+            return Ok(());
+        }
+        if id == "vm.move-in" || id == "vm.import-ovf" {
+            // The app asks for the file and the choices in its form.
             return Ok(());
         }
         if info.local {

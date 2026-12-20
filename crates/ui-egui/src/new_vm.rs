@@ -463,6 +463,10 @@ impl NewVmForm {
             | PickFor::BarImage
             | PickFor::MoveFolder
             | PickFor::ExportFolder
+            | PickFor::Package
+            | PickFor::MoveInFolder
+            | PickFor::ImportOvfSource
+            | PickFor::ImportOvfFolder
             | PickFor::ImportSource
             | PickFor::ImportDestination
             | PickFor::Screenshot

@@ -269,10 +269,6 @@ pub struct Vmcraft {
     device_bar: Option<DeviceBar>,
     /// The VM and CD/DVD drive the device bar asked a disc image for.
     bar_drive: Option<(String, String)>,
-    /// The VM Move to Another Host asked a folder for.
-    move_target: Option<String>,
-    /// The VM Export to OVA asked a folder for.
-    export_target: Option<String>,
     /// Import VM Folder: the bundle folder picked, while the destination is asked.
     import_source: Option<String>,
     /// A folder to show in the file manager at the next frame.
@@ -295,6 +291,8 @@ pub struct Vmcraft {
     /// `vm.info` of the VM in front, by bundle, for its device list; read again after
     /// a dialog changed something.
     hardware: Option<(String, Value)>,
+    /// The summary page's Compatibility section shows the needs that are met in full.
+    compat_expanded: bool,
     /// The status bar's line about the VM in front's USB devices and shared folders.
     devices_line: Option<String>,
     /// Text to put on the clipboard on the next pass.
@@ -364,6 +362,10 @@ pub enum Open {
     Editor(NetworkEditor),
     NewVm(Box<NewVmForm>),
     Devices(crate::devices::RemovableDevices),
+    MoveOut(Box<crate::moves::MoveOut>),
+    MoveIn(Box<crate::moves::MoveIn>),
+    ImportOvf(Box<crate::moves::ImportOvf>),
+    Export(Box<crate::moves::ExportOva>),
 }
 
 impl Vmcraft {
@@ -403,8 +405,6 @@ impl Vmcraft {
             log_views: Vec::new(),
             device_bar: None,
             bar_drive: None,
-            move_target: None,
-            export_target: None,
             import_source: None,
             to_reveal: None,
             description: None,
@@ -427,6 +427,7 @@ impl Vmcraft {
             autofit: true,
             share_clipboard: true,
             hardware: None,
+            compat_expanded: false,
             clipboard_agent: None,
             full_screen: false,
             full_screen_applied: false,
@@ -839,6 +840,10 @@ impl Vmcraft {
             Some(Open::Take(take)) => Ok(take.accept()),
             Some(Open::Clone(form)) => form.accept(),
             Some(Open::NewVm(form)) => form.accept(),
+            Some(Open::MoveOut(form)) => form.accept(),
+            Some(Open::MoveIn(form)) => form.accept(),
+            Some(Open::ImportOvf(form)) => form.accept(),
+            Some(Open::Export(form)) => form.accept(),
             Some(Open::Template(form)) => Ok(form.accept()),
             Some(Open::Rename(form)) => Ok(form.accept()),
             Some(Open::Scan(form)) => Ok(form.accept()),
@@ -963,6 +968,10 @@ impl Vmcraft {
                 match &mut self.dialog {
                     Some(Open::Clone(form)) => form.reopen(),
                     Some(Open::NewVm(form)) => form.reopen(),
+                    Some(Open::MoveOut(form)) => form.reopen(),
+                    Some(Open::MoveIn(form)) => form.reopen(),
+                    Some(Open::ImportOvf(form)) => form.reopen(),
+                    Some(Open::Export(form)) => form.reopen(),
                     _ => {}
                 }
                 return;
@@ -987,6 +996,14 @@ impl Vmcraft {
         };
         let new_vm = match &self.dialog {
             Some(Open::NewVm(form)) => Some(form.clone()),
+            _ => None,
+        };
+        // The move and interchange forms come back as they were when the backend
+        // refuses what they asked.
+        let move_form = match &self.dialog {
+            Some(
+                form @ (Open::MoveOut(_) | Open::MoveIn(_) | Open::ImportOvf(_) | Open::Export(_)),
+            ) => Some(form.clone()),
             _ => None,
         };
         // Removable Devices comes back after each of its commands, read afresh.
@@ -1024,6 +1041,9 @@ impl Vmcraft {
                     }
                 } else if from_manager {
                     self.open_manager();
+                } else if let (None, Some(mut form)) = (&made, move_form) {
+                    reopen_move_form(&mut form);
+                    self.dialog = Some(form);
                 } else if let (None, Some(mut form)) = (&made, new_vm) {
                     // The backend refused it: the form comes back as it was.
                     form.reopen();
@@ -1139,6 +1159,32 @@ impl Vmcraft {
             }
             Some(Open::Editor(dialog)) => dialog.show(ui),
             Some(Open::Devices(dialog)) => dialog.show(ui),
+            Some(Open::MoveOut(dialog)) => {
+                let answer = dialog.show(ui);
+                ask_picker(&mut self.picker, dialog.take_browse());
+                answer
+            }
+            Some(Open::Export(dialog)) => {
+                let answer = dialog.show(ui);
+                ask_picker(&mut self.picker, dialog.take_browse());
+                answer
+            }
+            Some(Open::MoveIn(dialog)) => {
+                let answer = dialog.show(ui);
+                ask_picker(&mut self.picker, dialog.take_browse());
+                if let Some((id, arguments)) = dialog.take_request() {
+                    dialog.answer(self.backend.run(&id, &arguments));
+                }
+                answer
+            }
+            Some(Open::ImportOvf(dialog)) => {
+                let answer = dialog.show(ui);
+                ask_picker(&mut self.picker, dialog.take_browse());
+                if let Some((id, arguments)) = dialog.take_request() {
+                    dialog.answer(self.backend.run(&id, &arguments));
+                }
+                answer
+            }
             Some(Open::NewVm(dialog)) => {
                 let answer = dialog.show(ui);
                 // The wizard's own requests: a download and its progress.
@@ -1341,22 +1387,43 @@ impl Vmcraft {
                     });
                 }
             }
-            "vm.move" => {
-                let target = self.target();
-                if let (Some(picker), Some(target)) = (&mut self.picker, target) {
-                    self.move_target = Some(target.bundle);
+            "vm.move" => self.open_move_out(),
+            "vm.export-ovf" => {
+                if let Some(target) = self.target() {
+                    let can_browse = self.picker.is_some();
+                    self.dialog = Some(Open::Export(Box::new(crate::moves::ExportOva::new(
+                        target, can_browse,
+                    ))));
+                }
+            }
+            "vm.move-in" => {
+                let networks = self
+                    .backend
+                    .run("network.list", &Map::new())
+                    .unwrap_or(Value::Null);
+                let can_browse = self.picker.is_some();
+                self.dialog = Some(Open::MoveIn(Box::new(crate::moves::MoveIn::new(
+                    &networks, can_browse,
+                ))));
+                if let Some(picker) = &mut self.picker {
                     picker.ask(
-                        PickFor::MoveFolder,
-                        "Folder for the Package (a USB drive, a share)",
-                        Pick::Folder,
+                        PickFor::Package,
+                        "Package to Move In",
+                        crate::moves::PACKAGE_PICK,
                     );
                 }
             }
-            "vm.export-ovf" => {
-                let target = self.target();
-                if let (Some(picker), Some(target)) = (&mut self.picker, target) {
-                    self.export_target = Some(target.bundle);
-                    picker.ask(PickFor::ExportFolder, "Folder for the OVA", Pick::Folder);
+            "vm.import-ovf" => {
+                let can_browse = self.picker.is_some();
+                self.dialog = Some(Open::ImportOvf(Box::new(crate::moves::ImportOvf::new(
+                    can_browse,
+                ))));
+                if let Some(picker) = &mut self.picker {
+                    picker.ask(
+                        PickFor::ImportOvfSource,
+                        "OVA or OVF to Import",
+                        crate::moves::OVF_PICK,
+                    );
                 }
             }
             "vm.import" => {
@@ -1646,7 +1713,16 @@ impl Vmcraft {
         let done = match result {
             Ok(done) => {
                 let label = self.commands.get(id).map_or(id, |info| info.label.as_str());
-                self.notes.push(format!("{label}: done."));
+                if done.get("job").is_some() {
+                    // A long command runs on as a job: the status bar follows it, and
+                    // says when it is done.
+                    self.notes.push(format!(
+                        "{label}: started. The status bar shows how far it got."
+                    ));
+                    self.jobs.look_soon();
+                } else {
+                    self.notes.push(format!("{label}: done."));
+                }
                 for key in ["warning", "memory_skipped", "note"] {
                     if let Some(text) = done.get(key).and_then(Value::as_str) {
                         self.notes.push(text.chars().take(500).collect());
@@ -1719,8 +1795,15 @@ impl Vmcraft {
                         settings.picked_add_image(&path);
                     }
                     (PickFor::BarImage, _) => self.bar_picked(&path),
-                    (PickFor::MoveFolder, _) => self.move_to(&path),
-                    (PickFor::ExportFolder, _) => self.export_to(&path),
+                    (PickFor::MoveFolder, Some(Open::MoveOut(form))) => form.picked(&path),
+                    (PickFor::ExportFolder, Some(Open::Export(form))) => form.picked(&path),
+                    (PickFor::Package | PickFor::MoveInFolder, Some(Open::MoveIn(form))) => {
+                        form.picked(purpose, &path)
+                    }
+                    (
+                        PickFor::ImportOvfSource | PickFor::ImportOvfFolder,
+                        Some(Open::ImportOvf(form)),
+                    ) => form.picked(purpose, &path),
                     (PickFor::ImportSource, _) => {
                         self.import_source = Some(path);
                         if let Some(picker) = &mut self.picker {
@@ -2735,45 +2818,34 @@ impl Vmcraft {
         }
     }
 
-    fn move_to(&mut self, folder: &str) {
-        let Some(bundle) = self.move_target.take() else {
+    /// Move to Another Host over the VM in front: whether it is a linked clone (one of
+    /// its disks stands on a template's) is read from its settings.
+    fn open_move_out(&mut self) {
+        let Some(target) = self.target() else {
             return;
         };
+        let suspended = self.current().is_some_and(|tab| tab.suspended);
         let mut arguments = Map::new();
-        arguments.insert("bundle".into(), Value::String(bundle));
-        arguments.insert("folder".into(), Value::String(folder.to_owned()));
-        match self.backend.run("vm.move", &arguments) {
-            Ok(started) => {
-                let package = started
-                    .get("package")
-                    .and_then(Value::as_str)
-                    .unwrap_or(folder);
-                self.notes.push(format!(
-                    "Moving to {package}. The status bar shows how far it got; when it is done, import the package on the other host."
-                ));
-                self.jobs.look_soon();
-            }
-            Err(error) => self.notes.push(error),
-        }
-    }
-
-    fn export_to(&mut self, folder: &str) {
-        let Some(bundle) = self.export_target.take() else {
-            return;
-        };
-        let mut arguments = Map::new();
-        arguments.insert("bundle".into(), Value::String(bundle));
-        arguments.insert("folder".into(), Value::String(folder.to_owned()));
-        match self.backend.run("vm.export-ovf", &arguments) {
-            Ok(started) => {
-                let ova = started.get("ova").and_then(Value::as_str).unwrap_or(folder);
-                self.notes.push(format!(
-                    "Exporting to {ova}. The status bar shows how far it got; the TPM, shared folders and USB devices stay with this VM."
-                ));
-                self.jobs.look_soon();
-            }
-            Err(error) => self.notes.push(error),
-        }
+        arguments.insert("bundle".into(), Value::String(target.bundle.clone()));
+        let linked = self
+            .backend
+            .run("vm.info", &arguments)
+            .ok()
+            .and_then(|info| {
+                info.get("spec")
+                    .and_then(|spec| spec.get("disks"))
+                    .and_then(Value::as_array)
+                    .map(|disks| {
+                        disks
+                            .iter()
+                            .any(|disk| disk.get("base").is_some_and(|base| !base.is_null()))
+                    })
+            })
+            .unwrap_or(false);
+        let can_browse = self.picker.is_some();
+        self.dialog = Some(Open::MoveOut(Box::new(crate::moves::MoveOut::new(
+            target, linked, suspended, can_browse,
+        ))));
     }
 
     /// The device bar under the console, once the console has shown.
@@ -2895,6 +2967,16 @@ impl Vmcraft {
         let mut save_description = false;
         let info = self.hardware_of(&tab.bundle);
         let devices = crate::hardware::devices(&info);
+        // What this computer gives the VM (M7.7): a VM that moved away runs elsewhere.
+        let needs = if tab.moved || tab.sample {
+            Vec::new()
+        } else {
+            info.get("compatibility")
+                .map(crate::compat_view::needs)
+                .unwrap_or_default()
+        };
+        let mut compat_fire = None;
+        let mut compat_expanded = self.compat_expanded;
         let mut details = vec![("State".to_owned(), state.to_owned())];
         details.extend(crate::hardware::details(&info, &tab.bundle));
         details.extend(crate::hardware::history(&info));
@@ -2994,6 +3076,9 @@ impl Vmcraft {
                             copy_password = self.password_panel(ui, &info, &tab.bundle);
                         });
                         Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
+                            if !needs.is_empty() {
+                                crate::compat_view::banner(ui, &needs, "This VM");
+                            }
                             let thumbnail = self.console.as_ref().filter(|view| {
                                 view.bundle() == tab.bundle && view.size().is_some()
                             });
@@ -3023,6 +3108,11 @@ impl Vmcraft {
                                             }
                                         });
                                 });
+                            if !needs.is_empty() {
+                                let shown =
+                                    crate::compat_view::section(ui, &needs, &mut compat_expanded);
+                                compat_fire = shown.fire;
+                            }
                             if let Some(copy) = self.network_panel(ui) {
                                 self.to_copy.push(copy);
                             }
@@ -3032,6 +3122,10 @@ impl Vmcraft {
                         });
                     });
             });
+        self.compat_expanded = compat_expanded;
+        if let Some(id) = compat_fire {
+            self.fire(id);
+        }
         if open_console {
             self.fire("vm.console");
         }
@@ -3532,6 +3626,11 @@ impl Vmcraft {
         {
             object.insert("snapshot_list".into(), snapshots);
         }
+        if let Some(object) = info.as_object_mut()
+            && let Ok(compatibility) = self.backend.run("vm.compatibility", &arguments)
+        {
+            object.insert("compatibility".into(), compatibility);
+        }
         self.hardware = Some((bundle.to_owned(), info.clone()));
         info
     }
@@ -3685,6 +3784,24 @@ impl Vmcraft {
             Button::new("Refresh").command("vm.addresses").show(ui);
         });
         copy
+    }
+}
+
+/// Asks the picker for what a form's Browse button wants, when the window has one.
+fn ask_picker(picker: &mut Option<Box<dyn PathPicker>>, browse: Option<crate::moves::Browse>) {
+    if let (Some(picker), Some((purpose, title, pick))) = (picker, browse) {
+        picker.ask(purpose, title, pick);
+    }
+}
+
+/// Shows a move or interchange form again, as it was.
+fn reopen_move_form(form: &mut Open) {
+    match form {
+        Open::MoveOut(form) => form.reopen(),
+        Open::MoveIn(form) => form.reopen(),
+        Open::ImportOvf(form) => form.reopen(),
+        Open::Export(form) => form.reopen(),
+        _ => {}
     }
 }
 

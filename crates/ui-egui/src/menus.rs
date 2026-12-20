@@ -25,6 +25,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "vm.scan",
             "vm.import",
             "vm.import-ovf",
+            "vm.move-in",
             "file.autostart",
             SEPARATOR,
             "host.add",

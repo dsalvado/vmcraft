@@ -4,6 +4,7 @@ pub mod about;
 pub mod app;
 pub mod backend;
 pub mod commands;
+pub mod compat_view;
 #[cfg(target_os = "linux")]
 pub mod console_input;
 pub mod console_view;
@@ -22,6 +23,7 @@ pub mod library;
 pub mod log_view;
 pub mod look;
 pub mod menus;
+pub mod moves;
 pub mod network;
 pub mod new_vm;
 pub mod serial_view;

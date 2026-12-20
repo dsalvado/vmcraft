@@ -1,6 +1,7 @@
-//! Move to Another Host (M7.3) from the VM menu: a folder is asked for, the move runs
-//! as a job in the status bar, and the VM ends marked moved away. Export to OVA (M7.6)
-//! asks for a folder the same way.
+//! The forms of moves and interchange (M7.7): Move to Another Host writes a package
+//! and marks the VM moved away; Move In on a second library reads the package, shows
+//! what the VM becomes there, and brings it in; Export to OVA writes an OVA, and Import
+//! OVA or OVF reads it back. The VM page shows its compatibility.
 
 #![cfg(unix)]
 #![allow(
@@ -11,7 +12,8 @@
 )]
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use craft::ui::testing::Fixture;
@@ -21,6 +23,7 @@ use engine::commands::Registry;
 use engine::host::{Host, Secrets};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+use ui_egui::app::Open;
 use ui_egui::backend::{Backend, PathPicker, Pick, PickFor};
 use ui_egui::{BuildInfo, Vmcraft};
 
@@ -43,22 +46,23 @@ impl Backend for Local {
     }
 }
 
-/// Answers every question with the same folder.
+/// Answers each question with the path given for its purpose; a question with none
+/// is cancelled.
+#[derive(Default)]
 struct Picker {
-    folder: String,
-    asked: Vec<PickFor>,
+    answers: HashMap<PickFor, String>,
+    asked: Vec<(PickFor, Pick)>,
 }
 
 impl PathPicker for Picker {
     fn ask(&mut self, purpose: PickFor, _title: &str, pick: Pick) {
-        assert_eq!(pick, Pick::Folder);
-        self.asked.push(purpose);
+        self.asked.push((purpose, pick));
     }
 
     fn poll(&mut self) -> Vec<(PickFor, Result<Option<String>, String>)> {
         self.asked
             .drain(..)
-            .map(|purpose| (purpose, Ok(Some(self.folder.clone()))))
+            .map(|(purpose, _)| (purpose, Ok(self.answers.get(&purpose).cloned())))
             .collect()
     }
 }
@@ -67,59 +71,104 @@ fn shows(fixture: &Fixture, words: &str) -> bool {
     fixture.texts().iter().any(|t| t.text.contains(words))
 }
 
-#[test]
-fn move_to_another_host_asks_for_a_folder_and_moves_the_vm() {
-    let dir = TempDir::new().unwrap();
-    let mut host = Host::empty(dir.path().join("run"));
+/// An engine over a library of its own in `dir`.
+fn local(dir: &Path) -> Local {
+    let mut host = Host::empty(dir.join("run"));
     host.qemu_version = Some((8, 2));
-    host.library = dir.path().join("library.json");
-    host.networks = dir.path().join("networks.json");
-    host.secrets = Secrets::Folder(dir.path().join("secrets"));
-    host.logs = dir.path().join("logs");
-    let mut local = Local {
+    host.vm_folder = dir.join("vms");
+    host.library = dir.join("library.json");
+    host.networks = dir.join("networks.json");
+    host.secrets = Secrets::Folder(dir.join("secrets"));
+    host.logs = dir.join("logs");
+    Local {
         engine: Engine::new(host),
         registry: Registry::default(),
-    };
-    let made = local
-        .run(
-            "vm.create",
-            json!({"folder": dir.path(), "name": "Desk", "disk-gib": 0})
-                .as_object()
-                .unwrap(),
-        )
-        .unwrap();
-    let bundle = PathBuf::from(made["bundle"].as_str().unwrap());
-    let away = dir.path().join("usb-drive");
-    std::fs::create_dir(&away).unwrap();
+    }
+}
+
+/// A window over `local` with `picker`, showing its first VM when it has one.
+fn window(local: Local, picker: Picker) -> (Rc<RefCell<Vmcraft>>, Fixture) {
     let mut app =
-        Vmcraft::new(Box::new(local), BuildInfo::UNKNOWN, false).with_picker(Box::new(Picker {
-            folder: away.to_str().unwrap().to_owned(),
-            asked: Vec::new(),
-        }));
+        Vmcraft::new(Box::new(local), BuildInfo::UNKNOWN, false).with_picker(Box::new(picker));
     app.show_vm(0);
     let app = Rc::new(RefCell::new(app));
     let mut fixture = Fixture::new({
         let app = Rc::clone(&app);
         move |ui| app.borrow_mut().ui(ui)
     });
-    fixture.room(Vec2::new(1400.0, 900.0)).idle(4);
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(4);
+    (app, fixture)
+}
 
-    // The VM menu's command (command buttons go to the shell, so fired as it would).
-    app.borrow_mut().fire("vm.move");
-    fixture.idle(4);
-    let package = away.join("Desk.vmcraftpkg");
-    assert!(shows(&fixture, "Moving to "), "{:?}", fixture.texts());
-    // The job ends, and its last step runs at the window's next look at the jobs.
-    for _ in 0..200 {
+/// Lets the jobs run until `done` holds, then lets the window see they ended.
+fn until(fixture: &mut Fixture, done: impl Fn() -> bool) {
+    for _ in 0..300 {
         fixture.advance(1.0).idle(2);
-        if bundle.join("moved.json").is_file() {
+        if done() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(bundle.join("moved.json").is_file());
-    assert!(package.is_file());
+    assert!(done());
     fixture.advance(1.0).idle(4);
+}
+
+fn made_vm(local: &mut Local, folder: &Path) -> PathBuf {
+    let made = local
+        .run(
+            "vm.create",
+            json!({"folder": folder, "name": "Desk", "disk-gib": 0})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+    PathBuf::from(made["bundle"].as_str().unwrap())
+}
+
+#[test]
+fn a_vm_moves_out_through_its_form_and_in_on_another_library() {
+    let dir = TempDir::new().unwrap();
+    let here = dir.path().join("here");
+    let there = dir.path().join("there");
+    let away = dir.path().join("usb-drive");
+    for folder in [&here, &there, &away] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let mut first = local(&here);
+    let bundle = made_vm(&mut first, &here);
+    let (app, mut fixture) = window(first, Picker::default());
+
+    // The VM page says what this computer gives the VM: this one has no QEMU.
+    assert!(
+        shows(&fixture, "This VM can't start on this computer"),
+        "{:?}",
+        fixture.texts()
+    );
+    assert!(shows(&fixture, "Blocks the start"), "{:?}", fixture.texts());
+
+    // Move to Another Host opens its form; OK without a folder says what is missing.
+    app.borrow_mut().fire("vm.move");
+    fixture.idle(4);
+    assert!(
+        shows(&fixture, "Move Desk to Another Host"),
+        "{:?}",
+        fixture.texts()
+    );
+    app.borrow_mut().accept_dialog();
+    fixture.idle(2);
+    assert!(shows(&fixture, "Choose the folder the package goes to"));
+    match app.borrow_mut().dialog() {
+        Some(Open::MoveOut(form)) => form.folder = away.to_str().unwrap().to_owned(),
+        other => panic!("not the move form: {other:?}"),
+    }
+    app.borrow_mut().accept_dialog();
+    fixture.idle(4);
+    assert!(
+        shows(&fixture, "Move to Another Host: started"),
+        "{:?}",
+        fixture.texts()
+    );
+    until(&mut fixture, || bundle.join("moved.json").is_file());
     assert!(
         shows(&fixture, "Moving Desk is done."),
         "{:?}",
@@ -130,65 +179,133 @@ fn move_to_another_host_asks_for_a_folder_and_moves_the_vm() {
         "{:?}",
         fixture.texts()
     );
+    let package = away.join("Desk.vmcraftpkg");
+    assert!(package.is_file());
 
-    // Taking the move back makes it this host's again.
-    app.borrow_mut().fire("vm.move-back");
-    fixture.advance(1.0).idle(4);
-    assert!(!bundle.join("moved.json").exists());
-    assert!(shows(&fixture, "Powered off"), "{:?}", fixture.texts());
-}
-
-#[test]
-fn export_to_ova_asks_for_a_folder_and_writes_the_ova() {
-    let dir = TempDir::new().unwrap();
-    let mut host = Host::empty(dir.path().join("run"));
-    host.qemu_version = Some((8, 2));
-    host.library = dir.path().join("library.json");
-    host.networks = dir.path().join("networks.json");
-    host.secrets = Secrets::Folder(dir.path().join("secrets"));
-    host.logs = dir.path().join("logs");
-    let mut local = Local {
-        engine: Engine::new(host),
-        registry: Registry::default(),
+    // On the other library, Move In asks for the package and reads it at once.
+    let picker = Picker {
+        answers: HashMap::from([(PickFor::Package, package.to_str().unwrap().to_owned())]),
+        ..Picker::default()
     };
-    local
-        .run(
-            "vm.create",
-            json!({"folder": dir.path(), "name": "Desk", "disk-gib": 0})
-                .as_object()
-                .unwrap(),
-        )
-        .unwrap();
-    let away = dir.path().join("usb-drive");
-    std::fs::create_dir(&away).unwrap();
-    let mut app =
-        Vmcraft::new(Box::new(local), BuildInfo::UNKNOWN, false).with_picker(Box::new(Picker {
-            folder: away.to_str().unwrap().to_owned(),
-            asked: Vec::new(),
-        }));
-    app.show_vm(0);
-    let app = Rc::new(RefCell::new(app));
+    let (other, mut fixture) = window(local(&there), picker);
+    other.borrow_mut().fire("vm.move-in");
+    fixture.idle(6);
+    assert!(
+        shows(&fixture, "Move In from Another Host"),
+        "{:?}",
+        fixture.texts()
+    );
+    assert!(
+        shows(&fixture, "Desk can't start on this computer"),
+        "{:?}",
+        fixture.texts()
+    );
+    assert!(shows(&fixture, "Processor model"), "{:?}", fixture.texts());
+    other.borrow_mut().accept_dialog();
+    fixture.idle(4);
+    assert!(
+        shows(&fixture, "Move In from Another Host: started"),
+        "{:?}",
+        fixture.texts()
+    );
+    let moved_in = there.join("vms").join("Desk.vmcraft");
+    until(&mut fixture, || moved_in.join("vm.json").is_file());
+    assert!(
+        shows(&fixture, "Moving in Desk is done."),
+        "{:?}",
+        fixture.texts()
+    );
+
+    // Back here, the move is taken back.
+    app.borrow_mut().fire("vm.move-back");
     let mut fixture = Fixture::new({
         let app = Rc::clone(&app);
         move |ui| app.borrow_mut().ui(ui)
     });
-    fixture.room(Vec2::new(1400.0, 900.0)).idle(4);
+    fixture.room(Vec2::new(1400.0, 1000.0)).advance(1.0).idle(4);
+    assert!(!bundle.join("moved.json").exists());
+}
+
+#[test]
+fn a_vm_exports_to_an_ova_that_imports_back() {
+    let dir = TempDir::new().unwrap();
+    let here = dir.path().join("here");
+    let there = dir.path().join("there");
+    let away = dir.path().join("usb-drive");
+    for folder in [&here, &there, &away] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let mut first = local(&here);
+    made_vm(&mut first, &here);
+    let picker = Picker {
+        answers: HashMap::from([(PickFor::ExportFolder, away.to_str().unwrap().to_owned())]),
+        ..Picker::default()
+    };
+    let (app, mut fixture) = window(first, picker);
 
     app.borrow_mut().fire("vm.export-ovf");
     fixture.idle(4);
-    assert!(shows(&fixture, "Exporting to "), "{:?}", fixture.texts());
-    let ova = away.join("Desk.ova");
-    for _ in 0..200 {
-        fixture.advance(1.0).idle(2);
-        if ova.is_file() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    assert!(
+        shows(&fixture, "Export Desk to OVA"),
+        "{:?}",
+        fixture.texts()
+    );
+    assert!(
+        shows(&fixture, "Stays with this VM"),
+        "{:?}",
+        fixture.texts()
+    );
+    // Browse fills the folder in.
+    let browse = fixture
+        .by_label("Browse…")
+        .expect("the folder row has Browse");
+    fixture.click(&browse).idle(4);
+    match app.borrow_mut().dialog() {
+        Some(Open::Export(form)) => assert_eq!(form.folder, away.to_str().unwrap()),
+        other => panic!("not the export form: {other:?}"),
     }
-    assert!(ova.is_file());
-    fixture.advance(1.0).idle(4);
+    app.borrow_mut().accept_dialog();
+    fixture.idle(4);
+    let ova = away.join("Desk.ova");
+    until(&mut fixture, || ova.is_file());
     assert!(
         shows(&fixture, "Exporting Desk is done."),
+        "{:?}",
+        fixture.texts()
+    );
+
+    // Another library imports it: the form reads the file before anything is made.
+    let picker = Picker {
+        answers: HashMap::from([(PickFor::ImportOvfSource, ova.to_str().unwrap().to_owned())]),
+        ..Picker::default()
+    };
+    let (other, mut fixture) = window(local(&there), picker);
+    other.borrow_mut().fire("vm.import-ovf");
+    fixture.idle(6);
+    assert!(
+        shows(&fixture, "Import OVA or OVF"),
+        "{:?}",
+        fixture.texts()
+    );
+    assert!(
+        shows(&fixture, "2 processors, 2.0 GB of memory"),
+        "{:?}",
+        fixture.texts()
+    );
+    assert!(shows(&fixture, "Linux, "), "{:?}", fixture.texts());
+    match other.borrow_mut().dialog() {
+        Some(Open::ImportOvf(form)) => {
+            assert_eq!(form.name, "Desk");
+            form.name = "Desk copy".into();
+        }
+        other => panic!("not the import form: {other:?}"),
+    }
+    other.borrow_mut().accept_dialog();
+    fixture.idle(4);
+    let imported = there.join("vms").join("Desk copy.vmcraft");
+    until(&mut fixture, || imported.join("vm.json").is_file());
+    assert!(
+        shows(&fixture, "Importing Desk copy is done."),
         "{:?}",
         fixture.texts()
     );

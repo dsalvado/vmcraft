@@ -1934,3 +1934,24 @@ that would change it are refused meanwhile) writes each chain as a stream-optimi
 VMDK (`disk::export_vmdk`, the chain handed to qemu-img as `json:`, so no stored name
 is followed) into `<folder>/.exporting-<uuid>`, hashes them, and packs the OVA; the
 staging folder goes however it ends. The VM itself is never changed.
+
+### The forms of moves and interchange (M7.7)
+
+`ui-egui::moves` holds four forms, each gathering choices and saying what to run
+(`dialogs::Outcome`), as the other dialogs do: `MoveOut` (`vm.move`: the folder, a
+linked clone's flatten or template, discarding a suspended VM's state), `ExportOva`
+(`vm.export-ovf`), `MoveIn` (`vm.move-in`) and `ImportOvf` (`vm.import-ovf`). Paths are
+typed or browsed for (`PathRow`; Browse goes to the window's picker through
+`take_browse`, the answer back through `picked`), so the forms work without a file
+dialog too. Move In and Import read what they are given before anything runs: the
+form files a request (`take_request`: `vm.compatibility` with the package, or
+`vm.ovf-info` with the choices), the window runs it and hands the answer back
+(`answer`); OK is refused until the file in the field has been read. A backend refusal
+brings the form back as it was.
+
+`ui-egui::compat_view` draws compatibility rows (`ok`, `note`, `off`, `blocks`) for the
+VM page and both forms: `banner` (craft's `Notice` as a bar, good or bad by whether
+the VM starts) and `grouped` (Blocks the start, Runs without, Worth knowing, each a
+`Notice` card with its reason and, on the VM page, its fix; the needs met on one line
+until Show details). The VM page reads `vm.compatibility` with `vm.info`, so it is
+read again when a dialog changes the VM or another VM comes in front.
