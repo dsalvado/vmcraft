@@ -100,17 +100,17 @@ fn window(local: Local, picker: Picker) -> (Rc<RefCell<Vmcraft>>, Fixture) {
     (app, fixture)
 }
 
-/// Lets the jobs run until `done` holds, then lets the window see they ended.
-fn until(fixture: &mut Fixture, done: impl Fn() -> bool) {
-    for _ in 0..300 {
+/// Lets the jobs run until `done` holds and the window says `note` (a job's end is
+/// heard at the window's next look at the jobs, which a slow computer reaches later).
+fn until(fixture: &mut Fixture, done: impl Fn() -> bool, note: &str) {
+    for _ in 0..600 {
         fixture.advance(1.0).idle(2);
-        if done() {
-            break;
+        if done() && shows(fixture, note) {
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(done());
-    fixture.advance(1.0).idle(4);
+    panic!("{note:?} never came: {:?}", fixture.texts());
 }
 
 fn made_vm(local: &mut Local, folder: &Path) -> PathBuf {
@@ -168,11 +168,10 @@ fn a_vm_moves_out_through_its_form_and_in_on_another_library() {
         "{:?}",
         fixture.texts()
     );
-    until(&mut fixture, || bundle.join("moved.json").is_file());
-    assert!(
-        shows(&fixture, "Moving Desk is done."),
-        "{:?}",
-        fixture.texts()
+    until(
+        &mut fixture,
+        || bundle.join("moved.json").is_file(),
+        "Moving Desk is done.",
     );
     assert!(
         shows(&fixture, "Moved to another host"),
@@ -209,11 +208,10 @@ fn a_vm_moves_out_through_its_form_and_in_on_another_library() {
         fixture.texts()
     );
     let moved_in = there.join("vms").join("Desk.vmcraft");
-    until(&mut fixture, || moved_in.join("vm.json").is_file());
-    assert!(
-        shows(&fixture, "Moving in Desk is done."),
-        "{:?}",
-        fixture.texts()
+    until(
+        &mut fixture,
+        || moved_in.join("vm.json").is_file(),
+        "Moving in Desk is done.",
     );
 
     // Back here, the move is taken back.
@@ -267,12 +265,7 @@ fn a_vm_exports_to_an_ova_that_imports_back() {
     app.borrow_mut().accept_dialog();
     fixture.idle(4);
     let ova = away.join("Desk.ova");
-    until(&mut fixture, || ova.is_file());
-    assert!(
-        shows(&fixture, "Exporting Desk is done."),
-        "{:?}",
-        fixture.texts()
-    );
+    until(&mut fixture, || ova.is_file(), "Exporting Desk is done.");
 
     // Another library imports it: the form reads the file before anything is made.
     let picker = Picker {
@@ -303,10 +296,9 @@ fn a_vm_exports_to_an_ova_that_imports_back() {
     other.borrow_mut().accept_dialog();
     fixture.idle(4);
     let imported = there.join("vms").join("Desk copy.vmcraft");
-    until(&mut fixture, || imported.join("vm.json").is_file());
-    assert!(
-        shows(&fixture, "Importing Desk copy is done."),
-        "{:?}",
-        fixture.texts()
+    until(
+        &mut fixture,
+        || imported.join("vm.json").is_file(),
+        "Importing Desk copy is done.",
     );
 }
