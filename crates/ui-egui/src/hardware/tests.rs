@@ -18,7 +18,6 @@ fn info() -> Value {
             "disks": [{"id": "disk0", "bus": "virtio-scsi"}, {"id": "disk1", "bus": "sata"}],
             "firmware": {"type": "uefi", "secure_boot": true},
             "guest": {"family": "windows", "variant": "windows-11"},
-            "isolation": "regular",
             "machine": {"type": "q35", "version": "8.2"},
             "memory_mib": 8192,
             "nics": [
@@ -32,7 +31,8 @@ fn info() -> Value {
         },
         "disk_sizes": {"disk0": 34359738368_u64, "disk1": null},
         "sound": {"output": "pipewire"},
-        "display": {"heads": 2}
+        "display": {"heads": 2},
+        "isolation": "regular"
     })
 }
 

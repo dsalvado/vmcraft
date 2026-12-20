@@ -4,7 +4,9 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::{Arch, Firmware, MachineType, NetworkAttachment, SPEC_VERSION, VmSpec};
+use crate::{
+    Arch, Firmware, Isolation, MachineType, NetworkAttachment, Preset, SPEC_VERSION, VmSpec,
+};
 
 pub const MAX_NAME_CHARS: usize = 100;
 /// The longest VM description, in characters.
@@ -170,7 +172,79 @@ pub(crate) fn problems(spec: &VmSpec) -> Vec<Problem> {
 
     check_devices(&mut p, spec);
     check_host_integration(&mut p, spec);
+    check_isolation(&mut p, "isolation", &spec.isolation, spec);
+    if let Some(saved) = &spec.isolation.saved {
+        if spec.isolation.preset() != Preset::Regular {
+            p.add(
+                "isolation.saved",
+                "only a Regular VM keeps saved isolation settings",
+            );
+        }
+        if saved.saved.is_some() {
+            p.add(
+                "isolation.saved.saved",
+                "saved settings don't keep settings of their own",
+            );
+        }
+        check_isolation(&mut p, "isolation.saved", saved, spec);
+    }
     p.0
+}
+
+/// One set of isolation settings (the VM's, or those it saved).
+fn check_isolation(p: &mut Problems, field: &str, isolation: &Isolation, spec: &VmSpec) {
+    if isolation.emulator_core && !isolation.dedicated_cores {
+        p.add(
+            format!("{field}.emulator_core"),
+            "a core for QEMU's threads needs dedicated cores",
+        );
+    }
+    if isolation.cache_share && !isolation.dedicated_cores {
+        p.add(
+            format!("{field}.cache_share"),
+            "a cache and bandwidth share needs dedicated cores",
+        );
+    }
+    if let Some(weight) = isolation.cpu_weight
+        && !(1..=crate::MAX_CPU_WEIGHT).contains(&weight)
+    {
+        p.add(
+            format!("{field}.cpu_weight"),
+            format!("must be 1 to {}", crate::MAX_CPU_WEIGHT),
+        );
+    }
+    if let Some(limit) = isolation.cpu_limit_percent {
+        let most = spec.cpu.count.saturating_mul(100);
+        if !(1..=most).contains(&limit) {
+            p.add(
+                format!("{field}.cpu_limit_percent"),
+                format!("must be 1 to {most} (100 for each virtual CPU)"),
+            );
+        }
+        if isolation.dedicated_cores {
+            p.add(
+                format!("{field}.cpu_limit_percent"),
+                "a VM with dedicated cores has no CPU limit",
+            );
+        }
+    }
+    if let Some(size) = isolation.huge_pages
+        && !spec
+            .memory_mib
+            .saturating_mul(1024)
+            .is_multiple_of(size.kib())
+    {
+        p.add(
+            format!("{field}.huge_pages"),
+            format!(
+                "the memory must be a whole number of {} pages",
+                match size {
+                    crate::HugePageSize::M2 => "2 MiB",
+                    crate::HugePageSize::G1 => "1 GiB",
+                }
+            ),
+        );
+    }
 }
 
 /// Autostart, shared folders and USB rules.
@@ -399,6 +473,32 @@ fn check_devices(p: &mut Problems, spec: &VmSpec) {
                 "another device has the same boot order",
             );
         }
+        if let Some(limits) = disk.limits {
+            if limits.iops.is_none() && limits.mib_per_sec.is_none() {
+                p.add(
+                    format!("disks[{i}].limits"),
+                    "must cap operations or MiB a second, or be left out",
+                );
+            }
+            if limits
+                .iops
+                .is_some_and(|n| !(1..=crate::MAX_DISK_IOPS).contains(&n))
+            {
+                p.add(
+                    format!("disks[{i}].limits.iops"),
+                    format!("must be 1 to {}", crate::MAX_DISK_IOPS),
+                );
+            }
+            if limits
+                .mib_per_sec
+                .is_some_and(|n| !(1..=crate::MAX_DISK_MIB_PER_SEC).contains(&n))
+            {
+                p.add(
+                    format!("disks[{i}].limits.mib_per_sec"),
+                    format!("must be 1 to {}", crate::MAX_DISK_MIB_PER_SEC),
+                );
+            }
+        }
         if let Some(base) = &disk.base {
             if !is_device_id(&base.disk) {
                 p.add(
@@ -452,6 +552,12 @@ fn check_devices(p: &mut Problems, spec: &VmSpec) {
                 format!(
                     "must be a network name of 1 to {MAX_ID_LEN} lowercase letters, digits or '-'"
                 ),
+            );
+        }
+        if nic.sr_iov && !matches!(nic.network, NetworkAttachment::Bridged { .. }) {
+            p.add(
+                format!("nics[{i}].sr_iov"),
+                "only an adapter on a bridged network can use a virtual function",
             );
         }
         if let NetworkAttachment::Nat { forwards } = &nic.network {

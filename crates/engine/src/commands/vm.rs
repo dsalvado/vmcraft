@@ -701,6 +701,9 @@ pub fn qemu_blocker(engine: &Engine, bundle: &Bundle) -> Option<String> {
     if let Some(why) = engine.host.machine_blocker(&bundle.spec().machine.version) {
         return Some(why);
     }
+    if let Some(why) = crate::isolation::not_built(bundle.spec()) {
+        return Some(why);
+    }
     let has = engine.host.qemu_version?;
     let saved = bundle.suspended().ok().flatten()?.qemu;
     (saved > has).then(|| {
@@ -1007,6 +1010,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             boot_order: Some(1),
             base: None,
             encrypted: false,
+            limits: None,
         });
     }
     let spec = VmSpec {
@@ -1055,8 +1059,9 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
                 forwards: Vec::new(),
             },
             connect_at_power_on: true,
+            sr_iov: false,
         }],
-        isolation: Isolation::Regular,
+        isolation: Isolation::default(),
         clipboard: false,
         microphone: false,
         sound_output: None,
@@ -1252,6 +1257,7 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
         "password": password_report(engine, &bundle),
         "dates": dates_report(&bundle),
         "machine_note": machine_note(engine, &bundle),
+        "isolation": bundle.spec().isolation.preset().as_str(),
         "best_baseline": engine.host.best_baseline(),
     }))
 }
@@ -2654,6 +2660,7 @@ mod tests {
             mac: "52:54:00:12:34:56".parse().unwrap(),
             network,
             connect_at_power_on: true,
+            sr_iov: false,
         }
     }
 

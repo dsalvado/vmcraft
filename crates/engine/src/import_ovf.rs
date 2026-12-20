@@ -648,6 +648,7 @@ pub fn spec_of(
                 boot_order: (n == 0).then_some(1),
                 base: None,
                 encrypted: false,
+                limits: None,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -667,6 +668,7 @@ pub fn spec_of(
                     forwards: Vec::new(),
                 },
                 connect_at_power_on: true,
+                sr_iov: false,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -709,7 +711,7 @@ pub fn spec_of(
             connect_at_power_on: true,
         }],
         nics,
-        isolation: Isolation::Regular,
+        isolation: Isolation::default(),
         clipboard: false,
         microphone: false,
         sound_output: None,

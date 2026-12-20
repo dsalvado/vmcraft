@@ -28,7 +28,7 @@ pub use validate::{
 };
 
 /// The spec version this build writes, and the newest it can read.
-pub const SPEC_VERSION: u32 = 3;
+pub const SPEC_VERSION: u32 = 4;
 
 /// The largest spec accepted, in bytes. A real one is a few kilobytes.
 pub const MAX_SPEC_LEN: usize = 1024 * 1024;
@@ -59,7 +59,9 @@ pub struct VmSpec {
     pub cdroms: Vec<Cdrom>,
     #[serde(default)]
     pub nics: Vec<Nic>,
-    #[serde(default)]
+    /// How the VM is kept apart from other VMs on the host (M8): Regular unless set.
+    /// Written only when not Regular.
+    #[serde(default, skip_serializing_if = "Isolation::is_default")]
     pub isolation: Isolation,
     /// A template is never started or changed: it is the master copy clones are made
     /// from. Written only when set, so other specs stay as they were.
@@ -403,7 +405,29 @@ pub struct Disk {
     /// keyring, never in the bundle.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub encrypted: bool,
+    /// Caps on the disk's reads and writes together, so one VM can't starve storage
+    /// it shares. Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<DiskLimits>,
 }
+
+/// A disk's caps: operations a second and MiB a second, reads and writes together.
+/// Either may be unset (no cap); one at least is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskLimits {
+    /// Operations a second, 1 to [`MAX_DISK_IOPS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iops: Option<u32>,
+    /// MiB a second, 1 to [`MAX_DISK_MIB_PER_SEC`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mib_per_sec: Option<u32>,
+}
+
+/// The largest disk cap in operations a second.
+pub const MAX_DISK_IOPS: u32 = 10_000_000;
+/// The largest disk cap in MiB a second.
+pub const MAX_DISK_MIB_PER_SEC: u32 = 1_000_000;
 
 /// A disk of a template, by the template's id and the disk's id: never by host path,
 /// so either bundle can move.
@@ -495,6 +519,11 @@ pub struct Nic {
     /// until connected. Written only when off.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub connect_at_power_on: bool,
+    /// On a bridged network, use a virtual function of the host adapter's own (SR-IOV)
+    /// where the host has a free one, bypassing the host's network stack; elsewhere the
+    /// adapter uses its bridged network as usual. Written only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sr_iov: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -587,13 +616,175 @@ pub fn is_device_id(id: &str) -> bool {
     validate::is_device_id(id)
 }
 
-/// The isolation preset chosen at creation.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// How a VM is kept apart from the others on its host (M8). The spec records what is
+/// wanted, never this host's core or node numbers, so it moves between hosts as it is;
+/// each host finds cores, nodes and pages for it at start. Every setting is off by
+/// default. Regular and Isolated are presets over these settings ([`Isolation::preset`]),
+/// and any other mix is Custom.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Isolation {
+    /// Each virtual CPU runs on a host core of its own that no other VM shares. Cores
+    /// are taken whole: SMT siblings never go to two VMs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dedicated_cores: bool,
+    /// QEMU's own threads (devices, I/O) run on one more core of their own, apart from
+    /// the virtual CPUs. Only with `dedicated_cores`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub emulator_core: bool,
+    /// The VM's memory stays on the NUMA node of its cores. Hosts with one node have
+    /// nothing to bind.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub numa_bind: bool,
+    /// The VM's memory is in reserved huge pages of this size, taken up front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub huge_pages: Option<HugePageSize>,
+    /// A share of the host's last-level cache and memory bandwidth of its own, in
+    /// proportion to its cores (Intel RDT, AMD QoS). Only with `dedicated_cores`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cache_share: bool,
+    /// The VM's CPU weight against other VMs on shared cores, 1 to
+    /// [`MAX_CPU_WEIGHT`]; unset, the host's default (100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_weight: Option<u32>,
+    /// The most CPU time the VM uses, in percent of one host CPU (250 is two and a
+    /// half), 1 to 100 per virtual CPU; unset, no cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_limit_percent: Option<u32>,
+    /// The isolated settings the VM had before it was switched to Regular, so switching
+    /// back restores them. Only while the settings are Regular.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<Box<Isolation>>,
+}
+
+/// The largest CPU weight (cgroup v2's own limit).
+pub const MAX_CPU_WEIGHT: u32 = 10_000;
+
+/// A huge page size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HugePageSize {
+    /// 2 MiB pages.
+    #[serde(rename = "2m")]
+    M2,
+    /// 1 GiB pages.
+    #[serde(rename = "1g")]
+    G1,
+}
+
+impl HugePageSize {
+    /// The page size in KiB, as the kernel names it.
+    pub fn kib(self) -> u64 {
+        match self {
+            Self::M2 => 2048,
+            Self::G1 => 1024 * 1024,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::M2 => "2m",
+            Self::G1 => "1g",
+        }
+    }
+}
+
+/// Which preset a VM's isolation settings match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Isolation {
-    #[default]
+pub enum Preset {
+    /// Shared cores, any memory, at most a CPU weight.
     Regular,
+    /// [`Isolation::isolated`]'s settings, with any CPU weight.
     Isolated,
+    /// Any other mix.
+    Custom,
+}
+
+impl Preset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Regular => "regular",
+            Self::Isolated => "isolated",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+impl Isolation {
+    /// No setting on and nothing saved: what a spec leaves out.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The Isolated preset: dedicated cores with QEMU's threads on a core apart,
+    /// memory on their node in 2 MiB huge pages, and a cache and bandwidth share.
+    pub fn isolated() -> Self {
+        Self {
+            dedicated_cores: true,
+            emulator_core: true,
+            numa_bind: true,
+            huge_pages: Some(HugePageSize::M2),
+            cache_share: true,
+            ..Self::default()
+        }
+    }
+
+    /// Which preset the settings match. The CPU weight and the saved settings don't
+    /// count.
+    pub fn preset(&self) -> Preset {
+        let core = Self {
+            cpu_weight: None,
+            saved: None,
+            ..self.clone()
+        };
+        if core == Self::default() {
+            Preset::Regular
+        } else if core == Self::isolated() {
+            Preset::Isolated
+        } else {
+            Preset::Custom
+        }
+    }
+
+    /// Whether any setting reserves host resources or partitions the host: everything
+    /// but the CPU weight and limit.
+    pub fn reserves(&self) -> bool {
+        self.dedicated_cores || self.numa_bind || self.huge_pages.is_some() || self.cache_share
+    }
+
+    /// Switches to Regular, keeping the current settings to come back to: the CPU
+    /// weight stays. Already Regular, nothing changes.
+    pub fn to_regular(&mut self) {
+        if self.preset() == Preset::Regular {
+            return;
+        }
+        let weight = self.cpu_weight;
+        let mut kept = std::mem::take(self);
+        kept.saved = None;
+        *self = Self {
+            cpu_weight: weight,
+            saved: Some(Box::new(kept)),
+            ..Self::default()
+        };
+    }
+
+    /// Switches away from Regular: back to the saved settings if there are some,
+    /// otherwise to the Isolated preset. The CPU weight stays. Not Regular, nothing
+    /// changes.
+    pub fn to_isolated(&mut self) {
+        if self.preset() != Preset::Regular {
+            return;
+        }
+        let weight = self.cpu_weight;
+        let restored = self
+            .saved
+            .take()
+            .map_or_else(Self::isolated, |saved| *saved);
+        *self = Self {
+            cpu_weight: weight.or(restored.cpu_weight),
+            ..restored
+        };
+    }
 }
 
 fn default_true() -> bool {

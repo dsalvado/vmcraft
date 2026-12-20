@@ -233,6 +233,7 @@ fn add(engine: &mut Engine, params: &Params) -> Output {
         boot_order: None,
         base: None,
         encrypted: encryption::encrypted(&spec),
+        limits: None,
     };
     spec.disks.push(disk);
     // Checked before any image is made: SATA ports run out, for one.

@@ -270,6 +270,24 @@ Later optional fields are written only when they differ from their default, so o
 specs read unchanged: `template`, `clipboard`, `microphone` (false) and `displays` (1,
 at most `spec::MAX_DISPLAYS`, 4).
 
+Version 4 (M8.1, 20 Dec 2026) turns `isolation` from a preset's name into settings,
+intent only, never this host's core or node numbers: `dedicated_cores` (each vCPU on a
+whole host core of its own), `emulator_core` (QEMU's other threads on one more core;
+needs dedicated cores), `numa_bind`, `huge_pages` (`2m` or `1g`; the memory must be a
+whole number of pages), `cache_share` (RDT; needs dedicated cores), `cpu_weight` (1 to
+10000) and `cpu_limit_percent` (1 to 100 per vCPU; not with dedicated cores), and
+`saved`, the settings a VM had before it was switched to Regular (only while Regular,
+never nested). The preset is worked out, not stored (`Isolation::preset`): Regular is
+no setting but a weight, Isolated is `Isolation::isolated()` with any weight, anything
+else Custom; `to_regular` and `to_isolated` switch, keeping the weight and the saved
+settings. A disk gains `limits` (`iops`, `mib_per_sec`, at least one) and an adapter
+`sr_iov`, allowed only on a bridged network (a virtual function where the host has a
+free one, the bridged network otherwise). The upgrade turns `"regular"` (every version
+3 spec) into no field and `"isolated"` (never written) into the preset. Until each
+setting is applied at start (M8.4 to M8.9), `engine::isolation::not_built` refuses to
+start a VM that asks for it, naming the settings; `vm.info` reports the preset as
+`isolation`.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

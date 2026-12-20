@@ -38,6 +38,7 @@ fn step(from: u64, value: Value) -> Result<Value, SpecError> {
     match from {
         1 => Ok(v1_to_v2(value)),
         2 => Ok(v2_to_v3(value)),
+        3 => Ok(v3_to_v4(value)),
         _ => Err(SpecError::UnknownVersion { found: from }),
     }
 }
@@ -69,6 +70,28 @@ fn v1_to_v2(mut value: Value) -> Value {
 fn v2_to_v3(mut value: Value) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.insert("spec_version".into(), Value::from(3));
+    }
+    value
+}
+
+/// Version 4 turns the isolation preset's name into its settings (M8): `regular`, which
+/// every version 3 spec had, becomes no settings at all (left out); `isolated`, which no
+/// vmcraft made, becomes the Isolated preset. Anything else is left for reading to
+/// refuse.
+fn v3_to_v4(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        match object.get("isolation").and_then(Value::as_str) {
+            Some("regular") => {
+                object.remove("isolation");
+            }
+            Some("isolated") => {
+                let preset =
+                    serde_json::to_value(crate::Isolation::isolated()).unwrap_or(Value::Null);
+                object.insert("isolation".into(), preset);
+            }
+            _ => {}
+        }
+        object.insert("spec_version".into(), Value::from(4));
     }
     value
 }
@@ -126,8 +149,24 @@ mod tests {
         let v2 = json!({"spec_version": 2, "name": "x", "nics": []});
         assert_eq!(
             to_current(v2),
-            Ok(json!({"spec_version": 3, "name": "x", "nics": []}))
+            Ok(json!({"spec_version": 4, "name": "x", "nics": []}))
         );
+    }
+
+    #[test]
+    fn version_3_presets_become_settings() {
+        let regular = to_current(json!({"spec_version": 3, "isolation": "regular"})).unwrap();
+        assert_eq!(regular, json!({"spec_version": 4}));
+        let isolated = to_current(json!({"spec_version": 3, "isolation": "isolated"})).unwrap();
+        assert_eq!(
+            isolated["isolation"],
+            json!({"dedicated_cores": true, "emulator_core": true, "numa_bind": true,
+                   "huge_pages": "2m", "cache_share": true})
+        );
+        let odd = to_current(json!({"spec_version": 3, "isolation": "odd"})).unwrap();
+        assert_eq!(odd["isolation"], "odd");
+        let none = to_current(json!({"spec_version": 3})).unwrap();
+        assert_eq!(none, json!({"spec_version": 4}));
     }
 
     #[test]

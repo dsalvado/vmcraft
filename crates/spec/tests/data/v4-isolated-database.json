@@ -1,0 +1,66 @@
+{
+  "spec_version": 4,
+  "id": "3e7a1c90-6b2d-4f58-9a01-b2c3d4e5f607",
+  "name": "Isolated database",
+  "guest": {
+    "family": "linux",
+    "variant": "debian-12"
+  },
+  "arch": "x86_64",
+  "machine": {
+    "type": "q35",
+    "version": "8.2"
+  },
+  "cpu": {
+    "count": 4,
+    "model": "host"
+  },
+  "memory_mib": 8192,
+  "firmware": {
+    "type": "uefi",
+    "secure_boot": false
+  },
+  "tpm": false,
+  "disks": [
+    {
+      "id": "disk0",
+      "file": "disks/disk0.qcow2",
+      "bus": "virtio-scsi",
+      "report_ssd": "automatic",
+      "discard": true,
+      "boot_order": 1
+    },
+    {
+      "id": "disk1",
+      "file": "disks/disk1.qcow2",
+      "bus": "virtio-blk",
+      "report_ssd": "automatic",
+      "discard": true,
+      "limits": {
+        "iops": 5000,
+        "mib_per_sec": 200
+      }
+    }
+  ],
+  "cdroms": [],
+  "nics": [
+    {
+      "id": "net0",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:11",
+      "network": {
+        "mode": "bridged",
+        "network": "office"
+      },
+      "sr_iov": true
+    }
+  ],
+  "isolation": {
+    "dedicated_cores": true,
+    "emulator_core": true,
+    "numa_bind": true,
+    "huge_pages": "2m",
+    "cache_share": true,
+    "cpu_weight": 400
+  }
+}

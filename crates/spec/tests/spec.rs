@@ -5,9 +5,9 @@
 
 use serde_json::{Value, json};
 use spec::{
-    Arch, Autostart, DiskBus, Firmware, GuestFamily, Isolation, MAX_SPEC_LEN, MachineType,
-    NetworkAttachment, NicModel, Protocol, SPEC_VERSION, SpecError, SsdReport, VmSpec,
-    is_share_name,
+    Arch, Autostart, DiskBus, Firmware, GuestFamily, HugePageSize, Isolation, MAX_SPEC_LEN,
+    MachineType, NetworkAttachment, NicModel, Preset, Protocol, SPEC_VERSION, SpecError, SsdReport,
+    VmSpec, is_share_name,
 };
 
 const V1_WINDOWS_11: &str = include_str!("data/v1-windows-11.json");
@@ -56,7 +56,7 @@ fn a_v1_spec_reads_with_every_field() {
         spec.nics[0].network,
         NetworkAttachment::Nat { forwards: vec![] }
     );
-    assert_eq!(spec.isolation, Isolation::Regular);
+    assert_eq!(spec.isolation, Isolation::default());
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn optional_fields_take_their_defaults() {
     .unwrap();
     assert!(!spec.tpm);
     assert!(spec.cdroms.is_empty() && spec.nics.is_empty());
-    assert_eq!(spec.isolation, Isolation::Regular);
+    assert_eq!(spec.isolation, Isolation::default());
     assert_eq!(spec.disks[0].report_ssd, SsdReport::Automatic);
     assert!(spec.disks[0].discard, "TRIM is on by default");
     assert_eq!(spec.disks[0].boot_order, None);
@@ -443,7 +443,7 @@ fn a_v3_spec_reads_autostart_shared_folders_and_usb() {
 fn older_specs_have_no_autostart_shared_folders_or_usb_and_write_none() {
     for text in [V1_WINDOWS_11, V2_LINUX_SERVER] {
         let spec = VmSpec::from_json(text).unwrap();
-        assert_eq!(spec.spec_version, 3);
+        assert_eq!(spec.spec_version, SPEC_VERSION);
         assert!(spec.autostart.is_none() && spec.shared_folders.is_empty() && spec.usb.is_empty());
         let written = spec.to_json().unwrap();
         for field in ["autostart", "shared_folders", "\"usb\""] {
@@ -554,4 +554,126 @@ fn a_usb_rule_matches_its_device_and_serial() {
     assert!(rule(Some("A1")).matches("046d", "0a64", Some("A1")));
     assert!(!rule(Some("A1")).matches("046d", "0a64", Some("B2")));
     assert!(!rule(Some("A1")).matches("046d", "0a64", None));
+}
+
+const V4_ISOLATED_DATABASE: &str = include_str!("data/v4-isolated-database.json");
+
+#[test]
+fn a_v4_spec_reads_isolation_disk_limits_and_sr_iov() {
+    let spec = VmSpec::from_json(V4_ISOLATED_DATABASE).unwrap();
+    assert_eq!(
+        spec.isolation.preset(),
+        Preset::Isolated,
+        "a weight doesn't count"
+    );
+    assert_eq!(spec.isolation.cpu_weight, Some(400));
+    assert_eq!(spec.isolation.huge_pages, Some(HugePageSize::M2));
+    assert_eq!(spec.disks[0].limits, None);
+    let limits = spec.disks[1].limits.unwrap();
+    assert_eq!((limits.iops, limits.mib_per_sec), (Some(5000), Some(200)));
+    assert!(spec.nics[0].sr_iov);
+    let again = VmSpec::from_json(&spec.to_json().unwrap()).unwrap();
+    assert_eq!(again, spec);
+}
+
+#[test]
+fn a_v3_spec_becomes_regular_and_writes_no_isolation() {
+    let spec = VmSpec::from_json(V3_LINUX_WORKSTATION).unwrap();
+    assert_eq!(spec.isolation, Isolation::default());
+    let written = spec.to_json().unwrap();
+    for field in ["isolation", "limits", "sr_iov"] {
+        assert!(!written.contains(field), "{field} in {written}");
+    }
+    let isolated = V3_LINUX_WORKSTATION.replace("\"regular\"", "\"isolated\"");
+    let spec = VmSpec::from_json(&isolated).unwrap();
+    assert_eq!(spec.isolation, Isolation::isolated());
+}
+
+#[test]
+fn isolation_settings_are_checked() {
+    let fields = |isolation: Value| problem_fields(read_changed(|v| v["isolation"] = isolation));
+    assert_eq!(
+        fields(json!({"emulator_core": true, "cache_share": true})),
+        ["isolation.emulator_core", "isolation.cache_share"]
+    );
+    assert_eq!(fields(json!({"cpu_weight": 0})), ["isolation.cpu_weight"]);
+    assert_eq!(
+        fields(json!({"cpu_weight": 10001})),
+        ["isolation.cpu_weight"]
+    );
+    // The example has 4 virtual CPUs: at most 400%.
+    assert_eq!(
+        fields(json!({"cpu_limit_percent": 401})),
+        ["isolation.cpu_limit_percent"]
+    );
+    assert_eq!(
+        fields(json!({"dedicated_cores": true, "cpu_limit_percent": 100})),
+        ["isolation.cpu_limit_percent"]
+    );
+    assert!(read_changed(|v| v["isolation"] = json!({"cpu_limit_percent": 400})).is_ok());
+    // 8192 MiB is eight 1 GiB pages, but not 8193.
+    assert!(read_changed(|v| v["isolation"] = json!({"huge_pages": "1g"})).is_ok());
+    assert_eq!(
+        problem_fields(read_changed(|v| {
+            v["isolation"] = json!({"huge_pages": "1g"});
+            v["memory_mib"] = json!(8193);
+        })),
+        ["isolation.huge_pages"]
+    );
+    assert!(read_changed(|v| v["isolation"] = json!({"huge_pages": "4k"})).is_err());
+    assert!(read_changed(|v| v["isolation"] = json!({"pinned": [1, 2]})).is_err());
+    assert_eq!(
+        fields(json!({"dedicated_cores": true, "saved": {"numa_bind": true}})),
+        ["isolation.saved"]
+    );
+    assert_eq!(
+        fields(json!({"saved": {"cpu_weight": 0, "saved": {"numa_bind": true}}})),
+        ["isolation.saved.saved", "isolation.saved.cpu_weight"]
+    );
+}
+
+#[test]
+fn disk_limits_and_sr_iov_are_checked() {
+    let fields = problem_fields(read_changed(|v| {
+        v["disks"][0]["limits"] = json!({});
+        v["nics"][0]["sr_iov"] = json!(true);
+    }));
+    assert_eq!(fields, ["disks[0].limits", "nics[0].sr_iov"]);
+    let fields = problem_fields(read_changed(|v| {
+        v["disks"][0]["limits"] = json!({"iops": 0, "mib_per_sec": 1_000_001});
+    }));
+    assert_eq!(
+        fields,
+        ["disks[0].limits.iops", "disks[0].limits.mib_per_sec"]
+    );
+}
+
+#[test]
+fn switching_between_regular_and_isolated_keeps_the_settings() {
+    let mut isolation = Isolation {
+        huge_pages: Some(HugePageSize::G1),
+        cpu_weight: Some(50),
+        ..Isolation::isolated()
+    };
+    assert_eq!(isolation.preset(), Preset::Custom);
+    let custom = isolation.clone();
+    isolation.to_regular();
+    assert_eq!(isolation.preset(), Preset::Regular);
+    assert!(!isolation.reserves());
+    assert_eq!(isolation.cpu_weight, Some(50), "the weight stays");
+    assert_eq!(
+        isolation.saved.as_ref().unwrap().huge_pages,
+        Some(HugePageSize::G1)
+    );
+    isolation.to_regular();
+    assert!(
+        isolation.saved.is_some(),
+        "already Regular: nothing changes"
+    );
+    isolation.to_isolated();
+    assert_eq!(isolation, custom, "the saved settings come back");
+    let mut fresh = Isolation::default();
+    fresh.to_isolated();
+    assert_eq!(fresh, Isolation::isolated());
+    assert!(fresh.reserves());
 }

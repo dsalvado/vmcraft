@@ -546,8 +546,13 @@ pub fn header(log: &mut VmLog, start: &Start<'_>) {
         ));
     }
     info(format!(
-        "isolation {}; displays {}{}; clipboard {}; microphone {}",
-        spec_name(&spec.isolation),
+        "isolation {}{}; displays {}{}; clipboard {}; microphone {}",
+        spec.isolation.preset().as_str(),
+        if spec.isolation.is_default() {
+            String::new()
+        } else {
+            format!(" {}", spec_name(&spec.isolation))
+        },
         spec.displays,
         if spec.virtio_gpu { " (virtio-gpu)" } else { "" },
         if spec.clipboard { "on" } else { "off" },
