@@ -13,8 +13,8 @@ Estimates are for one experienced developer; details are in
 | M4 | Guest tools package | Done (10 Dec 2026) |
 | M5 | Unattended installs | Done (11 Dec 2026) |
 | M6 | Host integration | Done (12 Dec 2026) |
-| M7 | Moves and interchange | Next |
-| M8 | Isolation presets | |
+| M7 | Moves and interchange | Done (20 Dec 2026; `.vmx` import is a proposal, saved for later) |
+| M8 | Isolation presets | Next |
 | M9 | Polish and hardening, packaging, first release | |
 | **v1.0** | **Linux hosts, about 29 developer-months** | |
 | v1.1 | Windows hosts | |

@@ -766,3 +766,95 @@ fn a_damaged_or_cancelled_move_in_leaves_nothing() {
         "either cancelled in time, or moved in whole"
     );
 }
+
+/// Powers `vm` on and waits for a login prompt on its serial console, then powers it
+/// off; returns what the console showed last when no prompt came.
+fn boots_to_a_login_prompt(lab: &mut Lab, vm: &Path) -> Result<(), String> {
+    use std::io::{Read, Write};
+    lab.run("vm.power-on", json!({"bundle": vm}))
+        .map_err(|e| e.to_string())?;
+    let mut serial = lab.engine.open_serial(vm).unwrap();
+    serial
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(240);
+    let mut seen = Vec::new();
+    let mut buffer = [0u8; 4096];
+    let shown = loop {
+        match serial.read(&mut buffer) {
+            Ok(0) => break false,
+            Ok(n) => seen.extend_from_slice(&buffer[..n]),
+            Err(_) => {
+                let _ = serial.write_all(b"\r");
+            }
+        }
+        if String::from_utf8_lossy(&seen).contains("login:") {
+            break true;
+        }
+        if Instant::now() > deadline {
+            break false;
+        }
+    };
+    let _ = lab.run("vm.power-off", json!({"bundle": vm}));
+    let text = String::from_utf8_lossy(&seen);
+    let tail: String = text
+        .chars()
+        .skip(text.chars().count().saturating_sub(2000))
+        .collect();
+    if shown { Ok(()) } else { Err(tail) }
+}
+
+/// M7.8: a Debian linked clone with a snapshot moves, with its template, into a second
+/// library and boots there; reverted to its snapshot, it boots again.
+#[test]
+#[ignore = "needs QEMU, KVM and Debian's generic cloud image in VMCRAFT_TEST_NESTED_IMAGE; run with --ignored"]
+fn a_linked_clone_with_a_snapshot_moves_and_boots_on_another_library() {
+    let Some(image) = std::env::var_os("VMCRAFT_TEST_NESTED_IMAGE").map(PathBuf::from) else {
+        eprintln!("VMCRAFT_TEST_NESTED_IMAGE is not set: skipped");
+        return;
+    };
+    let mut there = Lab::real();
+    let folder = there.dir.path().to_owned();
+    let made = there
+        .run(
+            "vm.create",
+            json!({"folder": folder, "name": "Debian", "disk-image": image, "disk-gib": 4,
+                   "memory-mib": 1024, "guest": "linux", "cpu-model": "x86-64-v2"}),
+        )
+        .unwrap();
+    let gold = PathBuf::from(made["bundle"].as_str().unwrap());
+    there
+        .run("vm.make-template", json!({"bundle": gold}))
+        .unwrap();
+    let made = there
+        .run(
+            "vm.clone",
+            json!({"bundle": gold, "linked": true, "name": "Web"}),
+        )
+        .unwrap();
+    let clone = PathBuf::from(made["bundle"].as_str().unwrap());
+    there.run("vm.snapshot", json!({"bundle": clone})).unwrap();
+    let moved = there.move_vm(&clone, json!({"linked": "template"}));
+    let package = PathBuf::from(moved["package"].as_str().unwrap());
+
+    let mut here = Lab::real();
+    let moved_in = here.move_in(&package, json!({})).unwrap();
+    assert_eq!(moved_in["template_added"], true, "{moved_in}");
+    let vm = PathBuf::from(moved_in["bundle"].as_str().unwrap());
+    let bundle = Bundle::open(&vm).unwrap();
+    bundle.verify_files().unwrap();
+    assert!(
+        bundle.spec().disks[0].base.is_some(),
+        "still a linked clone"
+    );
+    assert_eq!(bundle.snapshots().unwrap().snapshots().len(), 1);
+
+    if let Err(tail) = boots_to_a_login_prompt(&mut here, &vm) {
+        panic!("no login prompt from the VM moved in:\n{tail}");
+    }
+    here.run("vm.revert-current", json!({"bundle": vm}))
+        .unwrap();
+    if let Err(tail) = boots_to_a_login_prompt(&mut here, &vm) {
+        panic!("no login prompt after reverting to the snapshot:\n{tail}");
+    }
+}
