@@ -32,6 +32,9 @@ const LOG_TAIL: u64 = 4096;
 pub enum LaunchError {
     #[error(transparent)]
     Bundle(#[from] BundleError),
+    /// The VM's isolation settings can't be met on this host now ([`crate::isolation`]).
+    #[error("{0}")]
+    Isolation(String),
     /// The encrypted disks' key couldn't be had.
     #[error("{0}")]
     Encryption(String),
@@ -165,6 +168,8 @@ fn io(path: &Path, error: &std::io::Error) -> LaunchError {
 #[derive(Debug)]
 pub struct RunningVm {
     qemu: Child,
+    /// What it holds on this host, if it is isolated ([`crate::isolation`]).
+    hold: Option<crate::isolation::Hold>,
     swtpm: Option<Child>,
     /// Each shared folder's virtiofsd ([`crate::virtiofs`]).
     virtiofsd: Vec<Child>,
@@ -419,6 +424,8 @@ fn launch(
     }
 
     let (runtime_dir, lock) = prepare_runtime_dir(&host.runtime_root, spec)?;
+    // The cores, node and huge pages an isolated VM holds: released with the lock.
+    let hold = crate::isolation::take(host, spec, &runtime_dir).map_err(LaunchError::Isolation)?;
     let qmp_socket = runtime_dir.join("qmp.sock");
     let tpm_socket = runtime_dir.join("swtpm.sock");
     let agent_socket = runtime_dir.join(AGENT_SOCKET);
@@ -664,6 +671,7 @@ fn launch(
     // Started: the answer disk now goes with the runtime folder.
     answers_guard.0 = None;
     let mut vm = RunningVm {
+        hold,
         qemu,
         swtpm: guard.0.take(),
         virtiofsd: std::mem::take(&mut shares.0),
@@ -758,6 +766,11 @@ fn end_log(
 }
 
 impl RunningVm {
+    /// What the VM holds on this host, if it is isolated.
+    pub fn hold(&self) -> Option<&crate::isolation::Hold> {
+        self.hold.as_ref()
+    }
+
     /// Writes QEMU's events since the last call to the VM's log, with QEMU's own times.
     /// Never waits: called by the engine's reaper and before the VM goes.
     pub fn record_events(&mut self) {
@@ -1717,7 +1730,7 @@ fn press_key(socket: &Path, key: &str, press_for: Duration, every: Duration) {
 }
 
 /// Writes `bytes` to a new file at `path`, readable by this user only.
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LaunchError> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let _ = fs::remove_file(path);

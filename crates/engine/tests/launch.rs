@@ -854,3 +854,52 @@ fn an_install_gets_its_answer_disk_and_first_boot_key_presses() {
     assert!(!blocks.to_string().contains("answer_cd"), "{blocks}");
     vm.power_off().unwrap();
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn isolated_vms_hold_their_cores_until_they_stop() {
+    let report = isolation::Report::read(&isolation::Roots::host());
+    let spare = report.cores.len().saturating_sub(1);
+    if spare == 0 {
+        eprintln!("skipped: this host has one core");
+        return;
+    }
+    let threads = report.cores.first().map_or(1, |core| core.threads.len());
+    let dir = TempDir::new().unwrap();
+    // The first VM takes every core the host can spare; the second needs one more.
+    let wide = u32::try_from(spare * threads).unwrap();
+    let isolated = |count: u32| {
+        small_spec(move |v| {
+            v["id"] = json!(uuid::Uuid::new_v4());
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+            v["cpu"] = json!({"count": count, "model": "max"});
+            v["isolation"] = json!({"dedicated_cores": true});
+        })
+    };
+    let (first, host) = setup(&dir, isolated(wide));
+    let second = Bundle::create(&dir.path().join("second.vmcraft"), isolated(1)).unwrap();
+    let disk = second.path_of(&second.spec().disks[0].file);
+    create_disk(host.qemu_img.as_deref().unwrap(), &disk, 64 << 20).unwrap();
+
+    let vm = launcher::start(&first, &host).unwrap();
+    let held = engine::isolation::held(&host.runtime_root, None);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].cores.len(), spare);
+    assert_eq!(vm.hold(), Some(&held[0]));
+
+    match launcher::start(&second, &host) {
+        Err(LaunchError::Isolation(why)) => {
+            assert!(why.contains("one always stays with this computer"), "{why}");
+        }
+        Err(other) => panic!("refused for another reason: {other}"),
+        Ok(_) => panic!("the second VM started on cores the first holds"),
+    }
+
+    vm.power_off().unwrap();
+    assert!(engine::isolation::held(&host.runtime_root, None).is_empty());
+    let vm = launcher::start(&second, &host).unwrap();
+    assert_eq!(vm.hold().unwrap().cores.len(), 1);
+    vm.power_off().unwrap();
+}

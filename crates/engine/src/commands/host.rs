@@ -261,15 +261,12 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "vm_folder": host.vm_folder,
         "guest_user": crate::cloud_init::default_guest_user(),
         "virtio_win": virtio_win_report(&host.virtio_win),
-        "isolation": crate::isolation::host_report(&host.sysfs, &host.procfs),
+        "isolation": crate::isolation::host_report(host),
     }))
 }
 
 fn isolation(engine: &mut Engine, _params: &Params) -> Output {
-    Ok(crate::isolation::host_report(
-        &engine.host.sysfs,
-        &engine.host.procfs,
-    ))
+    Ok(crate::isolation::host_report(&engine.host))
 }
 
 /// The virtio-win ISO found, or why there is none.

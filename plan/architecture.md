@@ -311,6 +311,34 @@ through the agent's service for the `cpu` controller) or `not-here` with the rea
 on hosts other than Linux every one is `not-here`. `host.isolation` (read-only, polled
 at trace level) returns `{features, host}`, and `host.info` carries it as `isolation`.
 
+## Holding cores and huge pages (M8.3)
+
+`engine::isolation::place` (pure, in `isolation/place.rs`) places a VM whose settings
+reserve something (`Isolation::reserves`) around the holds of other running VMs, on
+the host the M8.2 report describes. Cores are taken whole: a VM's virtual CPUs fill a
+core's threads, so 3 vCPUs on a 2-thread host take 2 cores, and SMT siblings never go
+to two VMs. One core always stays with the host. Cores the kernel isolates come first
+and CPU 0's last; QEMU's own threads (`emulator_core`) get the last core taken. With
+NUMA binding on a host of several nodes, every core and huge page comes from one node,
+tried in order of free cores; without dedicated cores, binding picks the node with the
+most free memory. Huge pages count against the pool (the node's when bound) less what
+other holds take from it, and a cache share needs a free resctrl group, less those
+other holds use. Each refusal says what was needed and what is free ("This VM needs 3
+cores; 2 of 4 cores are free, and one always stays with this computer.").
+
+`engine::isolation::take` runs in the launcher right after the VM's runtime folder is
+made and locked, under `isolation.lock` in the runtime root (so two starts never take
+the same cores): it removes an earlier run's hold, reads the host, gathers the other
+holds, places the VM and writes its `Hold` (`vm`, `name`, `cores`, `emulator`, `node`,
+`huge_pages`, `cache_share`) to `isolation.json` in the runtime folder, mode 0600. A
+refusal is `LaunchError::Isolation`. `held` reads the holds of every runtime folder
+whose lock is held, by this engine or another process, so a hold is released however
+its VM stops (the lock goes with the process) and a restarted agent sees the holds of
+VMs still running elsewhere; a hold naming another VM than its folder, or not a hold,
+is ignored. `RunningVm::hold` keeps it for M8.4's pinning, and `host.isolation` lists
+the holds (`held`: VM, name, cores and emulator core as CPU lists, node, huge pages,
+cache share).
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

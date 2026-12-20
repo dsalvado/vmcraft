@@ -5,10 +5,108 @@
 //! applied at start, a VM that asks for it is refused with the reason rather than
 //! started without it.
 
+mod place;
+
+use std::fs::{File, OpenOptions};
+use std::io::Read as _;
+use std::path::Path;
+
 use isolation::Report;
 use serde::Serialize;
 use spec::VmSpec;
+use uuid::Uuid;
 use vm_core::branding::{AGENT_SERVICE, DISPLAY_NAME};
+
+pub use place::{Hold, Pages, place};
+
+/// A running VM's hold, in its private runtime folder. It counts only while the VM's
+/// lock there is held, so it is released however the VM stops.
+pub const HOLD_FILE: &str = "isolation.json";
+/// Held, in the runtime root, while a VM is placed and its hold written, so two starts
+/// never take the same cores.
+const LEDGER_LOCK: &str = "isolation.lock";
+/// The largest hold file read.
+const MAX_HOLD_FILE: u64 = 64 * 1024;
+/// The most runtime folders looked at.
+const MAX_RUNTIME_DIRS: usize = 4096;
+
+/// What running VMs hold now (theirs or another vmcraft process's), but `except`'s.
+pub fn held(runtime_root: &Path, except: Option<Uuid>) -> Vec<Hold> {
+    let Ok(entries) = std::fs::read_dir(runtime_root) else {
+        return Vec::new();
+    };
+    let mut holds: Vec<Hold> = entries
+        .take(MAX_RUNTIME_DIRS)
+        .flatten()
+        .filter_map(|entry| {
+            let id: Uuid = entry.file_name().to_str()?.parse().ok()?;
+            if Some(id) == except || !crate::launcher::is_owned_elsewhere(runtime_root, &id) {
+                return None;
+            }
+            let mut text = String::new();
+            File::open(entry.path().join(HOLD_FILE))
+                .ok()?
+                .take(MAX_HOLD_FILE)
+                .read_to_string(&mut text)
+                .ok()?;
+            let hold: Hold = serde_json::from_str(&text).ok()?;
+            (hold.vm == id).then_some(hold)
+        })
+        .collect();
+    holds.sort_by_key(|hold| hold.vm);
+    holds
+}
+
+/// Places the VM about to start (its runtime folder `runtime_dir` made and locked) and
+/// writes its hold there. `None` when it reserves nothing; the reason when this host
+/// can't give it what it asks for.
+pub fn take(
+    host: &crate::host::Host,
+    spec: &VmSpec,
+    runtime_dir: &Path,
+) -> Result<Option<Hold>, String> {
+    let hold_path = runtime_dir.join(HOLD_FILE);
+    // A hold from an earlier run must never count.
+    let _ = std::fs::remove_file(&hold_path);
+    if !spec.isolation.reserves() {
+        return Ok(None);
+    }
+    let lock_path = host.runtime_root.join(LEDGER_LOCK);
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("can't open {}: {e}", lock_path.display()))?;
+    lock.lock()
+        .map_err(|e| format!("can't lock {}: {e}", lock_path.display()))?;
+    let report = Report::read(&isolation::Roots {
+        sys: host.sysfs.clone(),
+        proc: host.procfs.clone(),
+    });
+    let others = held(&host.runtime_root, Some(spec.id));
+    let Some(hold) = place(&report, spec, &others)? else {
+        return Ok(None);
+    };
+    let text = serde_json::to_string_pretty(&hold).map_err(|e| e.to_string())?;
+    crate::launcher::write_private_file(&hold_path, text.as_bytes()).map_err(|e| e.to_string())?;
+    log::info!(
+        "VM {} holds cores {}{}{}",
+        spec.id,
+        isolation::format_cpulist(&hold.cores.concat()),
+        hold.emulator
+            .as_ref()
+            .map_or_else(String::new, |core| format!(
+                ", QEMU's threads on {}",
+                isolation::format_cpulist(core)
+            )),
+        hold.huge_pages.map_or_else(String::new, |pages| format!(
+            ", {} huge pages of {} KiB",
+            pages.count, pages.size_kib
+        )),
+    );
+    Ok(Some(hold))
+}
 
 /// Why the VM can't start because it asks for an isolation setting this version of
 /// vmcraft doesn't apply yet, if it does.
@@ -116,15 +214,31 @@ impl Feature {
     }
 }
 
-/// Reads this host's report (`host.isolation`): the facts and each feature's state.
-pub fn host_report(sysfs: &std::path::Path, procfs: &std::path::Path) -> serde_json::Value {
+/// Reads this host's report (`host.isolation`): the facts, each feature's state, and
+/// what running VMs hold.
+pub fn host_report(host: &crate::host::Host) -> serde_json::Value {
     let report = Report::read(&isolation::Roots {
-        sys: sysfs.to_owned(),
-        proc: procfs.to_owned(),
+        sys: host.sysfs.clone(),
+        proc: host.procfs.clone(),
     });
+    let held: Vec<serde_json::Value> = held(&host.runtime_root, None)
+        .into_iter()
+        .map(|hold| {
+            serde_json::json!({
+                "vm": hold.vm,
+                "name": hold.name,
+                "cores": isolation::format_cpulist(&hold.cores.concat()),
+                "emulator": hold.emulator.as_deref().map(isolation::format_cpulist),
+                "node": hold.node,
+                "huge_pages": hold.huge_pages,
+                "cache_share": hold.cache_share,
+            })
+        })
+        .collect();
     serde_json::json!({
         "features": features(&report, cfg!(target_os = "linux")),
         "host": report,
+        "held": held,
     })
 }
 
@@ -526,10 +640,108 @@ mod tests {
         let sys = dir.path().join("sys");
         std::fs::create_dir_all(sys.join("devices/system/cpu")).unwrap();
         std::fs::write(sys.join("devices/system/cpu/online"), "0-1\n").unwrap();
-        let report = host_report(&sys, &dir.path().join("proc"));
+        let mut host = crate::host::Host::empty(dir.path().join("run"));
+        host.sysfs = sys;
+        host.procfs = dir.path().join("proc");
+        let report = host_report(&host);
+        assert_eq!(report["held"], serde_json::json!([]));
         assert_eq!(report["host"]["threads"], serde_json::json!([0, 1]));
         assert_eq!(report["features"][0]["id"], "dedicated-cores");
         assert_eq!(report["features"][0]["state"], "available");
         assert_eq!(report["features"][1]["state"], "not-here");
+    }
+
+    /// A host of 4 single-thread cores in `dir`, with its runtime root made.
+    fn four_cores(dir: &Path) -> crate::host::Host {
+        let mut host = crate::host::Host::empty(dir.join("run"));
+        host.sysfs = dir.join("sys");
+        host.procfs = dir.join("proc");
+        let cpu = host.sysfs.join("devices/system/cpu");
+        for t in 0..4 {
+            let topology = cpu.join(format!("cpu{t}/topology"));
+            std::fs::create_dir_all(&topology).unwrap();
+            std::fs::write(topology.join("thread_siblings_list"), format!("{t}\n")).unwrap();
+        }
+        std::fs::write(cpu.join("online"), "0-3\n").unwrap();
+        std::fs::create_dir_all(&host.runtime_root).unwrap();
+        host
+    }
+
+    /// A VM's runtime folder with its lock taken, as the launcher makes it.
+    fn running(host: &crate::host::Host, spec: &VmSpec) -> (std::path::PathBuf, File) {
+        let dir = host.runtime_root.join(spec.id.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = File::create(dir.join("lock")).unwrap();
+        lock.try_lock().unwrap();
+        (dir, lock)
+    }
+
+    fn dedicated(id: &str) -> VmSpec {
+        let mut spec = spec(serde_json::json!({"dedicated_cores": true}));
+        spec.id = id.parse().unwrap();
+        spec
+    }
+
+    #[test]
+    fn a_hold_counts_while_its_vm_runs_and_the_next_vm_is_placed_around_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = four_cores(dir.path());
+        let first = dedicated("11111111-1111-4111-8111-111111111111");
+        let (first_dir, first_lock) = running(&host, &first);
+        let hold = take(&host, &first, &first_dir).unwrap().unwrap();
+        assert_eq!(hold.cores, [vec![1], vec![2]]);
+        assert!(first_dir.join(HOLD_FILE).exists());
+        assert_eq!(held(&host.runtime_root, None), std::slice::from_ref(&hold));
+        assert!(held(&host.runtime_root, Some(first.id)).is_empty());
+        let report = host_report(&host);
+        assert_eq!(report["held"][0]["cores"], "1-2");
+        assert_eq!(report["held"][0]["name"], "x");
+
+        let second = dedicated("22222222-2222-4222-8222-222222222222");
+        let (second_dir, _second_lock) = running(&host, &second);
+        let why = take(&host, &second, &second_dir).unwrap_err();
+        assert!(why.contains("2 of 4 cores are free"), "{why}");
+        assert!(!second_dir.join(HOLD_FILE).exists());
+
+        // However the first stops, its lock goes and its cores with it.
+        drop(first_lock);
+        assert!(held(&host.runtime_root, None).is_empty());
+        let hold = take(&host, &second, &second_dir).unwrap().unwrap();
+        assert_eq!(hold.cores, [vec![1], vec![2]]);
+    }
+
+    #[test]
+    fn a_regular_vm_removes_an_old_hold_and_forged_holds_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = four_cores(dir.path());
+        let regular = spec(serde_json::json!({}));
+        let (vm_dir, _lock) = running(&host, &regular);
+        std::fs::write(vm_dir.join(HOLD_FILE), "{}").unwrap();
+        assert_eq!(take(&host, &regular, &vm_dir), Ok(None));
+        assert!(
+            !vm_dir.join(HOLD_FILE).exists(),
+            "an earlier run's hold never counts"
+        );
+
+        // A hold naming another VM than its folder's, or not a hold at all.
+        let other = dedicated("33333333-3333-4333-8333-333333333333");
+        let (other_dir, _other_lock) = running(&host, &other);
+        let forged = Hold {
+            vm: regular.id,
+            name: "x".into(),
+            cores: vec![vec![1]],
+            emulator: None,
+            node: None,
+            huge_pages: None,
+            cache_share: false,
+        };
+        std::fs::write(
+            other_dir.join(HOLD_FILE),
+            serde_json::to_string(&forged).unwrap(),
+        )
+        .unwrap();
+        assert!(held(&host.runtime_root, None).is_empty());
+        std::fs::write(other_dir.join(HOLD_FILE), "x".repeat(100_000)).unwrap();
+        assert!(held(&host.runtime_root, None).is_empty());
     }
 }
