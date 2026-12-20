@@ -82,6 +82,9 @@ system-wide.
 - `connect_now_logs_in_through_a_forward_it_makes` (engine `cloud_init` test) once
   failed with "Connection closed by 127.0.0.1" (20 Dec 2026, QEMU 11.2) and passed run
   alone: the guest's sshd wasn't ready. Rerun it alone once, and mention it.
+- `every_catalog_image_is_in_its_publishers_checksums` (engine `downloads` test) tries a
+  dropped connection ("io: Peer disconnected") twice more, 5 s apart (20 Dec 2026, after
+  Debian's mirror dropped it in CI twice).
 - Debian cloud images boot only with a serial port; their cloud-init account's shell is
   `/bin/sh` with a `$ ` prompt, not bash.
 

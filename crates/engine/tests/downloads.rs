@@ -123,8 +123,19 @@ fn every_catalog_image_is_in_its_publishers_checksums() {
         let Some(image) = os.cloud_image else {
             continue;
         };
-        // Signed ones with their signature checked against the pinned key.
-        if let Err(why) = published_checksum(&image, &https) {
+        // Signed ones with their signature checked against the pinned key. A dropped
+        // connection (publishers' mirrors do, now and then) is tried again twice.
+        let mut result = published_checksum(&image, &https);
+        for _ in 0..2 {
+            match &result {
+                Err(why) if why.to_string().starts_with("io:") => {
+                    std::thread::sleep(Duration::from_secs(5));
+                    result = published_checksum(&image, &https);
+                }
+                _ => break,
+            }
+        }
+        if let Err(why) = result {
             problems.push(format!("{}: {why}", os.id));
         }
     }
