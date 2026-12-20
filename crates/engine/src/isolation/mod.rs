@@ -5,6 +5,7 @@
 //! applied at start, a VM that asks for it is refused with the reason rather than
 //! started without it.
 
+pub mod pin;
 mod place;
 
 use std::fs::{File, OpenOptions};
@@ -126,9 +127,6 @@ pub fn not_built(spec: &VmSpec) -> Option<String> {
 fn wanted_not_built(spec: &VmSpec) -> Vec<&'static str> {
     let isolation = &spec.isolation;
     let mut wanted = Vec::new();
-    if isolation.dedicated_cores {
-        wanted.push("dedicated cores");
-    }
     if isolation.numa_bind {
         wanted.push("memory on its cores' NUMA node");
     }
@@ -475,10 +473,13 @@ mod tests {
         assert!(why.contains("huge pages"), "{why}");
         let isolated = serde_json::to_value(spec::Isolation::isolated()).unwrap();
         let why = not_built(&spec(isolated)).unwrap();
+        assert!(why.contains("huge pages") && why.contains("cache"), "{why}");
         assert!(
-            why.contains("dedicated cores") && why.contains("cache"),
-            "{why}"
+            !why.contains("dedicated cores"),
+            "applied since M8.4: {why}"
         );
+        let cores = spec(serde_json::json!({"dedicated_cores": true, "emulator_core": true}));
+        assert_eq!(not_built(&cores), None);
     }
 
     use isolation::{Core, Node, PagePool, Resctrl, SrIovAdapter};

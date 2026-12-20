@@ -170,6 +170,8 @@ pub struct RunningVm {
     qemu: Child,
     /// What it holds on this host, if it is isolated ([`crate::isolation`]).
     hold: Option<crate::isolation::Hold>,
+    /// The threads already pinned: [`RunningVm::repin`] moves only new ones.
+    pinned: Vec<u32>,
     swtpm: Option<Child>,
     /// Each shared folder's virtiofsd ([`crate::virtiofs`]).
     virtiofsd: Vec<Child>,
@@ -426,6 +428,7 @@ fn launch(
     let (runtime_dir, lock) = prepare_runtime_dir(&host.runtime_root, spec)?;
     // The cores, node and huge pages an isolated VM holds: released with the lock.
     let hold = crate::isolation::take(host, spec, &runtime_dir).map_err(LaunchError::Isolation)?;
+    let pinned = hold.as_ref().is_some_and(|hold| !hold.cores.is_empty());
     let qmp_socket = runtime_dir.join("qmp.sock");
     let tpm_socket = runtime_dir.join("swtpm.sock");
     let agent_socket = runtime_dir.join(AGENT_SOCKET);
@@ -574,6 +577,7 @@ fn launch(
         host_virtualization: facts.virtualization,
         sandbox: host.sandbox,
         incoming,
+        paused: pinned && !incoming,
         hyperv,
         layout,
         boot_menu_wait: to_firmware.then_some(if uefi { UEFI_MENU_WAIT } else { BIOS_MENU_WAIT }),
@@ -672,6 +676,7 @@ fn launch(
     answers_guard.0 = None;
     let mut vm = RunningVm {
         hold,
+        pinned: Vec::new(),
         qemu,
         swtpm: guard.0.take(),
         virtiofsd: std::mem::take(&mut shares.0),
@@ -702,6 +707,21 @@ fn launch(
         root: bundle.root().to_path_buf(),
         _lock: lock,
     };
+    // An isolated VM's threads go to its cores before the guest runs: QEMU started
+    // paused, and a resumed VM stays paused until its caller lets it run.
+    if pinned {
+        if let Err(why) = vm.pin(host) {
+            vm.log.write(
+                log::Level::Error,
+                crate::vm_log::Source::Vmcraft,
+                &format!("the start failed: {why}"),
+            );
+            return Err(LaunchError::Isolation(why));
+        }
+        if !incoming {
+            vm.cont()?;
+        }
+    }
     // Adapters not connected at power on start with their cable out; a resumed VM's
     // saved state keeps the links it had.
     if !incoming {
@@ -769,6 +789,76 @@ impl RunningVm {
     /// What the VM holds on this host, if it is isolated.
     pub fn hold(&self) -> Option<&crate::isolation::Hold> {
         self.hold.as_ref()
+    }
+
+    /// Moves threads QEMU or its helpers made since the VM was pinned (such as KVM's
+    /// own worker, made when a virtual CPU first runs, which inherits that CPU's
+    /// pinning) to the emulator core, or the VM's own cores without one. Nothing for a
+    /// VM that isn't pinned. Called by the engine between commands.
+    pub fn repin(&mut self, procfs: &Path) {
+        let Some(hold) = &self.hold else {
+            return;
+        };
+        if self.pinned.is_empty() {
+            return;
+        }
+        let mut processes = vec![self.qemu.id()];
+        processes.extend(self.swtpm.as_ref().map(Child::id));
+        processes.extend(self.virtiofsd.iter().map(Child::id));
+        let new: Vec<u32> = processes
+            .iter()
+            .flat_map(|pid| crate::isolation::pin::tasks(procfs, *pid))
+            .filter(|task| !self.pinned.contains(task))
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let others = hold.emulator.clone().unwrap_or_else(|| hold.cores.concat());
+        let pins: Vec<crate::isolation::pin::Pin> = new
+            .iter()
+            .map(|task| crate::isolation::pin::Pin {
+                thread: *task,
+                cpus: others.clone(),
+            })
+            .collect();
+        match crate::isolation::pin::apply(&pins) {
+            Ok(()) => self.pinned.extend(new),
+            Err(why) => self.log.write(
+                log::Level::Warn,
+                crate::vm_log::Source::Vmcraft,
+                &format!("a new QEMU thread couldn't be pinned: {why}"),
+            ),
+        }
+    }
+
+    /// Pins the VM's threads to the cores it holds: each virtual CPU to its own host
+    /// thread, QEMU's other threads and its helpers' (swtpm, virtiofsd) to the emulator
+    /// core, or to the VM's own cores when it has none. Writes what went where to the
+    /// VM's log.
+    fn pin(&mut self, host: &Host) -> Result<(), String> {
+        let Some(hold) = self.hold.clone() else {
+            return Ok(());
+        };
+        let reply = self
+            .qmp
+            .execute_raw("query-cpus-fast", serde_json::json!({}))
+            .map_err(|e| format!("QEMU didn't list its virtual CPUs: {e}"))?;
+        let vcpus = crate::isolation::pin::vcpu_threads(&reply)?;
+        let mut processes = vec![self.qemu.id()];
+        processes.extend(self.swtpm.as_ref().map(Child::id));
+        processes.extend(self.virtiofsd.iter().map(Child::id));
+        let tasks: Vec<u32> = processes
+            .iter()
+            .flat_map(|pid| crate::isolation::pin::tasks(&host.procfs, *pid))
+            .collect();
+        let plan = crate::isolation::pin::plan(&vcpus, &tasks, &hold)?;
+        crate::isolation::pin::apply(&plan)?;
+        self.pinned = plan.iter().map(|pin| pin.thread).collect();
+        for line in crate::isolation::pin::describe(&vcpus, &hold) {
+            self.log
+                .write(log::Level::Info, crate::vm_log::Source::Vmcraft, &line);
+        }
+        Ok(())
     }
 
     /// Writes QEMU's events since the last call to the VM's log, with QEMU's own times.

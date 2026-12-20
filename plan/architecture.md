@@ -339,6 +339,26 @@ is ignored. `RunningVm::hold` keeps it for M8.4's pinning, and `host.isolation` 
 the holds (`held`: VM, name, cores and emulator core as CPU lists, node, huge pages,
 cache share).
 
+## Dedicated cores (M8.4)
+
+A VM whose hold has cores starts with `-S` (`Launch::paused`, also set by `-incoming`
+on a resume). Once QMP answers, `RunningVm::pin` reads the virtual CPUs' thread ids
+from `query-cpus-fast` and the tasks of QEMU, swtpm and every virtiofsd from
+`/proc/<pid>/task`, and `isolation::pin::plan` gives virtual CPU `i` the `i`th of the
+hold's host threads (one core's threads after another) and every other task the
+emulator core, or the VM's own cores without one. `pin::apply` sets each with
+`sched_setaffinity` (rustix's `thread` feature, no root); a thread that ended is
+skipped, any other failure fails the start (`LaunchError::Isolation`), since a half
+pinned VM isn't isolated. Then a fresh start continues (`cont`); a resume stays paused
+for its caller as before. The VM's log says where each virtual CPU went. Threads made
+later inherit their creator's pinning, so they never leave the VM's cores, but some
+belong elsewhere (KVM's `kvm-nx-lpage-recovery` worker is made in QEMU's process when a
+virtual CPU first runs and inherits that CPU's single host CPU): `RunningVm::repin`,
+called by the engine's reaper between commands, moves tasks not pinned yet to the
+emulator core. The guest's CPU layout (`-smp`) stays the spec's whatever cores it got,
+because saved states and snapshots with memory load only with the layout they were
+saved with. `not_built` no longer refuses dedicated cores and the emulator core.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

@@ -903,3 +903,123 @@ fn isolated_vms_hold_their_cores_until_they_stop() {
     assert_eq!(vm.hold().unwrap().cores.len(), 1);
     vm.power_off().unwrap();
 }
+
+/// Each of QEMU's threads and the host CPUs it may run on (`Cpus_allowed_list`).
+fn affinities(pid: u32) -> Vec<(u32, Vec<u32>)> {
+    let mut threads: Vec<(u32, Vec<u32>)> = std::fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .flatten()
+        .filter_map(|task| {
+            let tid: u32 = task.file_name().to_str()?.parse().ok()?;
+            let status = std::fs::read_to_string(task.path().join("status")).ok()?;
+            let list = status
+                .lines()
+                .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))?;
+            Some((tid, isolation::parse_cpulist(list)?))
+        })
+        .collect();
+    threads.sort_unstable();
+    threads
+}
+
+fn vcpu_tids(vm: &mut launcher::RunningVm) -> Vec<u32> {
+    let reply = vm.qmp().execute_raw("query-cpus-fast", json!({})).unwrap();
+    engine::isolation::pin::vcpu_threads(&reply)
+        .unwrap()
+        .into_iter()
+        .map(|(_, tid)| tid)
+        .collect()
+}
+
+/// Every virtual CPU on its own held thread, every other thread on the emulator core.
+fn assert_pinned(vm: &mut launcher::RunningVm) {
+    let hold = vm.hold().unwrap().clone();
+    let held: Vec<u32> = hold.cores.concat();
+    let emulator = hold.emulator.clone().unwrap();
+    let vcpus = vcpu_tids(vm);
+    let threads = affinities(vm.pid());
+    let mut seen = Vec::new();
+    for (tid, cpus) in &threads {
+        if let Some(index) = vcpus.iter().position(|v| v == tid) {
+            assert_eq!(cpus, &[held[index]], "virtual CPU {index}");
+            seen.push(cpus[0]);
+        } else {
+            let name = std::fs::read_to_string(format!("/proc/{}/task/{tid}/comm", vm.pid()))
+                .unwrap_or_default();
+            assert_eq!(cpus, &emulator, "QEMU thread {tid} ({})", name.trim());
+        }
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(
+        seen.len(),
+        vcpus.len(),
+        "no two virtual CPUs share a host CPU"
+    );
+}
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn an_isolated_vm_runs_on_its_own_cores_and_is_pinned_again_when_resumed() {
+    let report = isolation::Report::read(&isolation::Roots::host());
+    // Two virtual CPUs (one or two cores) and QEMU's core, one core left to the host.
+    let threads = report.cores.first().map_or(1, |core| core.threads.len());
+    if report.cores.len() < 2 + 2usize.div_ceil(threads) {
+        eprintln!("skipped: this host has too few cores");
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+            v["cpu"] = json!({"count": 2, "model": "max"});
+            v["isolation"] = json!({"dedicated_cores": true, "emulator_core": true});
+        }),
+    );
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    assert!(vm.status().unwrap().running, "let run once pinned");
+    // KVM's worker appears once a virtual CPU has run, pinned as that CPU; the engine's
+    // look between commands moves it.
+    std::thread::sleep(Duration::from_millis(300));
+    vm.repin(Path::new("/proc"));
+    assert_pinned(&mut vm);
+    // The VM's log says where each went.
+    let log = std::fs::read_to_string(
+        bundle
+            .root()
+            .join(bundle::LOGS_DIR)
+            .join(engine::vm_log::FILE),
+    )
+    .unwrap();
+    assert!(log.contains("virtual CPU 1 pinned to host CPU"), "{log}");
+
+    // Suspended and resumed: pinned again before the guest runs.
+    vm.pause().unwrap();
+    let memory = bundle.prepare_suspend().unwrap();
+    vm.save_state(&memory, bundle.spec().memory_mib).unwrap();
+    bundle
+        .save_suspended(&bundle::SuspendInfo {
+            version: bundle::SuspendInfo::VERSION,
+            saved: 0,
+            qemu: host.qemu_version.unwrap(),
+            devices: engine::cmdline::DEVICE_LAYOUT,
+            hyperv: 1,
+        })
+        .unwrap();
+    vm.power_off().unwrap();
+    let mut vm = launcher::resume(&bundle, &host).unwrap();
+    assert!(
+        !vm.status().unwrap().running,
+        "a resumed VM waits for its caller"
+    );
+    assert_pinned(&mut vm);
+    vm.cont().unwrap();
+    assert!(vm.status().unwrap().running);
+    std::thread::sleep(Duration::from_millis(300));
+    vm.repin(Path::new("/proc"));
+    assert_pinned(&mut vm);
+    vm.power_off().unwrap();
+}

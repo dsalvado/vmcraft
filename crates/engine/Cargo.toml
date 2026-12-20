@@ -37,8 +37,9 @@ tempfile.workspace = true
 seed.workspace = true
 secrets.workspace = true
 zeroize.workspace = true
-# Letting QEMU inherit a bridged adapter's open macvtap (descriptor flags).
-rustix.workspace = true
+# Letting QEMU inherit a bridged adapter's open macvtap (descriptor flags), and
+# pinning isolated VMs' threads to their cores (sched_setaffinity).
+rustix = { workspace = true, features = ["thread"] }
 # Files dropped on the console go to the guest agent base64-encoded.
 base64.workspace = true
 getrandom.workspace = true

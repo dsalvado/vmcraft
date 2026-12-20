@@ -381,9 +381,11 @@ mod engine_state {
         /// Forgets VMs whose QEMU has exited (the guest shut down), returning their ids,
         /// stops switches nothing uses any more, and settles finished jobs.
         pub fn reap_exited(&mut self) -> Vec<Uuid> {
-            // Each running VM's log follows its events between commands.
+            // Each running VM's log follows its events between commands, and an
+            // isolated VM's new threads join its pinning.
             for vm in self.running.values_mut() {
                 vm.record_events();
+                vm.repin(&self.host.procfs);
             }
             let exited: Vec<Uuid> = self
                 .running

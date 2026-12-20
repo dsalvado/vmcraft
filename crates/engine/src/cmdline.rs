@@ -102,6 +102,9 @@ pub struct Launch<'a> {
     /// Start paused, waiting for a saved state (`-S -incoming defer`): resuming a
     /// suspended VM. The state is loaded over QMP once QEMU is up.
     pub incoming: bool,
+    /// Start paused (`-S`) even when not resuming, so an isolated VM's threads are
+    /// pinned before the guest runs ([`crate::isolation::pin`]).
+    pub paused: bool,
     /// The Hyper-V enlightenment set ([`HYPERV_SET`]) a Windows guest gets: this
     /// host's for a fresh start, the saved state's for a resume.
     pub hyperv: u32,
@@ -391,8 +394,10 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
         args.push("-boot");
         args.push(format!("menu=on,splash-time={wait}"));
     }
-    if launch.incoming {
+    if launch.incoming || launch.paused {
         args.push("-S");
+    }
+    if launch.incoming {
         args.push("-incoming");
         args.push("defer");
     }
@@ -1309,6 +1314,7 @@ mod tests {
             host_virtualization: Some("VT-x"),
             sandbox: true,
             incoming: false,
+            paused: false,
             hyperv: HYPERV_SET,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
@@ -2147,6 +2153,7 @@ mod tests {
             host_virtualization: Some("VT-x"),
             sandbox: true,
             incoming: false,
+            paused: false,
             hyperv: HYPERV_SET,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
@@ -2248,6 +2255,7 @@ mod tests {
             host_virtualization: Some("VT-x"),
             sandbox: true,
             incoming: false,
+            paused: false,
             hyperv: HYPERV_SET,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
