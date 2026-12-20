@@ -62,6 +62,9 @@ pub struct Host {
     /// Where sysfs is (`/sys`): the host's USB devices are read there. Tests use a
     /// folder of their own.
     pub sysfs: PathBuf,
+    /// Where procfs is (`/proc`): the isolation report reads it. Tests use a folder of
+    /// their own.
+    pub procfs: PathBuf,
     /// Run QEMU under its seccomp sandbox.
     pub sandbox: bool,
     /// Where per-VM sockets and logs go while a VM runs (private to this user).
@@ -180,6 +183,7 @@ impl Host {
                 .open("/dev/vhost-net")
                 .is_ok(),
             sysfs: PathBuf::from("/sys"),
+            procfs: PathBuf::from("/proc"),
             sandbox: true,
             runtime_root: default_runtime_root(),
             // Without a home folder the library lasts as long as the runtime folder.
@@ -260,6 +264,7 @@ impl Host {
             vhost_net: false,
             cpu_baselines: None,
             sysfs: runtime_root.join("sysfs"),
+            procfs: runtime_root.join("procfs"),
             sandbox: true,
             library: runtime_root.join("library.json"),
             vm_folder: runtime_root.join("vms"),

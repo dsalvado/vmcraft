@@ -10,7 +10,7 @@ and that nothing below the UI layer uses egui.
 
 | Layer | Crates (now and planned) | May use |
 | --- | --- | --- |
-| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs), `package` (move packages), `ovf` (OVF and OVA files, read and written), `logging` (the programs' log, on craft-libs' logger) | std and small libraries |
+| low | `vm-core` (branding, shared types), `release-verify`, `spec` (VM spec), `bundle` (VM bundles), `qmp` (QMP client), `net` (network registry), `dhcp` (DHCP server), `switch` (private networks' switch), `netd` (network helper: protocol, checks, steps), `seed` (cloud-init seeds, SSH keys), `secrets` (the OS keyring), `rfb` (VNC client), `openpgp-verify` (publishers' signatures), `usb` (the host's USB devices, from sysfs), `isolation` (what the host offers for isolating VMs, from sysfs and procfs), `package` (move packages), `ovf` (OVF and OVA files, read and written), `logging` (the programs' log, on craft-libs' logger) | std and small libraries |
 | engine | `engine` (QEMU launcher, command registry), `agent` (control channel) | low |
 | ui | `ui-egui` (main window, on craft-ui), planned `mcp` | engine, low, egui and craft-libs |
 | app | `apps/desktop` (binary `vmcraft`), `apps/cli` (binary `vmcraft-cli`), `apps/agentd` (binary `vmcraft-agent`), `apps/netd` (binary `vmcraft-netd`), planned `apps/web` | everything above |
@@ -287,6 +287,29 @@ free one, the bridged network otherwise). The upgrade turns `"regular"` (every v
 setting is applied at start (M8.4 to M8.9), `engine::isolation::not_built` refuses to
 start a VM that asks for it, naming the settings; `vm.info` reports the preset as
 `isolation`.
+
+## Isolation on this host (M8.2)
+
+The `isolation` crate (low layer) reads facts only, never changes the host:
+`Report::read(&Roots)` takes `/sys` and `/proc` (`Host::sysfs` and `Host::procfs`, a
+test's folders in tests) and gives the online threads, cores with their SMT siblings and
+node, `isolcpus` and `nohz_full`, NUMA nodes (CPUs, memory, their huge page pools), the
+host's huge page pools, resctrl (`cat_l3` and `mba` in the first processor's flags,
+resctrl in `/proc/filesystems`, where it is mounted, groups and CLOSIDs), the cgroup v2
+controllers of this process's cgroup, the IOMMU (IOMMU groups), the CPU vendor, SR-IOV
+adapters (`sriov_totalvfs` under `/sys/class/net`) and whether process 1 is systemd.
+Everything is hostile: files capped at 4 KiB (tables 256 KiB), CPU lists checked and
+capped at CPU 8192, folders at 4096 entries, a cgroup path or mount point with `..`
+refused, more free pages than reserved refused, names checked. `parse_cpulist` and
+`format_cpulist` read and write the kernel's lists.
+
+`engine::isolation::features` turns the report into nine features (`dedicated-cores`,
+`numa`, `huge-pages-2m`, `huge-pages-1g`, `cache-share`, `cpu-weight`, `disk-limits`,
+`sr-iov`, `host-cores`), each `available`, `needs-setup` with the step (mount resctrl,
+turn on the IOMMU with `intel_iommu=on` or `amd_iommu=on` by the CPU's vendor, run VMs
+through the agent's service for the `cpu` controller) or `not-here` with the reason;
+on hosts other than Linux every one is `not-here`. `host.isolation` (read-only, polled
+at trace level) returns `{features, host}`, and `host.info` carries it as `isolation`.
 
 ## Networks
 

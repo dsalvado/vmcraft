@@ -12,6 +12,7 @@ publish.workspace = true
 layer = "engine"
 
 [dependencies]
+isolation.workspace = true
 # Records for the programs' log (LOG.1); the program installs the logger.
 log.workspace = true
 # Each VM's own log (LOG.2): the shared line format and the host's facts.

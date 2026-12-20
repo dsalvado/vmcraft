@@ -79,6 +79,9 @@ system-wide.
 - `every_pinned_key_is_the_one_its_publisher_gives` (engine `downloads` test) fetches
   publishers' pages; the Ubuntu wiki can take 20 s. It retries three times; if it still
   fails, rerun it alone once before treating it as a real failure, and mention it.
+- `connect_now_logs_in_through_a_forward_it_makes` (engine `cloud_init` test) once
+  failed with "Connection closed by 127.0.0.1" (20 Dec 2026, QEMU 11.2) and passed run
+  alone: the guest's sshd wasn't ready. Rerun it alone once, and mention it.
 - Debian cloud images boot only with a serial port; their cloud-init account's shell is
   `/bin/sh` with a `$ ` prompt, not bash.
 

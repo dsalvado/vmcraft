@@ -42,6 +42,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(info),
         },
         Command {
+            id: "host.isolation",
+            label: "Isolation on This Host",
+            description: "Says which isolation features this host has (dedicated cores, memory near its cores, huge pages, cache and bandwidth shares, CPU weight, disk limits, SR-IOV, keeping host programs off VMs' cores): each available, needing a setup step (which it names) or not on this computer, with what the host has: cores and threads, NUMA nodes, huge page pools, resctrl, cgroup controllers, IOMMU and SR-IOV adapters. Changes nothing.",
+            shortcut: None,
+            params: &[],
+            enabled: always,
+            implementation: Implementation::Ready(isolation),
+        },
+        Command {
             id: "host.virtio-win",
             label: "Choose virtio-win ISO",
             description: "Chooses the virtio-win ISO (drivers, guest agent and spice-vdagent for Windows guests) this host offers its VMs, after checking it is one; without a path, goes back to the one installed on this host. Says which is used, or why there is none.",
@@ -252,7 +261,15 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "vm_folder": host.vm_folder,
         "guest_user": crate::cloud_init::default_guest_user(),
         "virtio_win": virtio_win_report(&host.virtio_win),
+        "isolation": crate::isolation::host_report(&host.sysfs, &host.procfs),
     }))
+}
+
+fn isolation(engine: &mut Engine, _params: &Params) -> Output {
+    Ok(crate::isolation::host_report(
+        &engine.host.sysfs,
+        &engine.host.procfs,
+    ))
 }
 
 /// The virtio-win ISO found, or why there is none.

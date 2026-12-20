@@ -5,7 +5,10 @@
 //! applied at start, a VM that asks for it is refused with the reason rather than
 //! started without it.
 
+use isolation::Report;
+use serde::Serialize;
 use spec::VmSpec;
+use vm_core::branding::{AGENT_SERVICE, DISPLAY_NAME};
 
 /// Why the VM can't start because it asks for an isolation setting this version of
 /// vmcraft doesn't apply yet, if it does.
@@ -15,7 +18,8 @@ pub fn not_built(spec: &VmSpec) -> Option<String> {
         return None;
     }
     Some(format!(
-        "This VM asks for isolation settings this version of vmcraft can't apply yet: {}. Turn them off in Settings to start it.",
+        "This VM asks for isolation settings this version of {} can't apply yet: {}. Turn them off in Settings to start it.",
+        vm_core::branding::DISPLAY_NAME,
         wanted.join(", ")
     ))
 }
@@ -49,6 +53,273 @@ fn wanted_not_built(spec: &VmSpec) -> Vec<&'static str> {
         wanted.push("SR-IOV");
     }
     wanted
+}
+
+/// Whether a feature can be used on this host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    /// Ready to use.
+    Available,
+    /// The host could have it after a setup step, which [`Feature::setup`] says.
+    NeedsSetup,
+    /// This host doesn't have it.
+    NotHere,
+}
+
+/// One isolation feature on this host, in words a person can act on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Feature {
+    /// `dedicated-cores`, `numa`, `huge-pages-2m`, `huge-pages-1g`, `cache-share`,
+    /// `cpu-weight`, `disk-limits`, `sr-iov`, `host-cores`.
+    pub id: &'static str,
+    pub label: &'static str,
+    /// What it does for the VM.
+    pub what: &'static str,
+    pub state: State,
+    /// What this host has, or why it doesn't.
+    pub detail: String,
+    /// The step that would make it available, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
+}
+
+impl Feature {
+    fn new(id: &'static str, label: &'static str, what: &'static str) -> Self {
+        Self {
+            id,
+            label,
+            what,
+            state: State::Available,
+            detail: String::new(),
+            setup: None,
+        }
+    }
+
+    fn available(mut self, detail: impl Into<String>) -> Self {
+        self.state = State::Available;
+        self.detail = detail.into();
+        self
+    }
+
+    fn not_here(mut self, detail: impl Into<String>) -> Self {
+        self.state = State::NotHere;
+        self.detail = detail.into();
+        self
+    }
+
+    fn needs_setup(mut self, detail: impl Into<String>, setup: impl Into<String>) -> Self {
+        self.state = State::NeedsSetup;
+        self.detail = detail.into();
+        self.setup = Some(setup.into());
+        self
+    }
+}
+
+/// Reads this host's report (`host.isolation`): the facts and each feature's state.
+pub fn host_report(sysfs: &std::path::Path, procfs: &std::path::Path) -> serde_json::Value {
+    let report = Report::read(&isolation::Roots {
+        sys: sysfs.to_owned(),
+        proc: procfs.to_owned(),
+    });
+    serde_json::json!({
+        "features": features(&report, cfg!(target_os = "linux")),
+        "host": report,
+    })
+}
+
+/// Every feature's state on a host with this report; on hosts other than Linux, none.
+pub fn features(report: &Report, linux: bool) -> Vec<Feature> {
+    let mut all = vec![
+        dedicated_cores(report),
+        numa(report),
+        huge_pages(report, 2048, "huge-pages-2m", "Huge pages (2 MiB)"),
+        huge_pages(report, 1_048_576, "huge-pages-1g", "Huge pages (1 GiB)"),
+        cache_share(report),
+        cpu_weight(report),
+        Feature::new(
+            "disk-limits",
+            "Disk limits",
+            "Caps a disk's operations and MiB a second, so one VM can't starve storage others share.",
+        )
+        .available("QEMU caps each disk itself; nothing to set up."),
+        sr_iov(report),
+        host_cores(report),
+    ];
+    if !linux {
+        for feature in &mut all {
+            *feature = feature
+                .clone()
+                .not_here("Isolation needs a Linux host; this computer runs VMs with basic CPU and memory sizing only.");
+        }
+    }
+    all
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn dedicated_cores(report: &Report) -> Feature {
+    let feature = Feature::new(
+        "dedicated-cores",
+        "Dedicated cores",
+        "Gives each virtual CPU a host core of its own, so other VMs can't take its time.",
+    );
+    let cores = report.cores.len();
+    if cores < 2 {
+        return feature.not_here("This computer has one core: nothing is left for the host.");
+    }
+    let mut detail = format!(
+        "{}, {}.",
+        plural(cores, "core", "cores"),
+        plural(report.threads.len(), "thread", "threads")
+    );
+    if !report.isolated.is_empty() {
+        detail.push_str(&format!(
+            " The kernel keeps its scheduler off CPUs {}, which are used first.",
+            isolation::format_cpulist(&report.isolated)
+        ));
+    }
+    feature.available(detail)
+}
+
+fn numa(report: &Report) -> Feature {
+    let feature = Feature::new(
+        "numa",
+        "Memory near its cores",
+        "Keeps the VM's memory on the NUMA node of its cores, avoiding slower remote memory.",
+    );
+    match report.nodes.len() {
+        0 | 1 => feature
+            .not_here("This computer has one NUMA node: its memory is equally near every core."),
+        n => feature.available(format!("{n} NUMA nodes.")),
+    }
+}
+
+fn huge_pages(report: &Report, size_kib: u64, id: &'static str, label: &'static str) -> Feature {
+    let feature = Feature::new(
+        id,
+        label,
+        "Holds the VM's memory in large pages reserved up front: fewer memory-translation misses, and the memory is the VM's alone.",
+    );
+    let Some(pool) = report.pool(size_kib) else {
+        return feature.not_here("This computer's kernel doesn't offer pages of this size.");
+    };
+    let free_mib = pool.free.saturating_mul(size_kib) / 1024;
+    feature.available(format!(
+        "{} reserved, {} free ({free_mib} MiB). More are reserved when a VM needs them, with an administrator's password.",
+        pool.total, pool.free
+    ))
+}
+
+fn cache_share(report: &Report) -> Feature {
+    let feature = Feature::new(
+        "cache-share",
+        "Cache and memory bandwidth",
+        "Gives the VM its own share of the processor's shared cache and memory bandwidth, so a busy neighbour can't flush its cache.",
+    );
+    let rdt = &report.resctrl;
+    if !rdt.cache && !rdt.bandwidth {
+        return feature.not_here(
+            "This processor can't share out its cache or memory bandwidth (Intel RDT or AMD QoS).",
+        );
+    }
+    if !rdt.kernel {
+        return feature.not_here(
+            "This processor can, but the kernel was built without resctrl (CONFIG_X86_CPU_RESCTRL).",
+        );
+    }
+    let Some(point) = &rdt.mounted else {
+        return feature.needs_setup(
+            "The kernel's resctrl file system isn't mounted.",
+            "As an administrator: mount -t resctrl resctrl /sys/fs/resctrl",
+        );
+    };
+    let what = match (rdt.cache, rdt.bandwidth) {
+        (true, true) => "cache and bandwidth",
+        (true, false) => "cache only",
+        _ => "bandwidth only",
+    };
+    match (rdt.closids, rdt.groups) {
+        (Some(closids), Some(groups)) => {
+            let free = closids.saturating_sub(1).saturating_sub(groups);
+            if free == 0 {
+                feature.needs_setup(
+                    format!("Every one of the {closids} groups is taken."),
+                    format!("Remove a group other programs made under {point}."),
+                )
+            } else {
+                feature.available(format!("{what}; {free} of {closids} groups free."))
+            }
+        }
+        _ => feature.available(format!("{what}, mounted at {point}.")),
+    }
+}
+
+fn cpu_weight(report: &Report) -> Feature {
+    let feature = Feature::new(
+        "cpu-weight",
+        "CPU weight and limit",
+        "Weights or caps the CPU time a VM gets on cores it shares with others.",
+    );
+    if report.cgroup_controllers.iter().any(|c| c == "cpu") {
+        feature.available("The cpu controller is ready.")
+    } else {
+        feature.needs_setup(
+            format!("{DISPLAY_NAME} can't use the cgroup cpu controller from here."),
+            format!(
+                "Run VMs through {DISPLAY_NAME}'s service ({AGENT_SERVICE} --install-service), which systemd gives the controller."
+            ),
+        )
+    }
+}
+
+fn sr_iov(report: &Report) -> Feature {
+    let feature = Feature::new(
+        "sr-iov",
+        "SR-IOV network adapters",
+        "Gives a VM a virtual function of a network adapter, bypassing the host's network stack.",
+    );
+    if !report.iommu {
+        let kernel = match report.cpu_vendor.as_deref() {
+            Some("AuthenticAMD") => "amd_iommu=on",
+            _ => "intel_iommu=on",
+        };
+        return feature.needs_setup(
+            "The IOMMU is off.",
+            format!(
+                "Turn on VT-d or AMD-Vi in the computer's firmware and add {kernel} to the kernel's command line, then restart."
+            ),
+        );
+    }
+    if report.sr_iov.is_empty() {
+        return feature.not_here("No network adapter here has SR-IOV virtual functions.");
+    }
+    let cards: Vec<String> = report
+        .sr_iov
+        .iter()
+        .map(|card| {
+            format!(
+                "{} ({} of {} virtual functions on)",
+                card.adapter, card.enabled_vfs, card.total_vfs
+            )
+        })
+        .collect();
+    feature.available(cards.join(", "))
+}
+
+fn host_cores(report: &Report) -> Feature {
+    let feature = Feature::new(
+        "host-cores",
+        "Keep host programs off",
+        "Keeps this computer's own programs off the cores isolated VMs hold while they run (off by default).",
+    );
+    if report.systemd {
+        feature.available("systemd can keep its slices off those cores.")
+    } else {
+        feature.not_here("This needs systemd, which this computer doesn't run.")
+    }
 }
 
 #[cfg(test)]
@@ -94,5 +365,171 @@ mod tests {
             why.contains("dedicated cores") && why.contains("cache"),
             "{why}"
         );
+    }
+
+    use isolation::{Core, Node, PagePool, Resctrl, SrIovAdapter};
+
+    fn laptop() -> Report {
+        Report {
+            threads: (0..8).collect(),
+            cores: (0..4)
+                .map(|c| Core {
+                    threads: vec![c, c + 4],
+                    node: Some(0),
+                })
+                .collect(),
+            isolated: Vec::new(),
+            nohz_full: Vec::new(),
+            nodes: vec![Node {
+                id: 0,
+                cpus: (0..8).collect(),
+                memory_mib: Some(63852),
+                free_mib: Some(1358),
+                huge_pages: Vec::new(),
+            }],
+            huge_pages: vec![PagePool {
+                size_kib: 2048,
+                total: 0,
+                free: 0,
+            }],
+            resctrl: Resctrl {
+                cache: false,
+                bandwidth: false,
+                kernel: false,
+                mounted: None,
+                closids: None,
+                groups: None,
+            },
+            cgroup_controllers: vec!["cpu".into(), "memory".into(), "pids".into()],
+            cgroup: Some("/user.slice".into()),
+            iommu: true,
+            cpu_vendor: Some("GenuineIntel".into()),
+            sr_iov: Vec::new(),
+            systemd: true,
+        }
+    }
+
+    fn state(features: &[Feature], id: &str) -> (State, String, Option<String>) {
+        let f = features.iter().find(|f| f.id == id).unwrap();
+        (f.state, f.detail.clone(), f.setup.clone())
+    }
+
+    #[test]
+    fn a_laptop_offers_cores_2m_pages_weights_and_limits_but_no_numa_rdt_or_sr_iov() {
+        let all = features(&laptop(), true);
+        assert_eq!(all.len(), 9);
+        let (s, detail, _) = state(&all, "dedicated-cores");
+        assert_eq!(
+            (s, detail.as_str()),
+            (State::Available, "4 cores, 8 threads.")
+        );
+        assert_eq!(state(&all, "numa").0, State::NotHere);
+        assert_eq!(state(&all, "huge-pages-2m").0, State::Available);
+        let (s, detail, _) = state(&all, "huge-pages-1g");
+        assert_eq!(s, State::NotHere, "{detail}");
+        assert_eq!(state(&all, "cache-share").0, State::NotHere);
+        assert_eq!(state(&all, "cpu-weight").0, State::Available);
+        assert_eq!(state(&all, "disk-limits").0, State::Available);
+        let (s, detail, _) = state(&all, "sr-iov");
+        assert_eq!(s, State::NotHere, "{detail}");
+        assert_eq!(state(&all, "host-cores").0, State::Available);
+    }
+
+    #[test]
+    fn missing_setup_steps_are_named() {
+        let mut host = laptop();
+        host.iommu = false;
+        host.cpu_vendor = Some("AuthenticAMD".into());
+        host.cgroup_controllers.clear();
+        host.resctrl = Resctrl {
+            cache: true,
+            bandwidth: false,
+            kernel: true,
+            mounted: None,
+            closids: None,
+            groups: None,
+        };
+        let all = features(&host, true);
+        let (s, _, setup) = state(&all, "sr-iov");
+        assert_eq!(s, State::NeedsSetup);
+        assert!(setup.unwrap().contains("amd_iommu=on"));
+        let (s, _, setup) = state(&all, "cpu-weight");
+        assert_eq!(s, State::NeedsSetup);
+        assert!(setup.unwrap().contains("--install-service"));
+        let (s, _, setup) = state(&all, "cache-share");
+        assert_eq!(s, State::NeedsSetup);
+        assert!(setup.unwrap().contains("mount -t resctrl"));
+        host.resctrl.kernel = false;
+        assert_eq!(
+            state(&features(&host, true), "cache-share").0,
+            State::NotHere
+        );
+    }
+
+    #[test]
+    fn a_server_offers_numa_rdt_and_sr_iov_and_says_when_groups_run_out() {
+        let mut host = laptop();
+        host.isolated = vec![4, 5, 6, 7];
+        host.nodes.push(Node {
+            id: 1,
+            cpus: Vec::new(),
+            memory_mib: None,
+            free_mib: None,
+            huge_pages: Vec::new(),
+        });
+        host.resctrl = Resctrl {
+            cache: true,
+            bandwidth: true,
+            kernel: true,
+            mounted: Some("/sys/fs/resctrl".into()),
+            closids: Some(16),
+            groups: Some(2),
+        };
+        host.sr_iov = vec![SrIovAdapter {
+            adapter: "ens1f0".into(),
+            total_vfs: 64,
+            enabled_vfs: 4,
+        }];
+        host.systemd = false;
+        let all = features(&host, true);
+        assert!(state(&all, "dedicated-cores").1.contains("CPUs 4-7"));
+        assert_eq!(state(&all, "numa").0, State::Available);
+        let (s, detail, _) = state(&all, "cache-share");
+        assert_eq!(
+            (s, detail.as_str()),
+            (
+                State::Available,
+                "cache and bandwidth; 13 of 16 groups free."
+            )
+        );
+        assert!(state(&all, "sr-iov").1.contains("ens1f0 (4 of 64"));
+        assert_eq!(state(&all, "host-cores").0, State::NotHere);
+        host.resctrl.groups = Some(15);
+        assert_eq!(
+            state(&features(&host, true), "cache-share").0,
+            State::NeedsSetup
+        );
+    }
+
+    #[test]
+    fn other_hosts_offer_nothing() {
+        assert!(
+            features(&laptop(), false)
+                .iter()
+                .all(|f| f.state == State::NotHere && f.detail.contains("Linux host"))
+        );
+    }
+
+    #[test]
+    fn the_report_reads_the_given_folders_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let sys = dir.path().join("sys");
+        std::fs::create_dir_all(sys.join("devices/system/cpu")).unwrap();
+        std::fs::write(sys.join("devices/system/cpu/online"), "0-1\n").unwrap();
+        let report = host_report(&sys, &dir.path().join("proc"));
+        assert_eq!(report["host"]["threads"], serde_json::json!([0, 1]));
+        assert_eq!(report["features"][0]["id"], "dedicated-cores");
+        assert_eq!(report["features"][0]["state"], "available");
+        assert_eq!(report["features"][1]["state"], "not-here");
     }
 }

@@ -344,6 +344,7 @@ pub fn polled(id: &str) -> bool {
         || id.ends_with("-status")
         || id.ends_with(".status")
         || id == "host.info"
+        || id == "host.isolation"
 }
 
 /// How a command call is logged: its id and its arguments' names, never their values,

@@ -43,6 +43,7 @@ pub const CRATES: &[&str] = &[
     "dhcp",
     "engine",
     "iso",
+    "isolation",
     "logging",
     "net",
     "netd",
