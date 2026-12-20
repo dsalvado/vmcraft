@@ -1713,13 +1713,16 @@ impl Vmcraft {
         let done = match result {
             Ok(done) => {
                 let label = self.commands.get(id).map_or(id, |info| info.label.as_str());
-                if done.get("job").is_some() {
+                if let Some(job) = done.get("job") {
                     // A long command runs on as a job: the status bar follows it, and
-                    // says when it is done.
+                    // says when it is done, however soon that is.
                     self.notes.push(format!(
                         "{label}: started. The status bar shows how far it got."
                     ));
-                    self.jobs.look_soon();
+                    match job.as_u64() {
+                        Some(id) => self.jobs.watch(id),
+                        None => self.jobs.look_soon(),
+                    }
                 } else {
                     self.notes.push(format!("{label}: done."));
                 }

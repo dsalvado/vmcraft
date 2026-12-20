@@ -78,7 +78,7 @@ impl JobRow {
 pub struct Jobs {
     /// The running jobs, oldest first.
     rows: Vec<JobRow>,
-    /// Jobs seen running whose end hasn't been told yet.
+    /// Jobs seen running, or started by this window, whose end hasn't been told yet.
     watched: HashSet<u64>,
     /// When `job.list` was last asked, on egui's clock.
     polled: Option<f64>,
@@ -107,6 +107,13 @@ impl Jobs {
     /// Looks again at the next poll: a command just started a job.
     pub fn look_soon(&mut self) {
         self.polled = None;
+    }
+
+    /// Follows job `id`, which this window just started, and looks at it at the next
+    /// poll: its end is told even when it ends before that poll sees it running.
+    pub fn watch(&mut self, id: u64) {
+        self.watched.insert(id);
+        self.look_soon();
     }
 
     /// Asks the engine how the jobs are going, if it's time (`now` on egui's clock);
@@ -182,5 +189,46 @@ fn ended(row: &JobRow, entry: &Value) -> String {
         }
         "cancelled" => format!("{} was cancelled.", row.label),
         other => format!("{} ended ({other}).", row.label),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+
+    use super::*;
+    use serde_json::json;
+
+    /// An engine whose one job has ended already.
+    struct Ended;
+
+    impl Backend for Ended {
+        fn describe(&mut self) -> Result<Value, String> {
+            Ok(json!({}))
+        }
+        fn run(&mut self, _: &str, _: &Map<String, Value>) -> Result<Value, String> {
+            Ok(json!({"jobs": [{"id": 7, "label": "Moving Desk", "state": "done"}]}))
+        }
+        fn place(&self) -> String {
+            "this test".into()
+        }
+    }
+
+    #[test]
+    fn a_job_this_window_started_is_told_even_when_it_ends_before_the_first_look() {
+        let mut unwatched = Jobs::default();
+        assert!(unwatched.poll(&mut Ended, 0.0).is_empty());
+
+        let mut jobs = Jobs::default();
+        jobs.watch(7);
+        assert_eq!(jobs.poll(&mut Ended, 0.0), ["Moving Desk is done."]);
+        // Told once.
+        jobs.look_soon();
+        assert!(jobs.poll(&mut Ended, 1.0).is_empty());
     }
 }
