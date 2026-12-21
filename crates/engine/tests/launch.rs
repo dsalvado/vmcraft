@@ -1059,3 +1059,152 @@ fn a_vm_in_huge_pages_takes_them_up_front_and_frees_them_when_it_stops() {
     vm.power_off().unwrap();
     assert_eq!(free_2m_pages(), before);
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn a_limited_disk_goes_through_a_throttle_group_and_takes_a_live_snapshot() {
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+            v["disks"][0]["limits"] = json!({"iops": 500, "mib_per_sec": 40});
+        }),
+    );
+    let mut vm = launcher::start(&bundle, &host).unwrap();
+    let limits = vm
+        .qmp()
+        .execute_raw("qom-get", json!({"path": "d0tg", "property": "limits"}))
+        .unwrap();
+    assert_eq!(limits["iops-total"], 500);
+    assert_eq!(limits["bps-total"], 40 * 1024 * 1024);
+    let nodes = vm
+        .qmp()
+        .execute_raw("query-named-block-nodes", json!({"flat": true}))
+        .unwrap();
+    let filter = nodes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node-name"] == "d0t")
+        .unwrap();
+    assert_eq!(filter["drv"], "throttle");
+    // A live snapshot's overlay goes under the filter, on the image's node.
+    let overlay = dir.path().join("overlay.qcow2");
+    create_disk(host.qemu_img.as_deref().unwrap(), &overlay, 64 << 20).unwrap();
+    vm.qmp()
+        .execute_raw(
+            "blockdev-add",
+            json!({"driver": "qcow2", "node-name": "s1", "backing": null,
+                   "file": {"driver": "file", "filename": overlay.to_str().unwrap()}}),
+        )
+        .unwrap();
+    vm.qmp()
+        .execute_raw(
+            "transaction",
+            json!({"actions": [{"type": "blockdev-snapshot",
+                                "data": {"node": "d0", "overlay": "s1"}}]}),
+        )
+        .unwrap();
+    let nodes = vm
+        .qmp()
+        .execute_raw("query-named-block-nodes", json!({"flat": true}))
+        .unwrap();
+    let filter = nodes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node-name"] == "d0t")
+        .unwrap();
+    let file = filter["file"].as_str().unwrap();
+    assert!(
+        file.contains(overlay.to_str().unwrap()),
+        "the filter reads the overlay now: {file}"
+    );
+    vm.power_off().unwrap();
+}
+
+/// Set inside the transient service the cgroup test runs itself in.
+const IN_SERVICE: &str = "VMCRAFT_TEST_IN_SERVICE";
+
+#[test]
+#[ignore = "needs QEMU and the user's systemd manager; run with --ignored"]
+fn a_vm_runs_in_a_cgroup_of_its_own_with_its_cpu_weight_and_limit() {
+    const NAME: &str = "a_vm_runs_in_a_cgroup_of_its_own_with_its_cpu_weight_and_limit";
+    if std::env::var_os(IN_SERVICE).is_none() {
+        // Run again in a transient service with Delegate=yes, as the agent's service is.
+        let manager = std::process::Command::new("systemd-run")
+            .args(["--user", "--quiet", "--wait", "--collect", "true"])
+            .status();
+        if !manager.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: no systemd user manager to run a delegated service in");
+            return;
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        let output = std::process::Command::new("systemd-run")
+            .args([
+                "--user",
+                "--quiet",
+                "--wait",
+                "--collect",
+                "--pipe",
+                "--same-dir",
+                "-p",
+                "Delegate=yes",
+                "-E",
+                &format!("{IN_SERVICE}=1"),
+                "-E",
+                &format!("PATH={path}"),
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                NAME,
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+        return;
+    }
+
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+            v["isolation"] = json!({"cpu_weight": 300, "cpu_limit_percent": 50});
+        }),
+    );
+    let id = bundle.spec().id;
+    let vm = launcher::start(&bundle, &host).unwrap();
+    let cgroup_of = |pid: &str| {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+        text.trim().strip_prefix("0::").unwrap().to_owned()
+    };
+    let group = cgroup_of(&vm.pid().to_string());
+    assert!(group.ends_with(&format!("/vm-{id}")), "{group}");
+    let folder = Path::new("/sys/fs/cgroup").join(group.trim_start_matches('/'));
+    let read = |file: &str| std::fs::read_to_string(folder.join(file)).unwrap();
+    assert_eq!(read("cpu.weight").trim(), "300");
+    assert_eq!(read("cpu.max").trim(), "50000 100000");
+    // This process left the unit's own group for a leaf, so the unit could hand its
+    // children the cpu controller.
+    let me = cgroup_of("self");
+    assert!(me.ends_with("/agent"), "{me}");
+    vm.power_off().unwrap();
+    assert!(!folder.exists(), "the VM's group goes when it stops");
+}

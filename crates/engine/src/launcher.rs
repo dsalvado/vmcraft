@@ -172,6 +172,9 @@ pub struct RunningVm {
     hold: Option<crate::isolation::Hold>,
     /// The threads already pinned: [`RunningVm::repin`] moves only new ones.
     pinned: Vec<u32>,
+    /// Its cgroup, with its CPU weight and limit, when the service can give it one
+    /// ([`crate::isolation::cgroup`]); removed once its processes are gone.
+    cpu_group: Option<PathBuf>,
     swtpm: Option<Child>,
     /// Each shared folder's virtiofsd ([`crate::virtiofs`]).
     virtiofsd: Vec<Child>,
@@ -644,6 +647,10 @@ fn launch(
         crate::vm_log::Source::Vmcraft,
         &format!("QEMU started (process {})", qemu.id()),
     );
+    let mut helpers = vec![qemu.id()];
+    helpers.extend(guard.0.as_ref().map(Child::id));
+    helpers.extend(shares.0.iter().map(Child::id));
+    let cpu_group = cpu_group(host, spec, &helpers, &mut vm_log);
 
     let qmp = match connect_qmp(&mut qemu, &qmp_socket, &qemu_log) {
         Ok(qmp) => qmp,
@@ -678,6 +685,7 @@ fn launch(
     let mut vm = RunningVm {
         hold,
         pinned: Vec::new(),
+        cpu_group,
         qemu,
         swtpm: guard.0.take(),
         virtiofsd: std::mem::take(&mut shares.0),
@@ -737,6 +745,58 @@ fn launch(
         }
     }
     Ok(vm)
+}
+
+/// Puts QEMU and its helpers (`pids`) in a cgroup of the VM's own with its CPU weight
+/// and limit, when this process runs in a delegated service. A VM that asks for a
+/// weight or limit and can't have one still starts, and its log says why.
+fn cpu_group(
+    host: &Host,
+    spec: &VmSpec,
+    pids: &[u32],
+    vm_log: &mut crate::vm_log::VmLog,
+) -> Option<PathBuf> {
+    use crate::isolation::cgroup;
+    let isolation = &spec.isolation;
+    let asked = isolation.cpu_weight.is_some() || isolation.cpu_limit_percent.is_some();
+    let share = cgroup::Share {
+        weight: isolation.cpu_weight.unwrap_or(cgroup::DEFAULT_WEIGHT),
+        limit_percent: isolation.cpu_limit_percent,
+    };
+    let joined = cgroup::prepare(&host.sysfs, &host.procfs)
+        .and_then(|root| cgroup::join(&root, spec.id, share, pids));
+    match joined {
+        Ok(group) => {
+            if asked {
+                vm_log.write(
+                    log::Level::Info,
+                    crate::vm_log::Source::Vmcraft,
+                    &format!(
+                        "CPU weight {}{}",
+                        share.weight,
+                        share
+                            .limit_percent
+                            .map_or_else(String::new, |percent| format!(
+                                ", limited to {percent}% of one host CPU"
+                            ))
+                    ),
+                );
+            }
+            Some(group)
+        }
+        Err(why) => {
+            if asked {
+                vm_log.write(
+                    log::Level::Warn,
+                    crate::vm_log::Source::Vmcraft,
+                    &format!("the CPU weight and limit are off: {why}"),
+                );
+            } else {
+                log::debug!("VM {} has no cgroup of its own: {why}", spec.id);
+            }
+            None
+        }
+    }
 }
 
 /// The end of a run's log: its helpers' error output, how QEMU ended and the running
@@ -1523,6 +1583,9 @@ impl Drop for RunningVm {
             let _ = swtpm.wait();
         }
         drop(ChildrenGuard(std::mem::take(&mut self.virtiofsd)));
+        if let Some(group) = self.cpu_group.take() {
+            crate::isolation::cgroup::remove(&group);
+        }
         let _ = fs::remove_dir_all(&self.runtime_dir);
     }
 }

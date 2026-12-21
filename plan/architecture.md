@@ -394,6 +394,32 @@ again between commands while the stopped QEMU still holds them, for a minute at 
 `host.allow-huge-pages {mib}` sets the allowance; `host.isolation` adds
 `huge_pages_allowance` from the helper (`host.info` doesn't, to stay cheap).
 
+## CPU weights and disk limits (M8.6)
+
+`engine::isolation::cgroup` gives each VM a cgroup of its own when the engine runs in
+a systemd unit that delegates its cgroup: the agent's service has `Delegate=yes`. On
+systemd 255 a user unit's delegated cgroup carries no `user.delegate` mark, so a unit
+counts as delegated when its cgroup is a `.service` owned by this user with the `cpu`
+controller (systemd gives both only to delegated units). At the first start in a run,
+`prepare` moves every process in the unit's group to a leaf, `agent/` (cgroup v2 hands
+controllers to children only from groups holding no processes), writes `+cpu` to the
+unit's `cgroup.subtree_control` and clears empty `vm-*` groups an earlier run left.
+`join` makes `vm-<id>/` with `cpu.weight` (the spec's, or 100) and `cpu.max`
+(`<percent × 1000> 100000`, or `max`), and moves QEMU, swtpm and virtiofsd into it right
+after QEMU starts; `RunningVm`'s drop removes it once they are reaped. Every VM gets a
+group, so VMs share CPU time by weight rather than by thread count. Anywhere else (a
+desktop session, an older service file) a VM asking for a weight or limit still
+starts, and its log says why they are off; `host.isolation`'s `cpu-weight` feature says
+the same (`cgroup::why_not`). A service installed before M8.6 gets `Delegate=yes` from
+`--install-service`, applied at its next restart.
+
+A disk with `limits` gets a throttle group of its own (`-object throttle-group`, id
+`d<n>tg`, `iops-total` and `bps-total`) and a `throttle` filter node `d<n>t` above its
+image node; the device's `drive` is the filter. The image node keeps its name, so live
+snapshots still put their overlay on it, under the filter, and the virtio-blk I/O
+thread keeps the image's name. The cgroup `io` controller isn't used: systemd doesn't
+delegate it to users.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

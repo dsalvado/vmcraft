@@ -194,6 +194,11 @@ mod app {
         systemctl(&["daemon-reload"])?;
         systemctl(&["enable", "--now", &unit])?;
         println!("enabled {unit}: the agent runs now and from each boot");
+        println!(
+            "if the agent was already running, it keeps its old settings (such as giving VMs \
+             CPU weights) until it restarts: restart it when no VM runs with \
+             systemctl --user restart {unit}"
+        );
         // Without lingering, the user's services stop when they log out, and start only
         // when they log in.
         match run_program("loginctl", &["enable-linger"]) {

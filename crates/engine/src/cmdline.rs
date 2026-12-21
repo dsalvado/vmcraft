@@ -1043,21 +1043,52 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
             args.json("-blockdev", &format);
             below = json!(name);
         }
+        // A limited disk's device reads and writes through a throttle filter above its
+        // image, in a group of its own. Snapshots still put their overlays under the
+        // filter, on the image's node.
+        let drive = match disk.limits {
+            Some(limits) => {
+                let group = format!("{node}tg");
+                let mut caps = serde_json::Map::new();
+                if let Some(iops) = limits.iops {
+                    caps.insert("iops-total".into(), json!(iops));
+                }
+                if let Some(mib) = limits.mib_per_sec {
+                    caps.insert(
+                        "bps-total".into(),
+                        json!(u64::from(mib).saturating_mul(1024 * 1024)),
+                    );
+                }
+                args.json(
+                    "-object",
+                    &json!({"qom-type": "throttle-group", "id": group, "limits": caps}),
+                );
+                let filter = format!("{node}t");
+                args.json(
+                    "-blockdev",
+                    &json!({"driver": "throttle", "node-name": filter,
+                            "throttle-group": group, "file": node}),
+                );
+                filter
+            }
+            None => node.clone(),
+        };
         let node = node.as_str();
+        let drive = drive.as_str();
         let id = disk.id.as_str();
 
         let mut device = match disk.bus {
             DiskBus::VirtioScsi => {
-                json!({"driver": "scsi-hd", "bus": "scsi0.0", "drive": node, "id": id})
+                json!({"driver": "scsi-hd", "bus": "scsi0.0", "drive": drive, "id": id})
             }
             DiskBus::VirtioBlk => {
                 let iothread = iothread_id(node);
                 args.json("-object", &json!({"qom-type": "iothread", "id": iothread}));
-                json!({"driver": "virtio-blk-pci", "drive": node, "id": id, "iothread": iothread})
+                json!({"driver": "virtio-blk-pci", "drive": drive, "id": id, "iothread": iothread})
             }
-            DiskBus::Nvme => json!({"driver": "nvme", "drive": node, "id": id, "serial": id}),
+            DiskBus::Nvme => json!({"driver": "nvme", "drive": drive, "id": id, "serial": id}),
             DiskBus::Sata => json!({"driver": "ide-hd", "bus": next_sata(&disk.id)?,
-                                    "drive": node, "id": id}),
+                                    "drive": drive, "id": id}),
         };
         if let Some(object) = device.as_object_mut() {
             // scsi-hd and ide-hd report a non-rotating disk with rotation_rate=1. NVMe
@@ -2212,6 +2243,74 @@ mod tests {
             json_values(&args, "-object")
                 .iter()
                 .any(|o| o["id"] == "io-scsi0")
+        );
+    }
+
+    #[test]
+    fn a_limited_disk_reads_and_writes_through_a_throttle_group_of_its_own() {
+        let spec = spec_with(|v| {
+            v["disks"][0]["bus"] = json!("virtio-blk");
+            v["disks"][0]["limits"] = json!({"iops": 500, "mib_per_sec": 40});
+        });
+        let fw = firmware(true);
+        let launch = launch_for(&spec, &fw);
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        let objects = json_values(&args, "-object");
+        let group = objects
+            .iter()
+            .find(|o| o["qom-type"] == "throttle-group")
+            .unwrap();
+        assert_eq!(group["id"], "d0tg");
+        assert_eq!(group["limits"]["iops-total"], 500);
+        assert_eq!(group["limits"]["bps-total"], 40 * 1024 * 1024);
+        assert!(
+            objects.iter().any(|o| o["id"] == iothread_id("d0")),
+            "the I/O thread keeps the image's name"
+        );
+        let blockdevs = json_values(&args, "-blockdev");
+        let filter = blockdevs
+            .iter()
+            .find(|b| b["driver"] == "throttle")
+            .unwrap();
+        assert_eq!(filter["node-name"], "d0t");
+        assert_eq!(filter["throttle-group"], "d0tg");
+        assert_eq!(filter["file"], "d0", "above the image, which snapshots use");
+        let devices = json_values(&args, "-device");
+        let disk = devices
+            .iter()
+            .find(|d| d["driver"] == "virtio-blk-pci")
+            .unwrap();
+        assert_eq!(disk["drive"], "d0t");
+
+        // Only one cap: only that one is set. No limits: no filter.
+        let spec = spec_with(|v| v["disks"][0]["limits"] = json!({"iops": 100}));
+        let launch = launch_for(&spec, &fw);
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        let objects = json_values(&args, "-object");
+        let group = objects
+            .iter()
+            .find(|o| o["qom-type"] == "throttle-group")
+            .unwrap();
+        assert!(group["limits"].get("bps-total").is_none());
+        let spec = spec_with(|_| {});
+        let launch = launch_for(&spec, &fw);
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        assert!(
+            !json_values(&args, "-blockdev")
+                .iter()
+                .any(|b| b["driver"] == "throttle")
         );
     }
 

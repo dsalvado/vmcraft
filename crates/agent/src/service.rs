@@ -8,6 +8,9 @@
 //! and powers off only those still running at the end of its grace time. systemd's stop
 //! timeout is longer than that, and kills whatever is left after it.
 //!
+//! `Delegate=yes` gives the agent its own cgroup tree, where each VM gets a group with
+//! its CPU weight and limit ([`engine::isolation::cgroup`]).
+//!
 //! Only writes the unit file; `vmcraft-agent --install-service` also runs
 //! `systemctl --user` to enable it and `loginctl enable-linger`, so the service runs
 //! from boot, without anyone logged in, until the computer shuts down.
@@ -99,6 +102,9 @@ pub fn unit(program: &Path, grace: Duration) -> Result<String, ServiceError> {
          # to {grace_secs} s, then powers off those still running. QEMU would stop at once.\n\
          KillMode=mixed\n\
          TimeoutStopSec={timeout}\n\
+         # The agent's own cgroup tree: each VM in a group of its own, with its CPU\n\
+         # weight and limit.\n\
+         Delegate=yes\n\
          Restart=on-failure\n\
          RestartSec=5\n\
          \n\
@@ -161,6 +167,7 @@ mod tests {
         let text = unit(Path::new("/opt/vmcraft/vmcraft-agent"), GRACE).unwrap();
         assert!(text.contains("ExecStart=\"/opt/vmcraft/vmcraft-agent\"\n"));
         assert!(text.contains("\nKillMode=mixed\n"), "{text}");
+        assert!(text.contains("\nDelegate=yes\n"), "{text}");
         assert!(text.contains("\nTimeoutStopSec=90\n"), "{text}");
         assert!(text.contains("\nWantedBy=default.target\n"));
     }

@@ -5,6 +5,7 @@
 //! applied at start, a VM that asks for it is refused with the reason rather than
 //! started without it.
 
+pub mod cgroup;
 pub mod pages;
 pub mod pin;
 mod place;
@@ -184,15 +185,6 @@ fn wanted_not_built(spec: &VmSpec) -> Vec<&'static str> {
     let mut wanted = Vec::new();
     if isolation.cache_share {
         wanted.push("a cache and memory-bandwidth share");
-    }
-    if isolation.cpu_weight.is_some() {
-        wanted.push("a CPU weight");
-    }
-    if isolation.cpu_limit_percent.is_some() {
-        wanted.push("a CPU limit");
-    }
-    if spec.disks.iter().any(|disk| disk.limits.is_some()) {
-        wanted.push("disk limits");
     }
     if spec.nics.iter().any(|nic| nic.sr_iov) {
         wanted.push("SR-IOV");
@@ -424,15 +416,14 @@ fn cpu_weight(report: &Report) -> Feature {
         "CPU weight and limit",
         "Weights or caps the CPU time a VM gets on cores it shares with others.",
     );
-    if report.cgroup_controllers.iter().any(|c| c == "cpu") {
-        feature.available("The cpu controller is ready.")
-    } else {
-        feature.needs_setup(
-            format!("{DISPLAY_NAME} can't use the cgroup cpu controller from here."),
+    match cgroup::why_not(report.cgroup.as_deref(), &report.cgroup_controllers) {
+        None => feature.available("Each VM runs in a cgroup of its own under the service."),
+        Some(why) => feature.needs_setup(
+            why,
             format!(
-                "Run VMs through {DISPLAY_NAME}'s service ({AGENT_SERVICE} --install-service), which systemd gives the controller."
+                "Run VMs through {DISPLAY_NAME}'s service: {AGENT_SERVICE} --install-service, then restart the service when no VM runs."
             ),
-        )
+        ),
     }
 }
 
@@ -518,15 +509,15 @@ mod tests {
         assert_eq!(not_built(&spec(serde_json::json!({}))), None);
         let saved = spec(serde_json::json!({"saved": {"dedicated_cores": true}}));
         assert_eq!(not_built(&saved), None, "saved settings aren't in use");
-        let why = not_built(&spec(serde_json::json!({"cpu_weight": 50}))).unwrap();
-        assert!(why.contains("a CPU weight"), "{why}");
+        let shares = spec(serde_json::json!({"cpu_weight": 50, "cpu_limit_percent": 50}));
+        assert_eq!(not_built(&shares), None, "applied since M8.6");
         let isolated = serde_json::to_value(spec::Isolation::isolated()).unwrap();
         let why = not_built(&spec(isolated)).unwrap();
         assert!(why.contains("cache"), "{why}");
-        for applied in ["dedicated cores", "huge pages", "NUMA"] {
+        for applied in ["dedicated cores", "huge pages", "NUMA", "CPU", "disk"] {
             assert!(
                 !why.contains(applied),
-                "{applied} applied since M8.4 and M8.5: {why}"
+                "{applied} applied since M8.4 to M8.6: {why}"
             );
         }
         let memory = spec(serde_json::json!({"huge_pages": "2m", "numa_bind": true}));
@@ -569,7 +560,7 @@ mod tests {
                 groups: None,
             },
             cgroup_controllers: vec!["cpu".into(), "memory".into(), "pids".into()],
-            cgroup: Some("/user.slice".into()),
+            cgroup: Some("/user.slice/user@1000.service/app.slice/x-agent.service/agent".into()),
             iommu: true,
             cpu_vendor: Some("GenuineIntel".into()),
             sr_iov: Vec::new(),
