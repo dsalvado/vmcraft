@@ -85,6 +85,10 @@ system-wide.
 - `every_catalog_image_is_in_its_publishers_checksums` (engine `downloads` test) tries a
   dropped connection ("io: Peer disconnected") twice more, 5 s apart (20 Dec 2026, after
   Debian's mirror dropped it in CI twice).
+- `a_live_iso_boots_without_a_disk` (engine `cloud_init` test) once timed out in CI's
+  `qemu (system)` job (21 Dec 2026, M8.6): Alpine's boot menu went by but no `login:`
+  came before the deadline on the slow runner. The job's rerun passed; rerun it once
+  before treating it as a real failure, and mention it.
 - Debian cloud images boot only with a serial port; their cloud-init account's shell is
   `/bin/sh` with a `$ ` prompt, not bash.
 
