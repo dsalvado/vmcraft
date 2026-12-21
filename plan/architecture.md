@@ -368,8 +368,9 @@ with shared folders (as before), else the machine's own default (`pc.ram` on q35
 pages are a hugetlb memfd (`hugetlb=on,hugetlbsize=2M|1G,prealloc=on`, one
 preallocation thread per vCPU up to 16), shared when virtiofsd needs it; a node adds
 `host-nodes=N,policy=bind`, and without huge pages or shares the backend is
-`memory-backend-ram`. A QEMU built without libnuma (such as the local 11.2 build)
-refuses binding with its own message; only hosts of several nodes ever bind.
+`memory-backend-ram`. A QEMU built without libnuma refuses binding with its own
+message; `packaging/build-qemu.sh` builds with it (`--enable-numa`, 21 Dec 2026), as
+distributions do. Only hosts of several nodes ever bind.
 
 Pages are reserved through `netd` (protocol 5, `netd::hugepages`): `hugepages.allow
 {mib}` (action `isolation.configure`, administrator, kept a few minutes) sets how many
