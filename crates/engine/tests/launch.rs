@@ -1023,3 +1023,39 @@ fn an_isolated_vm_runs_on_its_own_cores_and_is_pinned_again_when_resumed() {
     assert_pinned(&mut vm);
     vm.power_off().unwrap();
 }
+
+/// The host's free 2 MiB pages (`HugePages_Free` counts the default size, 2 MiB here).
+fn free_2m_pages() -> u64 {
+    std::fs::read_to_string("/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages")
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+#[test]
+#[ignore = "needs QEMU and 256 free 2 MiB huge pages; run with --ignored"]
+fn a_vm_in_huge_pages_takes_them_up_front_and_frees_them_when_it_stops() {
+    let before = free_2m_pages();
+    if before < 256 {
+        eprintln!(
+            "skipped: 256 free 2 MiB huge pages are needed and {before} are free (an administrator can reserve them with: sysctl vm.nr_hugepages=256)"
+        );
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+            v["isolation"] = json!({"huge_pages": "2m"});
+        }),
+    );
+    let vm = launcher::start(&bundle, &host).unwrap();
+    assert_eq!(vm.hold().unwrap().huge_pages.unwrap().count, 256);
+    // Taken up front: all 512 MiB at once, before the guest touches them.
+    assert_eq!(free_2m_pages(), before - 256);
+    vm.power_off().unwrap();
+    assert_eq!(free_2m_pages(), before);
+}

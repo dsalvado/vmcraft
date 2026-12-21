@@ -12,6 +12,15 @@ const VIRTIO_WIN_PARAMS: &[ParamSpec] = &[ParamSpec::optional(
     "The virtio-win ISO to give Windows guests, absolute. Leave it out to go back to the one installed on this host.",
 )];
 
+const HUGE_PAGES_PARAMS: &[ParamSpec] = &[ParamSpec::required(
+    "mib",
+    ParamKind::Integer {
+        min: 0,
+        max: 64 * 1024 * 1024,
+    },
+    "The most memory, in MiB, isolated VMs may hold in huge pages reserved for them. 0 lets no more be reserved; pages already reserved stay until their VMs stop.",
+)];
+
 const USB_ID_PARAMS: &[ParamSpec] = &[
     ParamSpec::required(
         "vendor",
@@ -49,6 +58,15 @@ pub fn commands() -> Vec<Command> {
             params: &[],
             enabled: always,
             implementation: Implementation::Ready(isolation),
+        },
+        Command {
+            id: "host.allow-huge-pages",
+            label: "Allow Huge Pages",
+            description: "Sets how much memory isolated VMs may hold in huge pages that are reserved for them as they start and given back when they stop. Asks for an administrator's password. Starting a VM that needs more asks too.",
+            shortcut: None,
+            params: HUGE_PAGES_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(allow_huge_pages),
         },
         Command {
             id: "host.virtio-win",
@@ -266,7 +284,22 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
 }
 
 fn isolation(engine: &mut Engine, _params: &Params) -> Output {
-    Ok(crate::isolation::host_report(&engine.host))
+    let mut report = crate::isolation::host_report(&engine.host);
+    if let Some(object) = report.as_object_mut() {
+        object.insert(
+            "huge_pages_allowance".into(),
+            match crate::isolation::pages::status(&engine.host.netd_socket) {
+                Ok(status) => status,
+                Err(why) => json!({"unknown": why}),
+            },
+        );
+    }
+    Ok(report)
+}
+
+fn allow_huge_pages(engine: &mut Engine, params: &Params) -> Output {
+    let mib = params.integer("mib").unwrap_or(0);
+    crate::isolation::pages::allow(&engine.host.netd_socket, mib).map_err(CommandError::Failed)
 }
 
 /// The virtio-win ISO found, or why there is none.

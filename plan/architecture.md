@@ -359,6 +359,40 @@ emulator core. The guest's CPU layout (`-smp`) stays the spec's whatever cores i
 because saved states and snapshots with memory load only with the layout they were
 saved with. `not_built` no longer refuses dedicated cores and the emulator core.
 
+## Memory: huge pages and NUMA binding (M8.5)
+
+When a hold has huge pages or a node, the guest's memory is an object
+(`cmdline::memory_backend`) under the name a saved state knows it by: `shared_mem`
+with shared folders (as before), else the machine's own default (`pc.ram` on q35,
+`mach-virt.ram` on virt), so a VM suspended without a backend resumes with one. Huge
+pages are a hugetlb memfd (`hugetlb=on,hugetlbsize=2M|1G,prealloc=on`, one
+preallocation thread per vCPU up to 16), shared when virtiofsd needs it; a node adds
+`host-nodes=N,policy=bind`, and without huge pages or shares the backend is
+`memory-backend-ram`. A QEMU built without libnuma (such as the local 11.2 build)
+refuses binding with its own message; only hosts of several nodes ever bind.
+
+Pages are reserved through `netd` (protocol 5, `netd::hugepages`): `hugepages.allow
+{mib}` (action `isolation.configure`, administrator, kept a few minutes) sets how many
+MiB vmcraft may hold in pages it added; `hugepages.reserve {size_kib, node, count}` and
+`hugepages.release {size_kib, node, keep}` (action `isolation.reserve`, no password)
+add to the host's or a node's pool within that, and give back what vmcraft added
+beyond `keep`, reporting what is `left` in use. `hugepages.status` needs no permission.
+The helper writes `nr_hugepages` and reads it back (the kernel may add fewer), and
+keeps what it added in `hugepages.json` beside the bridges with the boot id: a record
+from another boot is cleared, since a restart empties the pools, and pages an
+administrator or the kernel's command line reserved are never given back.
+
+`engine::isolation::take`, when placing fails, places again as if the pages were there
+(`place_unchecked`), asks `isolation::pages::reserve` for the pages lacking in that pool
+(raising the allowance first when the helper refuses for it, which asks for an
+administrator's password, as allowing a bridged adapter does), reads the host again and
+places for real; a refusal says why more couldn't be reserved. The engine notes the
+pools of each VM it stops (`take_running`, the reaper, `shut_down_all`) and gives back
+what vmcraft added beyond what other running VMs hold (`isolation::give_back`), asking
+again between commands while the stopped QEMU still holds them, for a minute at most.
+`host.allow-huge-pages {mib}` sets the allowance; `host.isolation` adds
+`huge_pages_allowance` from the helper (`host.info` doesn't, to stay cheap).
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

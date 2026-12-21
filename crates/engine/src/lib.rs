@@ -102,6 +102,9 @@ mod engine_state {
         jobs: crate::jobs::Jobs,
         /// The periodic look at the running VMs' options ([`crate::commands::options`]).
         housekeeping: crate::commands::options::Housekeeping,
+        /// Huge pages to give back for VMs that stopped, until their QEMU has freed
+        /// them or a minute has passed ([`crate::isolation::give_back`]).
+        pages_due: Vec<(crate::isolation::Pages, Uuid, std::time::Instant)>,
     }
 
     impl Engine {
@@ -118,6 +121,30 @@ mod engine_state {
                 fetch: std::sync::Arc::new(crate::download::Https::default()),
                 jobs: crate::jobs::Jobs::default(),
                 housekeeping: crate::commands::options::Housekeeping::default(),
+                pages_due: Vec::new(),
+            }
+        }
+
+        /// Notes that `vm` stopped, or is stopping: the huge pages it held go back once
+        /// its QEMU has freed them.
+        fn pages_freed(&mut self, id: Uuid, vm: &RunningVm) {
+            if let Some(pages) = vm.hold().and_then(|hold| hold.huge_pages) {
+                self.pages_due.push((pages, id, std::time::Instant::now()));
+            }
+        }
+
+        /// Gives back what stopped VMs' huge pages vmcraft added, asking again while
+        /// their QEMU still holds them, for a minute at most.
+        fn give_back_pages(&mut self) {
+            if self.pages_due.is_empty() {
+                return;
+            }
+            let due = std::mem::take(&mut self.pages_due);
+            for (pages, id, since) in due {
+                let again = crate::isolation::give_back(&self.host, pages, id);
+                if again && since.elapsed() < std::time::Duration::from_secs(60) {
+                    self.pages_due.push((pages, id, since));
+                }
             }
         }
 
@@ -354,7 +381,9 @@ mod engine_state {
         }
 
         pub(crate) fn take_running(&mut self, id: &Uuid) -> Option<RunningVm> {
-            self.running.remove(id)
+            let vm = self.running.remove(id)?;
+            self.pages_freed(*id, &vm);
+            Some(vm)
         }
 
         /// Cancels every job (waiting a little for their work to clean up), then asks
@@ -370,9 +399,12 @@ mod engine_state {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 self.reap_exited();
             }
-            for (_, vm) in self.running.drain() {
+            let rest: Vec<(Uuid, RunningVm)> = self.running.drain().collect();
+            for (id, vm) in rest {
+                self.pages_freed(id, &vm);
                 let _ = vm.power_off();
             }
+            self.give_back_pages();
             self.switches.stop_all();
             #[cfg(target_os = "linux")]
             self.bridges.stop_all();
@@ -397,6 +429,7 @@ mod engine_state {
                 log::info!("VM {id} stopped: its QEMU exited");
                 if let Some(vm) = self.running.remove(id) {
                     stopped.push(vm.root().to_owned());
+                    self.pages_freed(*id, &vm);
                 }
                 self.housekeeping.forget(id);
             }
@@ -406,6 +439,7 @@ mod engine_state {
                 .flat_map(|vm| vm.networks().iter().cloned())
                 .collect();
             self.switches.stop_idle(&in_use);
+            self.give_back_pages();
             self.settle_jobs();
             // What the stopped VMs' options ask for, then the running VMs' schedule.
             for root in stopped {

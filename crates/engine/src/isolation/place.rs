@@ -76,6 +76,25 @@ struct Free<'a> {
 /// describes. `None` when the VM reserves nothing; the reason, in words, when it can't
 /// be placed.
 pub fn place(report: &Report, spec: &VmSpec, held: &[Hold]) -> Result<Option<Hold>, String> {
+    place_with(report, spec, held, true)
+}
+
+/// As [`place`], but as if every pool had the huge pages the VM needs: where it would
+/// go, so the pages it lacks can be reserved.
+pub fn place_unchecked(
+    report: &Report,
+    spec: &VmSpec,
+    held: &[Hold],
+) -> Result<Option<Hold>, String> {
+    place_with(report, spec, held, false)
+}
+
+fn place_with(
+    report: &Report,
+    spec: &VmSpec,
+    held: &[Hold],
+    check_pages: bool,
+) -> Result<Option<Hold>, String> {
     let wanted = &spec.isolation;
     if !wanted.reserves() {
         return Ok(None);
@@ -152,7 +171,7 @@ pub fn place(report: &Report, spec: &VmSpec, held: &[Hold]) -> Result<Option<Hol
                 }
                 continue;
             }
-            if let (Some(node), Some((size, count))) = (node, pages) {
+            if let (true, Some(node), Some((size, count))) = (check_pages, node, pages) {
                 let available = pages_free(report, held, size, Some(node));
                 if available < count {
                     if shortest.is_empty() {
@@ -201,7 +220,7 @@ pub fn place(report: &Report, spec: &VmSpec, held: &[Hold]) -> Result<Option<Hol
             ));
         }
         let available = pages_free(report, held, size, hold.node);
-        if available < count {
+        if check_pages && available < count {
             return Err(pages_short(size, count, available, hold.node));
         }
         hold.huge_pages = Some(Pages {
@@ -278,7 +297,7 @@ fn shortage(needed: usize, free: usize, total: usize, node: Option<u32>) -> Stri
 
 /// Free pages of `size` in the pool of `node` (or the host's), less those other VMs
 /// hold from it.
-fn pages_free(report: &Report, held: &[Hold], size: u64, node: Option<u32>) -> u64 {
+pub fn pages_free(report: &Report, held: &[Hold], size: u64, node: Option<u32>) -> u64 {
     let pool = match node {
         Some(id) => report
             .nodes

@@ -170,6 +170,18 @@ pub fn policy_file() -> String {
                 "auth_admin_keep",
                 "auth_admin_keep",
             ),
+            Action::IsolationReserve => (
+                "Reserve huge pages for isolated virtual machines, within what an administrator allowed",
+                "Authentication is required to reserve memory for a virtual machine",
+                "yes",
+                "yes",
+            ),
+            Action::IsolationConfigure => (
+                "Choose how much memory isolated virtual machines may reserve",
+                "Authentication is required to let virtual machines reserve memory",
+                "auth_admin_keep",
+                "auth_admin_keep",
+            ),
         };
         actions.push_str(&format!(
             "  <action id=\"{id}\">\n    <description>{description}</description>\n    <message>{message}</message>\n    <defaults>\n      <allow_any>{any}</allow_any>\n      <allow_inactive>{any}</allow_inactive>\n      <allow_active>{active}</allow_active>\n    </defaults>\n  </action>\n",

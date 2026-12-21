@@ -66,7 +66,7 @@ fn requests_and_refusals_travel_over_the_socket() {
 
     let hello = client.call(&Request::Hello).unwrap();
     assert_eq!(hello["helper"], "vmcraft-netd");
-    assert_eq!(hello["protocol"], 4);
+    assert_eq!(hello["protocol"], netd::proto::PROTOCOL);
     let made = client
         .call(&Request::TapCreate {
             name: "vmct-x".into(),

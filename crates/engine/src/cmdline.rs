@@ -102,6 +102,9 @@ pub struct Launch<'a> {
     /// Start paused, waiting for a saved state (`-S -incoming defer`): resuming a
     /// suspended VM. The state is loaded over QMP once QEMU is up.
     pub incoming: bool,
+    /// What the VM holds on this host, if it is isolated: its memory's NUMA node and
+    /// huge pages ([`crate::isolation`]).
+    pub hold: Option<&'a crate::isolation::Hold>,
     /// Start paused (`-S`) even when not resuming, so an isolated VM's threads are
     /// pinned before the guest runs ([`crate::isolation::pin`]).
     pub paused: bool,
@@ -405,14 +408,9 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     args.push(smp(&spec.cpu));
     args.push("-m");
     args.push(format!("{}M", spec.memory_mib));
-    if !launch.virtiofs_sockets.is_empty() {
-        // virtiofsd reads and writes the guest's buffers directly, so the memory must be
-        // a file it can map: a memfd, shared.
+    if let Some(backend) = memory_backend(launch) {
         args.push("-object");
-        args.push(format!(
-            "memory-backend-memfd,id={SHARED_MEMORY},size={}M,share=on",
-            spec.memory_mib
-        ));
+        args.push(backend);
     }
     args.push("-rtc");
     args.push(if spec.guest.family == GuestFamily::Windows {
@@ -491,6 +489,61 @@ fn monitor(args: &mut Args, launch: &Launch<'_>, chardev: &str) {
 
 /// The memory backend of VMs with shared folders.
 const SHARED_MEMORY: &str = "shared_mem";
+
+/// The id of the guest's memory, which saved states name it by: `shared_mem` with
+/// shared folders (as before M8.5), else the machine's own default, so a VM suspended
+/// without a backend resumes with one (and back).
+fn memory_id(launch: &Launch<'_>) -> &'static str {
+    if !launch.virtiofs_sockets.is_empty() {
+        SHARED_MEMORY
+    } else {
+        match launch.spec.arch {
+            Arch::X86_64 => "pc.ram",
+            Arch::Aarch64 => "mach-virt.ram",
+        }
+    }
+}
+
+/// The guest's memory as an object, when it needs one: shared with virtiofsd (a
+/// memfd), in huge pages (a hugetlb memfd, taken up front), or bound to a NUMA node.
+fn memory_backend(launch: &Launch<'_>) -> Option<String> {
+    let shared = !launch.virtiofs_sockets.is_empty();
+    let pages = launch.hold.and_then(|hold| hold.huge_pages);
+    let node = launch.hold.and_then(|hold| hold.node);
+    if !shared && pages.is_none() && node.is_none() {
+        return None;
+    }
+    let spec = launch.spec;
+    let mut backend = if shared || pages.is_some() {
+        "memory-backend-memfd".to_owned()
+    } else {
+        "memory-backend-ram".to_owned()
+    };
+    backend.push_str(&format!(
+        ",id={},size={}M",
+        memory_id(launch),
+        spec.memory_mib
+    ));
+    if shared {
+        // virtiofsd reads and writes the guest's buffers directly.
+        backend.push_str(",share=on");
+    }
+    if let Some(pages) = pages {
+        let size = if pages.size_kib >= 1024 * 1024 {
+            "1G"
+        } else {
+            "2M"
+        };
+        let threads = spec.cpu.count.clamp(1, 16);
+        backend.push_str(&format!(
+            ",hugetlb=on,hugetlbsize={size},prealloc=on,prealloc-threads={threads}"
+        ));
+    }
+    if let Some(node) = node {
+        backend.push_str(&format!(",host-nodes={node},policy=bind"));
+    }
+    Some(backend)
+}
 
 /// The device and chardev id of the shared folder at `index`. Spec ids can't hold `_`.
 pub fn shared_folder_id(index: usize) -> String {
@@ -780,9 +833,9 @@ fn machine(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
         Accel::Kvm => "kvm",
         Accel::Tcg => "tcg",
     });
-    if !launch.virtiofs_sockets.is_empty() {
+    if memory_backend(launch).is_some() {
         machine.push_str(",memory-backend=");
-        machine.push_str(SHARED_MEMORY);
+        machine.push_str(memory_id(launch));
     }
     let mut secure_flash = false;
     if let SpecFirmware::Uefi { .. } = spec.firmware {
@@ -1315,6 +1368,7 @@ mod tests {
             sandbox: true,
             incoming: false,
             paused: false,
+            hold: None,
             hyperv: HYPERV_SET,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
@@ -1335,6 +1389,70 @@ mod tests {
             .into_iter()
             .map(|v| serde_json::from_str(v).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn huge_pages_and_a_numa_node_give_the_memory_a_backend_under_its_usual_name() {
+        let spec = spec_with(|_| {});
+        let fw = firmware(true);
+        let strings = |launch: &Launch<'_>| -> Vec<String> {
+            qemu_args(launch)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect()
+        };
+        let mut hold = crate::isolation::Hold {
+            vm: spec.id,
+            name: spec.name.clone(),
+            cores: Vec::new(),
+            emulator: None,
+            node: None,
+            huge_pages: Some(crate::isolation::Pages {
+                size_kib: 2048,
+                count: 4096,
+                node: None,
+            }),
+            cache_share: false,
+        };
+        let mut launch = launch_for(&spec, &fw);
+        launch.hold = Some(&hold);
+        let args = strings(&launch);
+        assert_eq!(
+            values(&args, "-object")[0],
+            "memory-backend-memfd,id=pc.ram,size=8192M,hugetlb=on,hugetlbsize=2M,prealloc=on,prealloc-threads=4"
+        );
+        assert!(values(&args, "-machine")[0].contains(",memory-backend=pc.ram"));
+        assert_eq!(values(&args, "-m"), ["8192M"]);
+
+        // Bound to a node, in 1 GiB pages, with shared folders: shared and bound.
+        hold.node = Some(1);
+        hold.huge_pages = Some(crate::isolation::Pages {
+            size_kib: 1024 * 1024,
+            count: 8,
+            node: Some(1),
+        });
+        let shared = spec_with(|v| {
+            v["shared_folders"] = json!([{"name": "projects", "host_path": "/home/me/projects"}]);
+        });
+        let mut launch = launch_for(&shared, &fw);
+        launch.hold = Some(&hold);
+        launch.virtiofs_sockets = vec!["/run/vm/virtiofs-0.sock".into()];
+        let args = strings(&launch);
+        assert_eq!(
+            values(&args, "-object")[0],
+            "memory-backend-memfd,id=shared_mem,size=8192M,share=on,hugetlb=on,hugetlbsize=1G,prealloc=on,prealloc-threads=4,host-nodes=1,policy=bind"
+        );
+
+        // A node without huge pages: ordinary memory, bound.
+        hold.huge_pages = None;
+        let mut launch = launch_for(&spec, &fw);
+        launch.hold = Some(&hold);
+        let args = strings(&launch);
+        assert_eq!(
+            values(&args, "-object")[0],
+            "memory-backend-ram,id=pc.ram,size=8192M,host-nodes=1,policy=bind"
+        );
     }
 
     #[test]
@@ -2154,6 +2272,7 @@ mod tests {
             sandbox: true,
             incoming: false,
             paused: false,
+            hold: None,
             hyperv: HYPERV_SET,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),
@@ -2256,6 +2375,7 @@ mod tests {
             sandbox: true,
             incoming: false,
             paused: false,
+            hold: None,
             hyperv: HYPERV_SET,
             boot_menu_wait: None,
             virtiofs_sockets: Vec::new(),

@@ -5,6 +5,7 @@
 //! applied at start, a VM that asks for it is refused with the reason rather than
 //! started without it.
 
+pub mod pages;
 pub mod pin;
 mod place;
 
@@ -18,7 +19,7 @@ use spec::VmSpec;
 use uuid::Uuid;
 use vm_core::branding::{AGENT_SERVICE, DISPLAY_NAME};
 
-pub use place::{Hold, Pages, place};
+pub use place::{Hold, Pages, pages_free, place, place_unchecked};
 
 /// A running VM's hold, in its private runtime folder. It counts only while the VM's
 /// lock there is held, so it is released however the VM stops.
@@ -58,6 +59,30 @@ pub fn held(runtime_root: &Path, except: Option<Uuid>) -> Vec<Hold> {
     holds
 }
 
+/// Gives back the huge pages vmcraft added to `pages`' pool beyond what running VMs
+/// (but `stopped`) hold from it. Returns whether some of vmcraft's are still beyond
+/// that (the stopped VM's QEMU hasn't freed them yet), so it is worth asking again.
+pub fn give_back(host: &crate::host::Host, pages: Pages, stopped: Uuid) -> bool {
+    let keep: u64 = held(&host.runtime_root, Some(stopped))
+        .iter()
+        .filter_map(|hold| hold.huge_pages)
+        .filter(|held| held.size_kib == pages.size_kib && held.node == pages.node)
+        .map(|held| held.count)
+        .sum();
+    match self::pages::release(&host.netd_socket, pages.size_kib, pages.node, keep) {
+        Ok((released, left)) => {
+            if released > 0 {
+                log::info!("gave back {released} huge pages of {} KiB", pages.size_kib);
+            }
+            left > 0
+        }
+        Err(e) => {
+            log::debug!("huge pages not given back: {e}");
+            false
+        }
+    }
+}
+
 /// Places the VM about to start (its runtime folder `runtime_dir` made and locked) and
 /// writes its hold there. `None` when it reserves nothing; the reason when this host
 /// can't give it what it asks for.
@@ -86,7 +111,37 @@ pub fn take(
         proc: host.procfs.clone(),
     });
     let others = held(&host.runtime_root, Some(spec.id));
-    let Some(hold) = place(&report, spec, &others)? else {
+    let hold = match place(&report, spec, &others) {
+        Ok(hold) => hold,
+        // Short of huge pages: reserve the difference through the helper, then again.
+        Err(why) => {
+            let Ok(Some(wanted)) = place_unchecked(&report, spec, &others) else {
+                return Err(why);
+            };
+            let Some(pages) = wanted.huge_pages else {
+                return Err(why);
+            };
+            let free = pages_free(&report, &others, pages.size_kib, pages.node);
+            let lacking = pages.count.saturating_sub(free);
+            if lacking == 0 {
+                return Err(why);
+            }
+            match self::pages::reserve(&host.netd_socket, pages.size_kib, pages.node, lacking) {
+                Ok(added) => log::info!(
+                    "reserved {added} huge pages of {} KiB for VM {}",
+                    pages.size_kib,
+                    spec.id
+                ),
+                Err(e) => return Err(format!("{why} More couldn't be reserved: {e}")),
+            }
+            let report = Report::read(&isolation::Roots {
+                sys: host.sysfs.clone(),
+                proc: host.procfs.clone(),
+            });
+            place(&report, spec, &others)?
+        }
+    };
+    let Some(hold) = hold else {
         return Ok(None);
     };
     let text = serde_json::to_string_pretty(&hold).map_err(|e| e.to_string())?;
@@ -127,12 +182,6 @@ pub fn not_built(spec: &VmSpec) -> Option<String> {
 fn wanted_not_built(spec: &VmSpec) -> Vec<&'static str> {
     let isolation = &spec.isolation;
     let mut wanted = Vec::new();
-    if isolation.numa_bind {
-        wanted.push("memory on its cores' NUMA node");
-    }
-    if isolation.huge_pages.is_some() {
-        wanted.push("huge pages");
-    }
     if isolation.cache_share {
         wanted.push("a cache and memory-bandwidth share");
     }
@@ -469,15 +518,19 @@ mod tests {
         assert_eq!(not_built(&spec(serde_json::json!({}))), None);
         let saved = spec(serde_json::json!({"saved": {"dedicated_cores": true}}));
         assert_eq!(not_built(&saved), None, "saved settings aren't in use");
-        let why = not_built(&spec(serde_json::json!({"huge_pages": "2m"}))).unwrap();
-        assert!(why.contains("huge pages"), "{why}");
+        let why = not_built(&spec(serde_json::json!({"cpu_weight": 50}))).unwrap();
+        assert!(why.contains("a CPU weight"), "{why}");
         let isolated = serde_json::to_value(spec::Isolation::isolated()).unwrap();
         let why = not_built(&spec(isolated)).unwrap();
-        assert!(why.contains("huge pages") && why.contains("cache"), "{why}");
-        assert!(
-            !why.contains("dedicated cores"),
-            "applied since M8.4: {why}"
-        );
+        assert!(why.contains("cache"), "{why}");
+        for applied in ["dedicated cores", "huge pages", "NUMA"] {
+            assert!(
+                !why.contains(applied),
+                "{applied} applied since M8.4 and M8.5: {why}"
+            );
+        }
+        let memory = spec(serde_json::json!({"huge_pages": "2m", "numa_bind": true}));
+        assert_eq!(not_built(&memory), None);
         let cores = spec(serde_json::json!({"dedicated_cores": true, "emulator_core": true}));
         assert_eq!(not_built(&cores), None);
     }

@@ -21,6 +21,7 @@
 
 pub mod client;
 pub mod firewall;
+pub mod hugepages;
 pub mod install;
 pub mod names;
 pub mod proto;

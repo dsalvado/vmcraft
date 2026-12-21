@@ -55,14 +55,20 @@ pub enum Action {
     UsbAttach,
     /// Which USB devices VMs may be given.
     UsbConfigure,
+    /// Reserving and giving back huge pages for isolated VMs, within the allowance.
+    IsolationReserve,
+    /// How much memory vmcraft may hold in huge pages.
+    IsolationConfigure,
 }
 
 impl Action {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Attach,
         Self::Configure,
         Self::UsbAttach,
         Self::UsbConfigure,
+        Self::IsolationReserve,
+        Self::IsolationConfigure,
     ];
 
     /// The polkit action id, such as `io.github.dsalvado.vmcraft.network.attach`.
@@ -72,6 +78,8 @@ impl Action {
             Self::Configure => "network.configure",
             Self::UsbAttach => "usb.attach",
             Self::UsbConfigure => "usb.configure",
+            Self::IsolationReserve => "isolation.reserve",
+            Self::IsolationConfigure => "isolation.configure",
         };
         format!("{APP_ID}.{name}")
     }
@@ -100,6 +108,8 @@ pub struct Service {
     usb: Mutex<Vec<UsbId>>,
     /// Where USB devices are read (`/sys`).
     sysfs: PathBuf,
+    /// Huge pages vmcraft reserved; taken after `bridges`.
+    huge_pages: Mutex<crate::hugepages::HugePages>,
     devices: Box<dyn Devices>,
 }
 
@@ -203,7 +213,7 @@ fn save_bridges(path: &Path, bridges: &[SavedBridge]) -> std::io::Result<()> {
     save_json(path, bridges)
 }
 
-fn save_json(path: &Path, value: &(impl Serialize + ?Sized)) -> std::io::Result<()> {
+pub(crate) fn save_json(path: &Path, value: &(impl Serialize + ?Sized)) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -231,7 +241,11 @@ impl std::fmt::Debug for Service {
 
 fn action_of(request: &Request) -> Option<Action> {
     match request {
-        Request::Hello | Request::List => None,
+        Request::Hello | Request::List | Request::HugePagesStatus => None,
+        Request::HugePagesReserve { .. } | Request::HugePagesRelease { .. } => {
+            Some(Action::IsolationReserve)
+        }
+        Request::HugePagesAllow { .. } => Some(Action::IsolationConfigure),
         Request::TapCreate { .. }
         | Request::TapDelete { .. }
         | Request::MacvtapCreate { .. }
@@ -272,7 +286,14 @@ fn check_adapter(name: &str) -> Result<(), Reply> {
 /// Checks a request on its own, before anyone is asked about it.
 fn check(request: &Request) -> Result<(), Reply> {
     match request {
-        Request::Hello | Request::List => Ok(()),
+        Request::Hello
+        | Request::List
+        | Request::HugePagesStatus
+        | Request::HugePagesAllow { .. } => Ok(()),
+        Request::HugePagesReserve { size_kib, node, .. }
+        | Request::HugePagesRelease { size_kib, node, .. } => {
+            crate::hugepages::check(*size_kib, *node)
+        }
         Request::BridgeCreate { name, address } => {
             check_name(name)?;
             match address {
@@ -339,6 +360,11 @@ impl Service {
             authority,
             interfaces: Interfaces::new(sysfs.clone()),
             usb: Mutex::new(Vec::new()),
+            huge_pages: Mutex::new(crate::hugepages::HugePages::new(
+                sysfs.clone(),
+                None,
+                String::new(),
+            )),
             sysfs,
             state: None,
             bridges: Mutex::new(Vec::new()),
@@ -354,8 +380,19 @@ impl Service {
         self.bridges = Mutex::new(load_bridges(&path));
         self.uplinks = Mutex::new(load_uplinks(&uplinks_path(&path)));
         self.usb = Mutex::new(load_usb(&usb_path(&path)));
+        self.huge_pages = Mutex::new(crate::hugepages::HugePages::new(
+            self.sysfs.clone(),
+            Some(path.with_file_name("hugepages.json")),
+            crate::hugepages::boot_id(),
+        ));
         self.state = Some(path);
         self
+    }
+
+    fn huge_pages(&self) -> std::sync::MutexGuard<'_, crate::hugepages::HugePages> {
+        self.huge_pages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Opens macvtaps' devices with `devices` instead of from `/dev`.
@@ -522,6 +559,18 @@ impl Service {
                 *device = Some(fd);
                 result
             }),
+            Request::HugePagesStatus => Ok(self.huge_pages().status()),
+            Request::HugePagesAllow { mib } => self.huge_pages().allow(*mib),
+            Request::HugePagesReserve {
+                size_kib,
+                node,
+                count,
+            } => self.huge_pages().reserve(*size_kib, *node, *count),
+            Request::HugePagesRelease {
+                size_kib,
+                node,
+                keep,
+            } => self.huge_pages().release(*size_kib, *node, *keep),
         };
         outcome.map_or_else(|reply| reply, |result| Reply::Ok { result })
     }

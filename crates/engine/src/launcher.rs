@@ -578,6 +578,7 @@ fn launch(
         sandbox: host.sandbox,
         incoming,
         paused: pinned && !incoming,
+        hold: hold.as_ref(),
         hyperv,
         layout,
         boot_menu_wait: to_firmware.then_some(if uefi { UEFI_MENU_WAIT } else { BIOS_MENU_WAIT }),

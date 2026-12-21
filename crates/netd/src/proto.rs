@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version `hello` reports.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 /// The longest request line.
 pub const MAX_REQUEST: usize = 4096;
 /// The longest reply line a client reads.
@@ -77,6 +77,32 @@ pub enum Request {
     /// The reply carries the open device (`SCM_RIGHTS`), which QEMU is given.
     #[serde(rename = "usb.open")]
     UsbOpen { port: String },
+    /// How many MiB vmcraft may hold in huge pages it reserved, and has; needs no
+    /// permission.
+    #[serde(rename = "hugepages.status")]
+    HugePagesStatus,
+    /// Lets vmcraft hold up to `mib` MiB in huge pages it reserves (kept across
+    /// restarts; 0: none more).
+    #[serde(rename = "hugepages.allow")]
+    HugePagesAllow { mib: u64 },
+    /// Adds `count` huge pages of `size_kib` to the host's pool, or a NUMA node's,
+    /// within what is allowed.
+    #[serde(rename = "hugepages.reserve")]
+    HugePagesReserve {
+        size_kib: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<u32>,
+        count: u64,
+    },
+    /// Gives back the pages vmcraft added to the pool beyond `keep`, what its running
+    /// VMs still hold from it.
+    #[serde(rename = "hugepages.release")]
+    HugePagesRelease {
+        size_kib: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<u32>,
+        keep: u64,
+    },
 }
 
 /// USB devices an administrator allowed: by vendor and product id (four hex digits
@@ -148,6 +174,12 @@ pub enum Reply {
 }
 
 impl Reply {
+    pub fn denied(message: impl Into<String>) -> Self {
+        Self::Denied {
+            message: message.into(),
+        }
+    }
+
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid {
             message: message.into(),
