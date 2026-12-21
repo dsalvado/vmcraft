@@ -5,6 +5,7 @@
 //! applied at start, a VM that asks for it is refused with the reason rather than
 //! started without it.
 
+pub mod cache;
 pub mod cgroup;
 pub mod pages;
 pub mod pin;
@@ -181,11 +182,7 @@ pub fn not_built(spec: &VmSpec) -> Option<String> {
 
 /// The settings the VM asks for that aren't applied yet, in words.
 fn wanted_not_built(spec: &VmSpec) -> Vec<&'static str> {
-    let isolation = &spec.isolation;
     let mut wanted = Vec::new();
-    if isolation.cache_share {
-        wanted.push("a cache and memory-bandwidth share");
-    }
     if spec.nics.iter().any(|nic| nic.sr_iov) {
         wanted.push("SR-IOV");
     }
@@ -505,21 +502,15 @@ mod tests {
     }
 
     #[test]
-    fn a_regular_vm_starts_and_one_asking_for_settings_not_applied_yet_is_refused() {
+    fn vms_asking_for_settings_already_applied_start() {
         assert_eq!(not_built(&spec(serde_json::json!({}))), None);
         let saved = spec(serde_json::json!({"saved": {"dedicated_cores": true}}));
         assert_eq!(not_built(&saved), None, "saved settings aren't in use");
         let shares = spec(serde_json::json!({"cpu_weight": 50, "cpu_limit_percent": 50}));
         assert_eq!(not_built(&shares), None, "applied since M8.6");
+        // Every setting of the preset is applied since M8.7; only SR-IOV waits (M8.8).
         let isolated = serde_json::to_value(spec::Isolation::isolated()).unwrap();
-        let why = not_built(&spec(isolated)).unwrap();
-        assert!(why.contains("cache"), "{why}");
-        for applied in ["dedicated cores", "huge pages", "NUMA", "CPU", "disk"] {
-            assert!(
-                !why.contains(applied),
-                "{applied} applied since M8.4 to M8.6: {why}"
-            );
-        }
+        assert_eq!(not_built(&spec(isolated)), None);
         let memory = spec(serde_json::json!({"huge_pages": "2m", "numa_bind": true}));
         assert_eq!(not_built(&memory), None);
         let cores = spec(serde_json::json!({"dedicated_cores": true, "emulator_core": true}));

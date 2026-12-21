@@ -420,6 +420,38 @@ snapshots still put their overlay on it, under the filter, and the virtio-blk I/
 thread keeps the image's name. The cgroup `io` controller isn't used: systemd doesn't
 delegate it to users.
 
+## Cache and bandwidth shares (M8.7)
+
+An isolated VM with `cache_share` gets a resctrl group of its own through `netd`
+(protocol 6, `netd::resctrl`). An administrator turns shares on once (`cache.allow`,
+action `isolation.configure`); then `cache.join {vm, cores, host_cores, pids}` and
+`cache.leave {vm}` (action `isolation.reserve`, no password) make and remove the
+group `<DIR_NAME>-<vm id>` under the resctrl mount. A VM's share is in proportion to
+its cores (with its emulator core) of the host's: that many of the last-level cache's
+ways, at least `min_cbm_bits`, and a memory-bandwidth cap of the same part, rounded up
+to `bandwidth_gran` (Intel's percentages and AMD's steps alike; a mount with
+`mba_MBps` isn't capped). Groups' ways are packed from the top of the cache and the
+default group, where every other program runs, keeps the ways below them, so nothing
+else fills a VM's ways; every join and leave lays the groups out again (the default
+group's mask is written first when it shrinks and last when it grows), and the default
+group gets every way back with the last group. A cache split into code and data (CDP)
+isn't shared.
+
+netd puts only processes of the caller's own (`Uid:` in `/proc/<pid>/status`, real and
+effective) in a group, every thread they have; only the caller (or root) removes it.
+It records the allowance and each group's share in `resctrl.json` beside the bridges;
+at its start (`tidy`) it drops groups that are gone or empty, removes vmcraft groups it
+has no record of, and lays the rest out again. Groups whose processes are gone are also
+pruned at each join. The processor's facts are read before vmcraft changes the default
+group, and again once no group is left.
+
+The engine joins after pinning and before the guest runs (`RunningVm::share_cache`); a
+failure stops the start with the reason, and when shares aren't allowed yet it asks for
+an administrator's password first, as huge pages do. Threads made later inherit the
+group. `RunningVm`'s drop leaves it. `host.isolation` adds `cache_shares` (the
+helper's status). With M8.7 every setting of the Isolated preset is applied; only
+SR-IOV adapters (M8.8) are still refused at start.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

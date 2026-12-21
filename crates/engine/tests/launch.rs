@@ -1208,3 +1208,43 @@ fn a_vm_runs_in_a_cgroup_of_its_own_with_its_cpu_weight_and_limit() {
     vm.power_off().unwrap();
     assert!(!folder.exists(), "the VM's group goes when it stops");
 }
+
+#[test]
+#[ignore = "needs QEMU, resctrl and the installed helper; run with --ignored"]
+fn an_isolated_vm_gets_a_cache_group_of_its_own_until_it_stops() {
+    let report = isolation::Report::read(&isolation::Roots::host());
+    let Some(mount) = report.resctrl.mounted.clone() else {
+        eprintln!("skipped: this host has no resctrl mounted (Intel RDT or AMD QoS)");
+        return;
+    };
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+            v["isolation"] = json!({"dedicated_cores": true, "cache_share": true});
+        }),
+    );
+    let ready = engine::isolation::cache::status(&host.netd_socket);
+    if !ready.is_ok_and(|status| status["allowed"] == true) {
+        eprintln!(
+            "skipped: the installed helper doesn't allow cache shares yet (install the system components, then allow them)"
+        );
+        return;
+    }
+    let vm = launcher::start(&bundle, &host).unwrap();
+    let group = Path::new(&mount).join(format!(
+        "{}-{}",
+        vm_core::branding::DIR_NAME,
+        bundle.spec().id
+    ));
+    let tasks = std::fs::read_to_string(group.join("tasks")).unwrap();
+    assert!(
+        tasks.lines().any(|task| task == vm.pid().to_string()),
+        "QEMU is in its group: {tasks}"
+    );
+    vm.power_off().unwrap();
+    assert!(!group.exists(), "the group goes when the VM stops");
+}

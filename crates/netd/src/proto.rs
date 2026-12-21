@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version `hello` reports.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 /// The longest request line.
 pub const MAX_REQUEST: usize = 4096;
 /// The longest reply line a client reads.
@@ -103,6 +103,26 @@ pub enum Request {
         node: Option<u32>,
         keep: u64,
     },
+    /// Whether VMs may have cache and bandwidth shares, and the groups; needs no
+    /// permission.
+    #[serde(rename = "cache.status")]
+    CacheStatus,
+    /// Lets VMs have cache and bandwidth shares, or not (kept across restarts).
+    #[serde(rename = "cache.allow")]
+    CacheAllow { allowed: bool },
+    /// Gives VM `vm` a group with a share for `cores` of the host's `host_cores`, and
+    /// puts the caller's processes `pids` (QEMU and its helpers), with every thread
+    /// they have, in it.
+    #[serde(rename = "cache.join")]
+    CacheJoin {
+        vm: String,
+        cores: u32,
+        host_cores: u32,
+        pids: Vec<u32>,
+    },
+    /// Removes VM `vm`'s group, one of the caller's.
+    #[serde(rename = "cache.leave")]
+    CacheLeave { vm: String },
 }
 
 /// USB devices an administrator allowed: by vendor and product id (four hex digits

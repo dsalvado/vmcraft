@@ -55,9 +55,11 @@ pub enum Action {
     UsbAttach,
     /// Which USB devices VMs may be given.
     UsbConfigure,
-    /// Reserving and giving back huge pages for isolated VMs, within the allowance.
+    /// Reserving and giving back huge pages, and cache and bandwidth groups, for
+    /// isolated VMs, within what an administrator allowed.
     IsolationReserve,
-    /// How much memory vmcraft may hold in huge pages.
+    /// How much memory vmcraft may hold in huge pages, and whether VMs may have cache
+    /// and bandwidth shares.
     IsolationConfigure,
 }
 
@@ -110,6 +112,7 @@ pub struct Service {
     sysfs: PathBuf,
     /// Huge pages vmcraft reserved; taken after `bridges`.
     huge_pages: Mutex<crate::hugepages::HugePages>,
+    resctrl: Mutex<crate::resctrl::Resctrl>,
     devices: Box<dyn Devices>,
 }
 
@@ -241,11 +244,14 @@ impl std::fmt::Debug for Service {
 
 fn action_of(request: &Request) -> Option<Action> {
     match request {
-        Request::Hello | Request::List | Request::HugePagesStatus => None,
-        Request::HugePagesReserve { .. } | Request::HugePagesRelease { .. } => {
-            Some(Action::IsolationReserve)
+        Request::Hello | Request::List | Request::HugePagesStatus | Request::CacheStatus => None,
+        Request::HugePagesReserve { .. }
+        | Request::HugePagesRelease { .. }
+        | Request::CacheJoin { .. }
+        | Request::CacheLeave { .. } => Some(Action::IsolationReserve),
+        Request::HugePagesAllow { .. } | Request::CacheAllow { .. } => {
+            Some(Action::IsolationConfigure)
         }
-        Request::HugePagesAllow { .. } => Some(Action::IsolationConfigure),
         Request::TapCreate { .. }
         | Request::TapDelete { .. }
         | Request::MacvtapCreate { .. }
@@ -289,7 +295,10 @@ fn check(request: &Request) -> Result<(), Reply> {
         Request::Hello
         | Request::List
         | Request::HugePagesStatus
-        | Request::HugePagesAllow { .. } => Ok(()),
+        | Request::HugePagesAllow { .. }
+        | Request::CacheStatus
+        | Request::CacheAllow { .. } => Ok(()),
+        Request::CacheJoin { vm, .. } | Request::CacheLeave { vm } => crate::resctrl::check_vm(vm),
         Request::HugePagesReserve { size_kib, node, .. }
         | Request::HugePagesRelease { size_kib, node, .. } => {
             crate::hugepages::check(*size_kib, *node)
@@ -365,6 +374,11 @@ impl Service {
                 None,
                 String::new(),
             )),
+            resctrl: Mutex::new(crate::resctrl::Resctrl::new(
+                sysfs.join("fs/resctrl"),
+                PathBuf::from("/proc"),
+                None,
+            )),
             sysfs,
             state: None,
             bridges: Mutex::new(Vec::new()),
@@ -385,8 +399,30 @@ impl Service {
             Some(path.with_file_name("hugepages.json")),
             crate::hugepages::boot_id(),
         ));
+        let mut resctrl = crate::resctrl::Resctrl::new(
+            self.sysfs.join("fs/resctrl"),
+            PathBuf::from("/proc"),
+            Some(path.with_file_name("resctrl.json")),
+        );
+        resctrl.tidy();
+        self.resctrl = Mutex::new(resctrl);
         self.state = Some(path);
         self
+    }
+
+    /// Reads processes from `procfs` instead of `/proc`, and resctrl from `sysfs`'s
+    /// `fs/resctrl` (tests), with no record.
+    pub fn with_procfs(mut self, procfs: impl Into<PathBuf>) -> Self {
+        self.resctrl = Mutex::new(crate::resctrl::Resctrl::new(
+            self.sysfs.join("fs/resctrl"),
+            procfs.into(),
+            None,
+        ));
+        self
+    }
+
+    fn resctrl(&self) -> std::sync::MutexGuard<'_, crate::resctrl::Resctrl> {
+        self.resctrl.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn huge_pages(&self) -> std::sync::MutexGuard<'_, crate::hugepages::HugePages> {
@@ -571,6 +607,15 @@ impl Service {
                 node,
                 keep,
             } => self.huge_pages().release(*size_kib, *node, *keep),
+            Request::CacheStatus => Ok(self.resctrl().status()),
+            Request::CacheAllow { allowed } => Ok(self.resctrl().allow(*allowed)),
+            Request::CacheJoin {
+                vm,
+                cores,
+                host_cores,
+                pids,
+            } => self.resctrl().join(peer.uid, vm, *cores, *host_cores, pids),
+            Request::CacheLeave { vm } => self.resctrl().leave(peer.uid, vm),
         };
         outcome.map_or_else(|reply| reply, |result| Reply::Ok { result })
     }

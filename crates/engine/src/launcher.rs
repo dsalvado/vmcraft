@@ -175,6 +175,9 @@ pub struct RunningVm {
     /// Its cgroup, with its CPU weight and limit, when the service can give it one
     /// ([`crate::isolation::cgroup`]); removed once its processes are gone.
     cpu_group: Option<PathBuf>,
+    /// The helper's socket, when the VM has a cache and bandwidth group there
+    /// ([`crate::isolation::cache`]); it is removed when the VM goes.
+    cache_group: Option<PathBuf>,
     swtpm: Option<Child>,
     /// Each shared folder's virtiofsd ([`crate::virtiofs`]).
     virtiofsd: Vec<Child>,
@@ -686,6 +689,7 @@ fn launch(
         hold,
         pinned: Vec::new(),
         cpu_group,
+        cache_group: None,
         qemu,
         swtpm: guard.0.take(),
         virtiofsd: std::mem::take(&mut shares.0),
@@ -720,6 +724,14 @@ fn launch(
     // paused, and a resumed VM stays paused until its caller lets it run.
     if pinned {
         if let Err(why) = vm.pin(host) {
+            vm.log.write(
+                log::Level::Error,
+                crate::vm_log::Source::Vmcraft,
+                &format!("the start failed: {why}"),
+            );
+            return Err(LaunchError::Isolation(why));
+        }
+        if let Err(why) = vm.share_cache(host, spec.id) {
             vm.log.write(
                 log::Level::Error,
                 crate::vm_log::Source::Vmcraft,
@@ -919,6 +931,47 @@ impl RunningVm {
             self.log
                 .write(log::Level::Info, crate::vm_log::Source::Vmcraft, &line);
         }
+        Ok(())
+    }
+
+    /// Gives the VM its cache and bandwidth group, when its hold has one: a share in
+    /// proportion to its cores (and emulator core), with QEMU and its helpers in it.
+    /// Threads they make later inherit it.
+    fn share_cache(&mut self, host: &Host, vm: uuid::Uuid) -> Result<(), String> {
+        let Some(hold) = self.hold.as_ref().filter(|hold| hold.cache_share) else {
+            return Ok(());
+        };
+        let cores = hold.cores.len() + usize::from(hold.emulator.is_some());
+        let report = isolation::Report::read(&isolation::Roots {
+            sys: host.sysfs.clone(),
+            proc: host.procfs.clone(),
+        });
+        let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let mut pids = vec![self.qemu.id()];
+        pids.extend(self.swtpm.as_ref().map(Child::id));
+        pids.extend(self.virtiofsd.iter().map(Child::id));
+        let reply = crate::isolation::cache::join(
+            &host.netd_socket,
+            vm,
+            number(cores),
+            number(report.cores.len()),
+            pids,
+        )
+        .map_err(|e| format!("its cache and bandwidth share couldn't be made: {e}"))?;
+        self.cache_group = Some(host.netd_socket.clone());
+        let cache = reply
+            .get("cache")
+            .and_then(serde_json::Value::as_str)
+            .map_or_else(String::new, |mask| format!(" cache ways {mask}"));
+        let bandwidth = reply
+            .get("bandwidth")
+            .and_then(serde_json::Value::as_u64)
+            .map_or_else(String::new, |cap| format!(" memory bandwidth {cap}"));
+        self.log.write(
+            log::Level::Info,
+            crate::vm_log::Source::Vmcraft,
+            &format!("cache and bandwidth group:{cache}{bandwidth}"),
+        );
         Ok(())
     }
 
@@ -1585,6 +1638,9 @@ impl Drop for RunningVm {
         drop(ChildrenGuard(std::mem::take(&mut self.virtiofsd)));
         if let Some(group) = self.cpu_group.take() {
             crate::isolation::cgroup::remove(&group);
+        }
+        if let (Some(socket), Some(hold)) = (self.cache_group.take(), &self.hold) {
+            crate::isolation::cache::leave(&socket, hold.vm);
         }
         let _ = fs::remove_dir_all(&self.runtime_dir);
     }

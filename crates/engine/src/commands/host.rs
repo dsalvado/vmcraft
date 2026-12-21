@@ -53,7 +53,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "host.isolation",
             label: "Isolation on This Host",
-            description: "Says which isolation features this host has (dedicated cores, memory near its cores, huge pages, cache and bandwidth shares, CPU weight, disk limits, SR-IOV, keeping host programs off VMs' cores): each available, needing a setup step (which it names) or not on this computer, with what the host has: cores and threads, NUMA nodes, huge page pools, resctrl, cgroup controllers, IOMMU and SR-IOV adapters. Changes nothing.",
+            description: "Says which isolation features this host has (dedicated cores, memory near its cores, huge pages, cache and bandwidth shares, CPU weight, disk limits, SR-IOV, keeping host programs off VMs' cores): each available, needing a setup step (which it names) or not on this computer, with what the host has: cores and threads, NUMA nodes, huge page pools, resctrl, cgroup controllers, IOMMU and SR-IOV adapters; and what the helper allows: MiB of huge pages, and whether VMs may have cache shares (with their groups). Changes nothing.",
             shortcut: None,
             params: &[],
             enabled: always,
@@ -289,6 +289,13 @@ fn isolation(engine: &mut Engine, _params: &Params) -> Output {
         object.insert(
             "huge_pages_allowance".into(),
             match crate::isolation::pages::status(&engine.host.netd_socket) {
+                Ok(status) => status,
+                Err(why) => json!({"unknown": why}),
+            },
+        );
+        object.insert(
+            "cache_shares".into(),
+            match crate::isolation::cache::status(&engine.host.netd_socket) {
                 Ok(status) => status,
                 Err(why) => json!({"unknown": why}),
             },

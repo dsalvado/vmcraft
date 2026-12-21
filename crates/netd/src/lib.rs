@@ -25,6 +25,7 @@ pub mod hugepages;
 pub mod install;
 pub mod names;
 pub mod proto;
+pub mod resctrl;
 pub mod server;
 pub mod service;
 pub mod system;

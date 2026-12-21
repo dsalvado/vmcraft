@@ -171,14 +171,14 @@ pub fn policy_file() -> String {
                 "auth_admin_keep",
             ),
             Action::IsolationReserve => (
-                "Reserve huge pages for isolated virtual machines, within what an administrator allowed",
-                "Authentication is required to reserve memory for a virtual machine",
+                "Reserve huge pages and cache shares for isolated virtual machines, within what an administrator allowed",
+                "Authentication is required to reserve memory or cache for a virtual machine",
                 "yes",
                 "yes",
             ),
             Action::IsolationConfigure => (
-                "Choose how much memory isolated virtual machines may reserve",
-                "Authentication is required to let virtual machines reserve memory",
+                "Choose how much memory and cache isolated virtual machines may reserve",
+                "Authentication is required to let virtual machines reserve memory or cache",
                 "auth_admin_keep",
                 "auth_admin_keep",
             ),
