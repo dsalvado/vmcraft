@@ -153,6 +153,8 @@ fn report(engine: &mut Engine, spec: &VmSpec) -> Value {
     let mut usb = Vec::new();
     let mut inserted: Vec<(String, Value)> = Vec::new();
     let mut links: Vec<(String, bool)> = Vec::new();
+    // The SR-IOV virtual function each adapter has while running, if any.
+    let mut functions: Vec<(String, Value)> = Vec::new();
     if let Some(vm) = engine.running_mut(&id) {
         accelerator = json!(match vm.accel() {
             Accel::Kvm => "kvm",
@@ -173,6 +175,12 @@ fn report(engine: &mut Engine, spec: &VmSpec) -> Value {
         }
         for nic in &spec.nics {
             links.push((nic.id.clone(), vm.link_up(&nic.id)));
+            if let Some(function) = vm.functions().and_then(|f| f.get(&nic.id)) {
+                functions.push((
+                    nic.id.clone(),
+                    json!({"adapter": function.adapter, "address": function.address}),
+                ));
+            }
         }
     }
     let disks: Vec<Value> = spec
@@ -224,6 +232,12 @@ fn report(engine: &mut Engine, spec: &VmSpec) -> Value {
                 links.iter().find(|(adapter, _)| *adapter == nic.id),
             ) {
                 object.insert("connected".into(), json!(up));
+            }
+            if let (Some(object), Some((_, function))) = (
+                entry.as_object_mut(),
+                functions.iter().find(|(adapter, _)| *adapter == nic.id),
+            ) {
+                object.insert("virtual_function".into(), function.clone());
             }
             entry
         })

@@ -267,12 +267,33 @@ mod engine_state {
             &mut self,
             spec: &VmSpec,
         ) -> Result<crate::launcher::Prepared, LaunchError> {
+            self.prepare(spec, false)
+        }
+
+        /// [`Engine::prepare_networks`] for a fresh start, not from a saved state:
+        /// adapters set to SR-IOV also get a virtual function where one is free
+        /// ([`crate::isolation::sr_iov`]).
+        pub fn prepare_fresh_start(
+            &mut self,
+            spec: &VmSpec,
+        ) -> Result<crate::launcher::Prepared, LaunchError> {
+            self.prepare(spec, true)
+        }
+
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+        fn prepare(
+            &mut self,
+            spec: &VmSpec,
+            functions: bool,
+        ) -> Result<crate::launcher::Prepared, LaunchError> {
             self.switches.ensure(&self.host, spec)?;
             #[cfg(target_os = "linux")]
-            return Ok(crate::launcher::Prepared {
-                warnings: self.bridges.ensure(&self.host, spec)?,
-                devices: crate::bridges::attach_bridged(&self.host, spec)?,
-            });
+            {
+                let mut warnings = self.bridges.ensure(&self.host, spec)?;
+                let (devices, more) = crate::bridges::attach_bridged(&self.host, spec, functions)?;
+                warnings.extend(more);
+                Ok(crate::launcher::Prepared { warnings, devices })
+            }
             #[cfg(not(target_os = "linux"))]
             Ok(crate::launcher::Prepared::default())
         }

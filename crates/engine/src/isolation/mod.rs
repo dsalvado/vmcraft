@@ -1,9 +1,8 @@
 //! Isolation (M8): keeping a VM apart from the others on its host.
 //!
 //! The spec records what each VM wants ([`spec::Isolation`], per-disk limits, SR-IOV on
-//! an adapter). The settings arrive in steps (M8.4 to M8.9), and until each one is
-//! applied at start, a VM that asks for it is refused with the reason rather than
-//! started without it.
+//! an adapter); each setting is applied at start (M8.4 to M8.9), SR-IOV last
+//! ([`sr_iov`], M8.8).
 
 pub mod cache;
 pub mod cgroup;
@@ -11,6 +10,7 @@ pub mod host_cores;
 pub mod pages;
 pub mod pin;
 mod place;
+pub mod sr_iov;
 
 use std::fs::{File, OpenOptions};
 use std::io::Read as _;
@@ -165,29 +165,6 @@ pub fn take(
         )),
     );
     Ok(Some(hold))
-}
-
-/// Why the VM can't start because it asks for an isolation setting this version of
-/// vmcraft doesn't apply yet, if it does.
-pub fn not_built(spec: &VmSpec) -> Option<String> {
-    let wanted = wanted_not_built(spec);
-    if wanted.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "This VM asks for isolation settings this version of {} can't apply yet: {}. Turn them off in Settings to start it.",
-        vm_core::branding::DISPLAY_NAME,
-        wanted.join(", ")
-    ))
-}
-
-/// The settings the VM asks for that aren't applied yet, in words.
-fn wanted_not_built(spec: &VmSpec) -> Vec<&'static str> {
-    let mut wanted = Vec::new();
-    if spec.nics.iter().any(|nic| nic.sr_iov) {
-        wanted.push("SR-IOV");
-    }
-    wanted
 }
 
 /// Whether a feature can be used on this host.
@@ -500,22 +477,6 @@ mod tests {
             .to_string(),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn vms_asking_for_settings_already_applied_start() {
-        assert_eq!(not_built(&spec(serde_json::json!({}))), None);
-        let saved = spec(serde_json::json!({"saved": {"dedicated_cores": true}}));
-        assert_eq!(not_built(&saved), None, "saved settings aren't in use");
-        let shares = spec(serde_json::json!({"cpu_weight": 50, "cpu_limit_percent": 50}));
-        assert_eq!(not_built(&shares), None, "applied since M8.6");
-        // Every setting of the preset is applied since M8.7; only SR-IOV waits (M8.8).
-        let isolated = serde_json::to_value(spec::Isolation::isolated()).unwrap();
-        assert_eq!(not_built(&spec(isolated)), None);
-        let memory = spec(serde_json::json!({"huge_pages": "2m", "numa_bind": true}));
-        assert_eq!(not_built(&memory), None);
-        let cores = spec(serde_json::json!({"dedicated_cores": true, "emulator_core": true}));
-        assert_eq!(not_built(&cores), None);
     }
 
     use isolation::{Core, Node, PagePool, Resctrl, SrIovAdapter};

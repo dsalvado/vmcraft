@@ -73,6 +73,9 @@ pub struct Launch<'a> {
     /// The open macvtap device of each adapter on a bridged network, by adapter id, as
     /// QEMU inherits it (`crate::launcher::AdapterDevices`).
     pub adapter_fds: std::collections::BTreeMap<String, i32>,
+    /// The PCI address of the SR-IOV virtual function each such adapter has instead, by
+    /// adapter id ([`crate::isolation::sr_iov`]): given to the guest whole.
+    pub functions: std::collections::BTreeMap<String, String>,
     /// The folder of private networks' switch sockets ([`crate::host::Host::switch_dir`]).
     pub switch_dir: PathBuf,
     /// The installed QEMU's version, for options that were renamed.
@@ -1207,6 +1210,15 @@ fn network(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
     let spec = launch.spec;
     for (index, nic) in spec.nics.iter().enumerate() {
         let id = nic.id.as_str();
+        if let Some(address) = launch.functions.get(id) {
+            // The host card's own function, with the adapter's MAC address set on it by
+            // the helper: no network backend, and the guest uses the card's driver.
+            args.json(
+                "-device",
+                &json!({"driver": "vfio-pci", "host": address, "id": id}),
+            );
+            continue;
+        }
         let driver = match nic.model {
             NicModel::VirtioNet => "virtio-net-pci",
             NicModel::E1000e => "e1000e",
@@ -1389,6 +1401,7 @@ mod tests {
             answer_disk: None,
             keys_socket: None,
             adapter_fds: std::collections::BTreeMap::new(),
+            functions: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
@@ -2361,6 +2374,7 @@ mod tests {
             answer_disk: None,
             keys_socket: None,
             adapter_fds: std::collections::BTreeMap::new(),
+            functions: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
@@ -2464,6 +2478,7 @@ mod tests {
             answer_disk: None,
             keys_socket: None,
             adapter_fds: std::collections::BTreeMap::new(),
+            functions: std::collections::BTreeMap::new(),
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
@@ -2681,6 +2696,37 @@ mod tests {
             .map(|s| s.into_string().unwrap())
             .collect();
         assert!(!args.iter().any(|a| a.contains("vhost=on")), "{args:?}");
+    }
+
+    #[test]
+    fn an_adapter_with_a_virtual_function_is_given_it_whole() {
+        let spec = spec_with(|v| {
+            v["nics"][0]["network"] = json!({"mode": "bridged", "network": "office"});
+            v["nics"][0]["sr_iov"] = json!(true);
+        });
+        let uefi = firmware(false);
+        let mut launch = launch_for(&spec, &uefi);
+        launch
+            .functions
+            .insert("net0".into(), "0000:03:10.2".into());
+        let args: Vec<String> = qemu_args(&launch)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect();
+        let devices = json_values(&args, "-device");
+        let nic = devices.iter().find(|d| d["id"] == "net0").unwrap();
+        assert_eq!(
+            *nic,
+            json!({"driver": "vfio-pci", "host": "0000:03:10.2", "id": "net0"})
+        );
+        // No backend of its own: the card carries its frames.
+        assert!(
+            !values(&args, "-netdev")
+                .iter()
+                .any(|n| n.contains("id=net0")),
+            "{args:?}"
+        );
     }
 
     #[test]

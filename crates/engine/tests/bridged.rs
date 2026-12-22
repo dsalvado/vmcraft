@@ -146,7 +146,7 @@ fn a_bridged_vm_reaches_the_network_through_its_macvtap() {
     let mut engine = Engine::new(host);
     let before = received("far0");
     let prepared = engine.prepare_networks(bundle.spec()).unwrap();
-    assert_eq!(prepared.devices.0.len(), 1);
+    assert_eq!(prepared.devices.fds.len(), 1);
     let vm = launcher::start_with(&bundle, &engine.host, prepared.devices).unwrap();
     let macvtap = net::interfaces::adapter_macvtap(&bundle.spec().id, "net0");
     let address = std::fs::read_to_string(format!("/sys/class/net/{macvtap}/address")).unwrap();

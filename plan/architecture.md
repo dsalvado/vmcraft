@@ -487,6 +487,39 @@ the helper can't keep apart still runs on its own cores, and its log says why.
 `host.isolation` adds `host_cores` (the helper's status). Not tried on this laptop's
 real slices yet: the installed helper must be reinstalled and the feature turned on.
 
+## SR-IOV network adapters (M8.8)
+
+An adapter on a bridged network may be set to SR-IOV (`sr_iov` in the spec since
+version 4). On a fresh start (`Engine::prepare_fresh_start`, used only by Power On), it
+gets a virtual function of the network's host adapter instead of a macvtap, where the
+helper has one free; anything else (no function free or turned on, an older helper, the
+`vfio-pci` driver not loaded, a resume or a revert, whose saved state has the bridged
+adapter) leaves it on its bridged network as usual, and the start's warnings say why.
+
+- `netd::sriov` (protocol 8): `sriov.enable` (administrator's password,
+  `network.configure`) turns on an adapter's functions, only on an adapter allowed for
+  bridging, and again after each reboot (`sriov.json`). `sriov.open`, `sriov.link` and
+  `sriov.release` (`isolation.reserve`, no password) take a free function: not held,
+  not already `vfio-pci`, not up on the host, alone in its IOMMU group. The helper sets
+  the adapter's MAC on it (`ip link set <adapter> vf <n> mac`), binds it to `vfio-pci`
+  (`driver_override`, `unbind`, `drivers_probe`), gives the caller
+  `/dev/vfio/<group>` (mode 0660, group root) and raises the caller's
+  `RLIMIT_MEMLOCK` to the VM's memory and 1 GiB (`prlimit`), which VFIO pins and QEMU
+  inherits. A cable is a function's link state (`vf <n> state auto|disable`). It goes
+  back (host driver, device to root) when the VM stops, or when the helper's tick finds
+  its group no longer open after a grace of two minutes: a VFIO group opens only once
+  at a time, so the helper tries opening it rather than reading other users' `/proc`.
+  Every kernel change goes through `netd::sriov::Kernel`, which tests replace on a fake
+  tree. The service now holds `CAP_CHOWN` and `CAP_SYS_RESOURCE`, and may write
+  `/sys/devices` and `/sys/bus/pci`.
+- `engine::isolation::sr_iov`: the client; `Functions` (in `AdapterDevices`, then in
+  `RunningVm`) gives them back when dropped, after QEMU ends. `cmdline` gives such an
+  adapter `-device vfio-pci,host=<address>` with no backend. `RunningVm::set_link`
+  sends its cable to the helper. While a VM holds one, Suspend and snapshots with
+  memory are off with the reason (`sr_iov::memory_blocker`). `host.sr-iov-enable`, and
+  `host.isolation`'s `virtual_functions`; `vm.device-status` names each adapter's
+  function.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder
@@ -621,9 +654,10 @@ wins, so `nat.enable` returns the other forward chains with a drop policy
 warning. Rules made with iptables-legacy aren't visible to nft and aren't detected.
 
 `vmcraft-netd install` copies the program to `/opt/vmcraft/bin`, writes
-`vmcraft-netd.service` (only `CAP_NET_ADMIN`, `ProtectSystem=strict`, kernel settings
-read-only except `/proc/sys/net/ipv4/ip_forward`, netlink and Unix sockets only, and
-more) and the polkit policy, then enables and restarts the service;
+`vmcraft-netd.service` (only `CAP_NET_ADMIN`, and `CAP_CHOWN` and `CAP_SYS_RESOURCE`
+for SR-IOV since M8.8, `ProtectSystem=strict`, kernel settings read-only except
+`/proc/sys/net/ipv4/ip_forward`, the huge page pools, resctrl and PCI devices
+(`/sys/devices`, `/sys/bus/pci`), netlink and Unix sockets only, and more) and the polkit policy, then enables and restarts the service;
 `--root DIR` writes under a test folder instead. `uninstall` reverses it. The engine's
 `host.setup-status` lists what the setup installs with an explanation of each, and
 whether the helper answers; `host.setup` copies the helper into the private runtime

@@ -15,7 +15,9 @@
 //!   helper makes with the adapter's MAC address and opens, handing the open device to
 //!   this process for QEMU. The host adapter must be allowed once (an administrator's
 //!   password); Wi-Fi adapters are refused. A macvtap's VM can't talk to this computer
-//!   through it, only to the rest of the network.
+//!   through it, only to the rest of the network. An adapter set to SR-IOV gets, on a
+//!   fresh start, a virtual function of that host adapter instead, where one is free
+//!   ([`crate::isolation::sr_iov`]); else its macvtap, with a warning saying why.
 //! - A shared NAT network's bridge also shares the host's connection: the helper
 //!   masquerades its subnet (asked once; it keeps that across reboots too), and DHCP
 //!   names the host as router and the host's own upstream DNS servers.
@@ -118,8 +120,14 @@ pub fn uplink_of(network: &Network) -> Result<String, LaunchError> {
 }
 
 /// Makes a macvtap for each of `spec`'s adapters on a bridged network and returns
-/// their open devices, for QEMU.
-pub fn attach_bridged(host: &Host, spec: &VmSpec) -> Result<AdapterDevices, LaunchError> {
+/// their open devices, for QEMU, with warnings that don't stop the start. With
+/// `functions` (a fresh start), adapters set to SR-IOV get a virtual function instead
+/// where the helper has one free.
+pub fn attach_bridged(
+    host: &Host,
+    spec: &VmSpec,
+    functions: bool,
+) -> Result<(AdapterDevices, Vec<String>), LaunchError> {
     let wanted: Vec<(&str, &spec::Nic)> = spec
         .nics
         .iter()
@@ -129,7 +137,7 @@ pub fn attach_bridged(host: &Host, spec: &VmSpec) -> Result<AdapterDevices, Laun
         })
         .collect();
     if wanted.is_empty() {
-        return Ok(AdapterDevices::default());
+        return Ok((AdapterDevices::default(), Vec::new()));
     }
     let registry = Networks::load(&host.networks).map_err(|e| problem(e.to_string()))?;
     let sysfs = netd::system::Interfaces::new("/sys");
@@ -170,6 +178,12 @@ pub fn attach_bridged(host: &Host, spec: &VmSpec) -> Result<AdapterDevices, Laun
         })
         .unwrap_or_default();
     let mut devices = AdapterDevices::default();
+    let mut warnings = Vec::new();
+    let wants_functions = functions && checked.iter().any(|(_, nic)| nic.sr_iov);
+    let helper_has_functions = wants_functions
+        && crate::isolation::sr_iov::protocol(&mut client)
+            >= crate::isolation::sr_iov::SR_IOV_PROTOCOL;
+    let mut held = crate::isolation::sr_iov::Functions::new(host.netd_socket.clone(), spec.id);
     for (uplink, nic) in checked {
         // Allowing an adapter asks for an administrator's password, once.
         if !allowed.contains(&uplink) {
@@ -180,6 +194,23 @@ pub fn attach_bridged(host: &Host, spec: &VmSpec) -> Result<AdapterDevices, Laun
                 .map_err(|e| helper_problem(&e))?;
             allowed.push(uplink.clone());
         }
+        if functions && nic.sr_iov {
+            let function = if helper_has_functions {
+                crate::isolation::sr_iov::open(&mut client, spec.id, nic, &uplink, spec.memory_mib)
+            } else {
+                Err("the installed network helper is older than this vmcraft; install the system components again (host.setup)".into())
+            };
+            match function {
+                Ok(function) => {
+                    held.push(function);
+                    continue;
+                }
+                Err(why) => warnings.push(format!(
+                    "Adapter {} uses its bridged network instead of a virtual function of {uplink}: {why}",
+                    nic.id
+                )),
+            }
+        }
         let (_, device) = client
             .call_with_device(&Request::MacvtapCreate {
                 name: interfaces::adapter_macvtap(&spec.id, &nic.id),
@@ -189,9 +220,12 @@ pub fn attach_bridged(host: &Host, spec: &VmSpec) -> Result<AdapterDevices, Laun
             .map_err(|e| helper_problem(&e))?;
         let device = device
             .ok_or_else(|| problem(format!("the network helper sent no device for {}", nic.id)))?;
-        devices.0.push((nic.id.clone(), device));
+        devices.fds.push((nic.id.clone(), device));
     }
-    Ok(devices)
+    if !held.is_empty() {
+        devices.functions = Some(held);
+    }
+    Ok((devices, warnings))
 }
 
 /// The bridged networks (host-only and shared NAT) `spec`'s adapters are on, each with

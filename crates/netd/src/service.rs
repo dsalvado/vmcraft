@@ -114,6 +114,8 @@ pub struct Service {
     huge_pages: Mutex<crate::hugepages::HugePages>,
     resctrl: Mutex<crate::resctrl::Resctrl>,
     host_cores: Mutex<crate::hostcores::HostCores>,
+    /// SR-IOV virtual functions given to VMs; taken after `bridges` and `uplinks`.
+    sriov: Mutex<crate::sriov::SrIov>,
     devices: Box<dyn Devices>,
 }
 
@@ -249,13 +251,17 @@ fn action_of(request: &Request) -> Option<Action> {
         | Request::List
         | Request::HugePagesStatus
         | Request::CacheStatus
-        | Request::CoresStatus => None,
+        | Request::CoresStatus
+        | Request::SrIovStatus => None,
         Request::HugePagesReserve { .. }
         | Request::HugePagesRelease { .. }
         | Request::CacheJoin { .. }
         | Request::CacheLeave { .. }
         | Request::CoresKeep { .. }
-        | Request::CoresRelease { .. } => Some(Action::IsolationReserve),
+        | Request::CoresRelease { .. }
+        | Request::SrIovOpen { .. }
+        | Request::SrIovLink { .. }
+        | Request::SrIovRelease { .. } => Some(Action::IsolationReserve),
         Request::HugePagesAllow { .. }
         | Request::CacheAllow { .. }
         | Request::CoresEnable { .. } => Some(Action::IsolationConfigure),
@@ -270,7 +276,8 @@ fn action_of(request: &Request) -> Option<Action> {
         | Request::NatEnable { .. }
         | Request::NatDisable { .. }
         | Request::UplinkAllow { .. }
-        | Request::UplinkForget { .. } => Some(Action::Configure),
+        | Request::UplinkForget { .. }
+        | Request::SrIovEnable { .. } => Some(Action::Configure),
     }
 }
 
@@ -306,7 +313,28 @@ fn check(request: &Request) -> Result<(), Reply> {
         | Request::CacheStatus
         | Request::CacheAllow { .. }
         | Request::CoresStatus
-        | Request::CoresEnable { .. } => Ok(()),
+        | Request::CoresEnable { .. }
+        | Request::SrIovStatus => Ok(()),
+        Request::SrIovEnable { adapter, .. } => check_adapter(adapter),
+        Request::SrIovOpen {
+            vm,
+            nic,
+            adapter,
+            mac,
+            ..
+        } => {
+            crate::resctrl::check_vm(vm)?;
+            crate::sriov::check_nic(nic)?;
+            check_adapter(adapter)?;
+            parse_mac(mac)
+                .map(|_| ())
+                .ok_or_else(|| Reply::invalid("the MAC address must be a unicast address"))
+        }
+        Request::SrIovLink { vm, nic, .. } => {
+            crate::resctrl::check_vm(vm)?;
+            crate::sriov::check_nic(nic)
+        }
+        Request::SrIovRelease { vm } => crate::resctrl::check_vm(vm),
         Request::CacheJoin { vm, .. }
         | Request::CacheLeave { vm }
         | Request::CoresKeep { vm, .. }
@@ -396,6 +424,12 @@ impl Service {
                 PathBuf::from("/proc"),
                 None,
             )),
+            sriov: Mutex::new(crate::sriov::SrIov::new(
+                sysfs.clone(),
+                PathBuf::from("/dev"),
+                None,
+                Box::new(crate::sriov::RealKernel),
+            )),
             sysfs,
             state: None,
             bridges: Mutex::new(Vec::new()),
@@ -430,6 +464,14 @@ impl Service {
         );
         host_cores.restore_at_start(&*self.runner);
         self.host_cores = Mutex::new(host_cores);
+        let mut sriov = crate::sriov::SrIov::new(
+            self.sysfs.clone(),
+            PathBuf::from("/dev"),
+            Some(path.with_file_name("sriov.json")),
+            Box::new(crate::sriov::RealKernel),
+        );
+        sriov.restore_at_start(&*self.runner);
+        self.sriov = Mutex::new(sriov);
         self.state = Some(path);
         self
     }
@@ -457,9 +499,30 @@ impl Service {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Between requests: VMs whose QEMU ended give their cores back to the host.
+    /// Gives VMs SR-IOV virtual functions through `kernel`, with groups' devices under
+    /// `dev` given back to `owner` (tests: a fake tree, nothing changes on the host).
+    pub fn with_sriov(
+        mut self,
+        dev: impl Into<PathBuf>,
+        kernel: Box<dyn crate::sriov::Kernel>,
+        owner: u32,
+    ) -> Self {
+        self.sriov = Mutex::new(
+            crate::sriov::SrIov::new(self.sysfs.clone(), dev.into(), None, kernel)
+                .with_owner(owner),
+        );
+        self
+    }
+
+    fn sriov(&self) -> std::sync::MutexGuard<'_, crate::sriov::SrIov> {
+        self.sriov.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Between requests: VMs whose QEMU ended give their cores, and their virtual
+    /// functions, back to the host.
     pub fn tick(&self) {
         self.host_cores().tick(&*self.runner);
+        self.sriov().prune(&*self.runner);
     }
 
     fn resctrl(&self) -> std::sync::MutexGuard<'_, crate::resctrl::Resctrl> {
@@ -677,6 +740,39 @@ impl Service {
                 },
             ),
             Request::CoresRelease { vm } => self.host_cores().release(&*self.runner, peer.uid, vm),
+            Request::SrIovStatus => Ok(self.sriov().status(&self.uplinks().clone())),
+            Request::SrIovEnable { adapter, count } => {
+                let uplinks = self.uplinks().clone();
+                self.sriov().enable(&uplinks, adapter, *count)
+            }
+            Request::SrIovOpen {
+                vm,
+                nic,
+                adapter,
+                mac,
+                memlock_mib,
+            } => {
+                let uplinks = self.uplinks().clone();
+                self.sriov().open(
+                    &*self.runner,
+                    &uplinks,
+                    crate::sriov::Caller {
+                        uid: peer.uid,
+                        pid: peer.pid,
+                    },
+                    &crate::sriov::Open {
+                        vm,
+                        nic,
+                        adapter,
+                        mac,
+                        memlock_mib: *memlock_mib,
+                    },
+                )
+            }
+            Request::SrIovLink { vm, nic, up } => {
+                self.sriov().link(&*self.runner, peer.uid, vm, nic, *up)
+            }
+            Request::SrIovRelease { vm } => self.sriov().release(&*self.runner, peer.uid, vm),
         };
         outcome.map_or_else(|reply| reply, |result| Reply::Ok { result })
     }

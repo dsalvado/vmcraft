@@ -181,6 +181,9 @@ pub struct RunningVm {
     /// The helper's socket, when the host's programs are kept off the VM's cores
     /// ([`crate::isolation::host_cores`]); they get them back when the VM goes.
     host_cores_kept: Option<PathBuf>,
+    /// The SR-IOV virtual functions its adapters have; given back when the VM goes,
+    /// after QEMU (a field, so dropped after [`Drop::drop`]'s body ends QEMU).
+    functions: Option<crate::isolation::sr_iov::Functions>,
     swtpm: Option<Child>,
     /// Each shared folder's virtiofsd ([`crate::virtiofs`]).
     virtiofsd: Vec<Child>,
@@ -280,10 +283,14 @@ fn named_networks(spec: &VmSpec) -> Vec<String> {
     names
 }
 
-/// Open devices QEMU inherits, by adapter id: the macvtaps of adapters on bridged
-/// networks, which the network helper opened ([`crate::Engine::prepare_networks`]).
+/// What the bridged adapters have ([`crate::Engine::prepare_networks`]): the macvtaps
+/// the network helper opened, which QEMU inherits, by adapter id, and the SR-IOV
+/// virtual functions it gave ([`crate::isolation::sr_iov`]).
 #[derive(Debug, Default)]
-pub struct AdapterDevices(pub Vec<(String, OwnedFd)>);
+pub struct AdapterDevices {
+    pub fds: Vec<(String, OwnedFd)>,
+    pub functions: Option<crate::isolation::sr_iov::Functions>,
+}
 
 /// What preparing a VM's networks gave ([`crate::Engine::prepare_networks`]): warnings
 /// that don't stop it, and the open devices of its bridged adapters.
@@ -404,6 +411,10 @@ fn launch(
     boot: Boot,
 ) -> Result<RunningVm, LaunchError> {
     let incoming = saved.is_some();
+    let mut devices = devices;
+    // A saved state has its bridged adapters, never a virtual function: any given go
+    // back. Otherwise they are given back if the start fails, or once the VM stops.
+    let functions = devices.functions.take().filter(|_| !incoming);
     let spec = bundle.spec();
     let uefi = matches!(spec.firmware, SpecFirmware::Uefi { .. });
     let to_firmware = boot == Boot::Firmware && !incoming;
@@ -570,8 +581,17 @@ fn launch(
         seed: bundle.seed_path()?,
         answer_disk: answer_disk.clone(),
         keys_socket: keys_socket.clone(),
+        functions: functions
+            .as_ref()
+            .map(|held| {
+                held.list()
+                    .iter()
+                    .map(|f| (f.nic.clone(), f.address.clone()))
+                    .collect()
+            })
+            .unwrap_or_default(),
         adapter_fds: devices
-            .0
+            .fds
             .iter()
             .map(|(adapter, fd)| (adapter.clone(), fd.as_raw_fd()))
             .collect(),
@@ -618,7 +638,7 @@ fn launch(
     // across exec only without close-on-exec. Ours close once QEMU has started. A
     // process another thread starts in that moment inherits them too, keeping the
     // macvtap open until it exits: only vmcraft's own tools (qemu-img, swtpm, ssh).
-    for (adapter, fd) in &devices.0 {
+    for (adapter, fd) in &devices.fds {
         rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty()).map_err(|e| {
             LaunchError::Network(format!("can't hand {adapter}'s device to QEMU: {e}"))
         })?;
@@ -694,6 +714,7 @@ fn launch(
         cpu_group,
         cache_group: None,
         host_cores_kept: None,
+        functions,
         qemu,
         swtpm: guard.0.take(),
         virtiofsd: std::mem::take(&mut shares.0),
@@ -1404,13 +1425,23 @@ impl RunningVm {
     /// Plugs adapter `nic`'s cable in (`up`) or pulls it out (QMP `set_link`): the guest
     /// sees its link go up or down, as with a real cable.
     pub fn set_link(&mut self, nic: &str, up: bool) -> Result<(), LaunchError> {
-        self.qmp
-            .execute_raw("set_link", serde_json::json!({"name": nic, "up": up}))?;
+        // A virtual function's link is the host card's: the helper sets it.
+        if let Some(functions) = self.functions.as_ref().filter(|f| f.get(nic).is_some()) {
+            functions.link(nic, up).map_err(LaunchError::Network)?;
+        } else {
+            self.qmp
+                .execute_raw("set_link", serde_json::json!({"name": nic, "up": up}))?;
+        }
         self.links_down.retain(|down| down != nic);
         if !up {
             self.links_down.push(nic.to_owned());
         }
         Ok(())
+    }
+
+    /// The SR-IOV virtual functions the VM's adapters have, if any.
+    pub fn functions(&self) -> Option<&crate::isolation::sr_iov::Functions> {
+        self.functions.as_ref().filter(|f| !f.is_empty())
     }
 
     /// Whether adapter `nic`'s cable is plugged in (as it is at each start).

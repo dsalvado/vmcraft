@@ -113,7 +113,9 @@ pub fn unit_file() -> String {
          RuntimeDirectoryMode=0755\n\
          StateDirectory={NETWORK_HELPER}\n\
          StateDirectoryMode=0700\n\
-         CapabilityBoundingSet=CAP_NET_ADMIN\n\
+         # Networks; giving a VM's SR-IOV function's device to its user, with the\n\
+         # locked memory VFIO needs.\n\
+         CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN CAP_SYS_RESOURCE\n\
          NoNewPrivileges=yes\n\
          ProtectSystem=strict\n\
          ProtectHome=yes\n\
@@ -121,8 +123,9 @@ pub fn unit_file() -> String {
          ProtectControlGroups=yes\n\
          ProtectKernelTunables=yes\n\
          # Kernel settings stay read-only except IP forwarding (shared NAT), the huge page\n\
-         # pools (isolated VMs' memory) and resctrl (their cache and bandwidth shares).\n\
-         ReadWritePaths=/proc/sys/net/ipv4/ip_forward /sys/kernel/mm/hugepages /sys/devices/system/node -/sys/fs/resctrl\n\
+         # pools (isolated VMs' memory), resctrl (their cache and bandwidth shares) and\n\
+         # PCI devices (SR-IOV functions: turned on, bound to vfio-pci).\n\
+         ReadWritePaths=/proc/sys/net/ipv4/ip_forward /sys/kernel/mm/hugepages /sys/devices /sys/bus/pci -/sys/fs/resctrl\n\
          ProtectClock=yes\n\
          ProtectHostname=yes\n\
          RestrictAddressFamilies=AF_UNIX AF_NETLINK\n\
@@ -172,8 +175,8 @@ pub fn policy_file() -> String {
                 "auth_admin_keep",
             ),
             Action::IsolationReserve => (
-                "Reserve huge pages, cache shares and cores for isolated virtual machines, within what an administrator allowed",
-                "Authentication is required to reserve memory, cache or cores for a virtual machine",
+                "Reserve huge pages, cache shares, cores and network adapters' virtual functions for isolated virtual machines, within what an administrator allowed",
+                "Authentication is required to reserve memory, cache, cores or a network adapter for a virtual machine",
                 "yes",
                 "yes",
             ),
@@ -235,7 +238,7 @@ mod tests {
     fn the_service_is_confined() {
         let unit = unit_file();
         assert!(unit.contains("ExecStart=/opt/vmcraft/bin/vmcraft-netd serve\n"));
-        assert!(unit.contains("CapabilityBoundingSet=CAP_NET_ADMIN\n"));
+        assert!(unit.contains("CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN CAP_SYS_RESOURCE\n"));
         assert!(unit.contains("ProtectSystem=strict\n"));
         // /sys is read-only under ProtectKernelTunables, but for what the helper writes.
         assert!(unit.contains("ProtectKernelTunables=yes\n"));
@@ -246,7 +249,8 @@ mod tests {
         for path in [
             "/proc/sys/net/ipv4/ip_forward",
             "/sys/kernel/mm/hugepages",
-            "/sys/devices/system/node",
+            "/sys/devices",
+            "/sys/bus/pci",
             "-/sys/fs/resctrl",
         ] {
             assert!(writable.split(' ').any(|p| p == path), "{path}: {writable}");

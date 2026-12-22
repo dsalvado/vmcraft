@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version `hello` reports.
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 /// The longest request line.
 pub const MAX_REQUEST: usize = 4096;
 /// The longest reply line a client reads.
@@ -147,6 +147,31 @@ pub enum Request {
     /// Gives VM `vm`'s CPUs back to the host's programs.
     #[serde(rename = "cores.release")]
     CoresRelease { vm: String },
+    /// The SR-IOV adapters VMs may be bridged onto, with their virtual functions on,
+    /// free and held; needs no permission.
+    #[serde(rename = "sriov.status")]
+    SrIovStatus,
+    /// Turns on `count` virtual functions of an adapter allowed for bridging (0: off),
+    /// again after each reboot.
+    #[serde(rename = "sriov.enable")]
+    SrIovEnable { adapter: String, count: u32 },
+    /// Gives VM `vm`'s adapter `nic` a free virtual function of `adapter` with its MAC
+    /// address: bound to `vfio-pci`, its IOMMU group's device given to the caller, and
+    /// the caller's locked-memory limit raised to `memlock_mib`.
+    #[serde(rename = "sriov.open")]
+    SrIovOpen {
+        vm: String,
+        nic: String,
+        adapter: String,
+        mac: String,
+        memlock_mib: u64,
+    },
+    /// Plugs the cable of VM `vm`'s adapter `nic`, a virtual function, in or out.
+    #[serde(rename = "sriov.link")]
+    SrIovLink { vm: String, nic: String, up: bool },
+    /// Gives VM `vm`'s virtual functions back to the host.
+    #[serde(rename = "sriov.release")]
+    SrIovRelease { vm: String },
 }
 
 /// USB devices an administrator allowed: by vendor and product id (four hex digits

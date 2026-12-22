@@ -12,6 +12,8 @@
 //! - opens the USB devices an administrator allowed (by vendor and product id, and
 //!   serial number if given), handing back the open device for QEMU, so the user's
 //!   processes never need access to `/dev/bus/usb`.
+//! - gives VMs SR-IOV virtual functions of adapters allowed for bridging ([`sriov`]):
+//!   bound to `vfio-pci`, their IOMMU group's device given to the user who asks.
 //!
 //! Every request is checked first ([`service`]): interface names must carry vmcraft's
 //! prefix and be of the expected kind, addresses must be private. Then polkit decides
@@ -29,6 +31,7 @@ pub mod proto;
 pub mod resctrl;
 pub mod server;
 pub mod service;
+pub mod sriov;
 pub mod system;
 
 pub use client::{Client, ClientError};

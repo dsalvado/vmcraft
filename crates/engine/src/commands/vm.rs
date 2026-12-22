@@ -704,9 +704,6 @@ pub fn qemu_blocker(engine: &Engine, bundle: &Bundle) -> Option<String> {
     if let Some(why) = engine.host.machine_blocker(&bundle.spec().machine.version) {
         return Some(why);
     }
-    if let Some(why) = crate::isolation::not_built(bundle.spec()) {
-        return Some(why);
-    }
     let has = engine.host.qemu_version?;
     let saved = bundle.suspended().ok().flatten()?.qemu;
     (saved > has).then(|| {
@@ -770,6 +767,7 @@ fn suspend(engine: &mut Engine, params: &Params) -> Output {
         .ok_or_else(|| CommandError::Failed("QEMU's version is not known".into()))?;
     if let Some(why) = memory_blocker(bundle.spec(), Some(qemu))
         .or_else(|| crate::usb_attach::memory_blocker(engine, &id))
+        .or_else(|| crate::isolation::sr_iov::memory_blocker(engine, &id))
     {
         return Err(CommandError::Disabled(format!("Can't be suspended: {why}")));
     }
@@ -1529,16 +1527,20 @@ fn power_on_with(engine: &mut Engine, params: &Params, boot: launcher::Boot) -> 
             ));
         }
     }
-    let launcher::Prepared { warnings, devices } = engine
-        .prepare_networks(bundle.spec())
-        .map_err(CommandError::failed)?;
+    let resuming = bundle.suspended().map_err(CommandError::failed)?.is_some();
+    let launcher::Prepared { warnings, devices } = if resuming {
+        engine.prepare_networks(bundle.spec())
+    } else {
+        engine.prepare_fresh_start(bundle.spec())
+    }
+    .map_err(CommandError::failed)?;
     let with_warnings = |mut result: Value| {
         if let (false, Some(object)) = (warnings.is_empty(), result.as_object_mut()) {
             object.insert("warnings".into(), json!(warnings));
         }
         result
     };
-    if bundle.suspended().map_err(CommandError::failed)?.is_some() {
+    if resuming {
         let mut vm =
             launcher::resume_with(&bundle, &engine.host, devices).map_err(CommandError::failed)?;
         // The saved state goes before the guest runs, so it is never loaded twice: once

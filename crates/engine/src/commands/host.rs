@@ -27,6 +27,19 @@ const HOST_CORES_PARAMS: &[ParamSpec] = &[ParamSpec::required(
     "Whether to keep this computer's own programs off the cores isolated VMs hold while they run.",
 )];
 
+const SR_IOV_PARAMS: &[ParamSpec] = &[
+    ParamSpec::required(
+        "adapter",
+        ParamKind::Text { max_len: 15 },
+        "The host adapter, as host.adapters lists it; VMs must be allowed onto it for bridged networks first (a bridged network on it, started once, asks).",
+    ),
+    ParamSpec::required(
+        "count",
+        ParamKind::Integer { min: 0, max: 4096 },
+        "How many virtual functions to turn on, up to what the adapter has (host.isolation says); 0 turns them off. Only while no VM uses one.",
+    ),
+];
+
 const USB_ID_PARAMS: &[ParamSpec] = &[
     ParamSpec::required(
         "vendor",
@@ -59,7 +72,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "host.isolation",
             label: "Isolation on This Host",
-            description: "Says which isolation features this host has (dedicated cores, memory near its cores, huge pages, cache and bandwidth shares, CPU weight, disk limits, SR-IOV, keeping host programs off VMs' cores): each available, needing a setup step (which it names) or not on this computer, with what the host has: cores and threads, NUMA nodes, huge page pools, resctrl, cgroup controllers, IOMMU and SR-IOV adapters; and what the helper allows: MiB of huge pages, whether VMs may have cache shares (with their groups), and whether the host's own programs are kept off VMs' cores. Changes nothing.",
+            description: "Says which isolation features this host has (dedicated cores, memory near its cores, huge pages, cache and bandwidth shares, CPU weight, disk limits, SR-IOV, keeping host programs off VMs' cores): each available, needing a setup step (which it names) or not on this computer, with what the host has: cores and threads, NUMA nodes, huge page pools, resctrl, cgroup controllers, IOMMU and SR-IOV adapters; and what the helper allows: MiB of huge pages, whether VMs may have cache shares (with their groups), whether the host's own programs are kept off VMs' cores, and the virtual functions of adapters VMs are bridged onto (on, free, and which VM holds each). Changes nothing.",
             shortcut: None,
             params: &[],
             enabled: always,
@@ -82,6 +95,15 @@ pub fn commands() -> Vec<Command> {
             params: HOST_CORES_PARAMS,
             enabled: always,
             implementation: Implementation::Ready(keep_host_off_cores),
+        },
+        Command {
+            id: "host.sr-iov-enable",
+            label: "Turn On Virtual Functions",
+            description: "Turns on a number of SR-IOV virtual functions of a network adapter VMs are bridged onto, kept after each restart of this computer; 0 turns them off. Then each VM adapter on a bridged network on that adapter set to SR-IOV gets one of its own as the VM starts, with its MAC address, bypassing this computer's network stack (the guest needs a driver for the card's virtual functions). Asks for an administrator's password. The vfio-pci driver must be loaded.",
+            shortcut: None,
+            params: SR_IOV_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(sr_iov_enable),
         },
         Command {
             id: "host.virtio-win",
@@ -322,8 +344,30 @@ fn isolation(engine: &mut Engine, _params: &Params) -> Output {
                 Err(why) => json!({"unknown": why}),
             },
         );
+        object.insert(
+            "virtual_functions".into(),
+            match crate::isolation::sr_iov::status(&engine.host.netd_socket) {
+                Ok(status) => status,
+                Err(why) => json!({"unknown": why}),
+            },
+        );
     }
     Ok(report)
+}
+
+fn sr_iov_enable(engine: &mut Engine, params: &Params) -> Output {
+    let adapter = params.text("adapter").unwrap_or_default();
+    if !netd::names::is_adapter_name(adapter) {
+        return Err(CommandError::BadArguments(vec![format!(
+            "adapter: {adapter:?} is not a network adapter's name"
+        )]));
+    }
+    let count = params
+        .integer("count")
+        .and_then(|count| u32::try_from(count).ok())
+        .unwrap_or(0);
+    crate::isolation::sr_iov::enable(&engine.host.netd_socket, adapter, count)
+        .map_err(CommandError::Failed)
 }
 
 fn keep_host_off_cores(engine: &mut Engine, params: &Params) -> Output {
@@ -376,12 +420,12 @@ pub const SETUP_ITEMS: &[(&str, &str, &str)] = &[
     (
         "network-helper",
         "Network helper",
-        "A small program, copied to /opt/vmcraft/bin. It is the only part of vmcraft that runs as root, and it can do only three things: make and remove vmcraft's own network bridges, make network connections (taps, and macvtaps on the adapters an administrator allows for bridging) for your VMs, and share this computer's connection with vmcraft's NAT networks, through vmcraft's own firewall table.",
+        "A small program, copied to /opt/vmcraft/bin. It is the only part that runs as root, and it does only this: make and remove its own network bridges; make network connections for your VMs (taps, and macvtaps on the adapters an administrator allows for bridging); share this computer's connection with its NAT networks, through its own firewall table; open the USB devices an administrator allows; and, for isolated VMs, within what an administrator allows, reserve huge pages, make cache and bandwidth groups, keep this computer's programs off their cores, and give them virtual functions of network adapters (SR-IOV).",
     ),
     (
         "service",
         "System service",
-        "Starts the network helper with the computer (vmcraft-netd.service), with only the network administration privilege and a read-only view of the rest of the system.",
+        "Starts the network helper with the computer (vmcraft-netd.service), with only three privileges (network administration; giving a device to a user, and letting that user's VM lock its memory, for SR-IOV) and a read-only view of the rest of the system but for what it changes: IP forwarding, huge page pools, resctrl and PCI devices.",
     ),
     (
         "permissions",

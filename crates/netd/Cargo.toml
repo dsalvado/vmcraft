@@ -20,8 +20,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 # The connecting process's pid and uid (SO_PEERCRED), which std doesn't offer yet.
 nix.workspace = true
-# Sending and receiving an open macvtap device with a reply.
-rustix.workspace = true
+# Sending and receiving an open macvtap device with a reply; raising a VM's
+# locked-memory limit for SR-IOV (prlimit).
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 tempfile.workspace = true
