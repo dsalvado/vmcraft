@@ -298,6 +298,8 @@ pub struct Plan {
     replace: Option<PathBuf>,
     /// The processor model the VM gets here, when asked.
     cpu_model: Option<String>,
+    /// The VM comes in as Regular, its isolation settings kept to switch back to.
+    as_regular: bool,
 }
 
 /// Checks that the package at `package` can move into `folder` (made when missing) and
@@ -311,6 +313,7 @@ pub fn plan(
     asked: BTreeMap<String, Action>,
     replace: bool,
     cpu_model: Option<String>,
+    as_regular: bool,
 ) -> Result<Plan, String> {
     let header = package::peek(package).map_err(|e| e.to_string())?;
     let spec = match header_spec(&header) {
@@ -404,6 +407,7 @@ pub fn plan(
         template_here,
         replace,
         cpu_model,
+        as_regular,
     })
 }
 
@@ -427,6 +431,7 @@ pub struct Unpacked {
     template_here: Option<PathBuf>,
     replace: Option<PathBuf>,
     cpu_model: Option<String>,
+    as_regular: bool,
 }
 
 impl Plan {
@@ -477,6 +482,7 @@ impl Plan {
             template_here: self.template_here,
             replace: self.replace,
             cpu_model: self.cpu_model,
+            as_regular: self.as_regular,
         })
     }
 }
@@ -605,6 +611,10 @@ impl Unpacked {
             && *model != spec.cpu.model
         {
             spec.cpu.model.clone_from(model);
+            changed = true;
+        }
+        if self.as_regular && spec.isolation.preset() != spec::Preset::Regular {
+            spec.isolation.to_regular();
             changed = true;
         }
         if changed {

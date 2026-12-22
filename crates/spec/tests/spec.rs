@@ -677,3 +677,36 @@ fn switching_between_regular_and_isolated_keeps_the_settings() {
     assert_eq!(fresh, Isolation::isolated());
     assert!(fresh.reserves());
 }
+
+#[test]
+fn isolated_without_some_of_its_settings_is_partially_isolated() {
+    let partial = Isolation {
+        cache_share: false,
+        cpu_weight: Some(200),
+        ..Isolation::isolated()
+    };
+    assert_eq!(partial.preset(), Preset::Partial);
+    assert_eq!(partial.preset().label(), "Partially isolated");
+    let cores_only = Isolation {
+        dedicated_cores: true,
+        ..Isolation::default()
+    };
+    assert_eq!(cores_only.preset(), Preset::Partial);
+    // Without dedicated cores, or with something Isolated doesn't have, it is Custom.
+    let pages_only = Isolation {
+        huge_pages: Some(HugePageSize::M2),
+        ..Isolation::default()
+    };
+    assert_eq!(pages_only.preset(), Preset::Custom);
+    let big_pages = Isolation {
+        huge_pages: Some(HugePageSize::G1),
+        cache_share: false,
+        ..Isolation::isolated()
+    };
+    assert_eq!(big_pages.preset(), Preset::Custom);
+    // Switching to Regular and back keeps it partial.
+    let mut switched = partial.clone();
+    switched.to_regular();
+    switched.to_isolated();
+    assert_eq!(switched, partial);
+}

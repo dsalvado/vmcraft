@@ -75,6 +75,12 @@ const MOVE_IN_PARAMS: &[ParamSpec] = &[
         "false",
         "When the VM moved away from here earlier and its old copy is still in the library: replace that copy (its folder is deleted, its passwords in the keyring kept). Without it, the move-in is refused.",
     ),
+    ParamSpec::with_default(
+        "as-regular",
+        ParamKind::Bool,
+        "false",
+        "Bring an isolated VM in as Regular, its isolation settings kept to switch back to (vm.isolation), for a computer that can't give them or that it shouldn't hold cores on. Its snapshots keep theirs.",
+    ),
 ];
 
 const OVF_SOURCE: ParamSpec = ParamSpec::required(
@@ -188,7 +194,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "vm.compatibility",
             label: "Compatibility",
-            description: "Says what this computer gives a VM, need by need (architecture, machine version, firmware, TPM, processor model, clipboard, USB devices, shared folders, network speed, networks, saved memory): ok, note, off (the VM runs without it) or blocks (it can't start), each with the reason. Give bundle for a VM here, or package for one to move in: then also its template, its networks and what each becomes here, and any copy of it already here.",
+            description: "Says what this computer gives a VM, need by need (architecture, machine version, firmware, TPM, processor model, clipboard, USB devices, shared folders, network speed, networks, saved memory, and each isolation setting: dedicated cores, memory near its cores, huge pages, cache share, CPU weight and limit, disk limits, SR-IOV): ok, note, off (the VM runs without it) or blocks (it can't start), each with the reason. Give bundle for a VM here, or package for one to move in: then also its template, its networks and what each becomes here, and any copy of it already here.",
             shortcut: None,
             params: COMPATIBILITY_PARAMS,
             enabled: always,
@@ -322,8 +328,17 @@ fn move_in(engine: &mut Engine, params: &Params) -> Output {
     };
     let replace = params.flag("replace").unwrap_or(false);
     let cpu_model = params.text("cpu-model").map(str::to_owned);
-    let plan = move_in::plan(&engine.host, &package, &folder, actions, replace, cpu_model)
-        .map_err(CommandError::Disabled)?;
+    let as_regular = params.flag("as-regular").unwrap_or(false);
+    let plan = move_in::plan(
+        &engine.host,
+        &package,
+        &folder,
+        actions,
+        replace,
+        cpu_model,
+        as_regular,
+    )
+    .map_err(CommandError::Disabled)?;
     let label = format!("Moving in {}", plan.name());
     let job = engine
         .jobs()

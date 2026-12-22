@@ -22,6 +22,7 @@ mod disks;
 mod encrypt;
 pub mod hardware;
 mod host;
+pub(crate) mod isolation;
 mod jobs;
 mod later;
 mod library;
@@ -133,6 +134,7 @@ pub fn all() -> Vec<Command> {
     commands.extend(cdrom::commands());
     commands.extend(devices::commands());
     commands.extend(hardware::commands());
+    commands.extend(isolation::commands());
     commands.extend(moves::commands());
     commands.extend(later::commands());
     commands.extend(organize::commands());

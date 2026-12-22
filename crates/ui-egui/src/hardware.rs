@@ -252,7 +252,9 @@ pub fn details(info: &Value, bundle: &str) -> Vec<(String, String)> {
         let note: String = note.chars().take(MAX_TEXT * 4).collect();
         details.push(("Compatibility".to_owned(), note));
     }
-    if let Some(isolation) = text(info, "/isolation") {
+    if let Some(label) = text(info, "/isolation_label") {
+        details.push(("Preset".to_owned(), label));
+    } else if let Some(isolation) = text(info, "/isolation") {
         let mut words = isolation.clone();
         if let Some(first) = words.get_mut(..1) {
             first.make_ascii_uppercase();

@@ -36,7 +36,7 @@ pub struct Row {
 }
 
 impl Row {
-    fn new(item: &'static str, state: State, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(item: &'static str, state: State, detail: impl Into<String>) -> Self {
         Self {
             item,
             state,
@@ -121,6 +121,13 @@ pub fn check(host: &Host, spec: &VmSpec, networks: Option<&Networks>, facts: &Fa
     if let Some(networks) = networks {
         rows.extend(network_rows(spec, networks));
     }
+    // One row per isolation setting, around what other running VMs hold.
+    rows.extend(crate::isolation::check::rows(
+        &crate::isolation::read_report(host),
+        cfg!(target_os = "linux"),
+        spec,
+        &crate::isolation::held(&host.runtime_root, Some(spec.id)),
+    ));
     rows
 }
 

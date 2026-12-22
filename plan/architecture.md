@@ -520,6 +520,34 @@ adapter) leaves it on its bridged network as usual, and the start's warnings say
   `host.isolation`'s `virtual_functions`; `vm.device-status` names each adapter's
   function.
 
+## Isolation commands (M8.10)
+
+`commands::isolation` changes a shut-down VM's isolation and checks it against this
+host through `engine::isolation::check`, which gives one compatibility row per setting
+the VM asks for: dedicated cores (placed on the host's report with no other VM
+running: refused when the host lacks the feature or the cores; a note when only other
+running VMs hold them now), memory near its cores (a note on one-node hosts, where
+there is nothing to bind), huge pages (refused when the kernel has no pool of that size;
+a note when pages are reserved at start), the cache share (refused without resctrl),
+the CPU weight and limit (off without the service's cgroup), disk limits (always met)
+and SR-IOV (off without virtual functions; the bridged network otherwise).
+
+- `vm.isolation`: `preset` (regular or isolated, through `Isolation::to_regular` and
+  `to_isolated`, so the settings are kept to come back to), then single settings
+  (`dedicated-cores`, `emulator-core`, `numa-bind`, `huge-pages`, `cache-share`,
+  `cpu-weight`, `cpu-limit-percent`; 0 unsets a number). `partial` drops what the
+  host can never give (`check::partial`: QEMU's core first, then the cores with their
+  cache share, then the pages or the share), and refuses when nothing is left. The
+  spec's `Preset::Partial` ("Partially isolated") is dedicated cores with some of
+  Isolated's other settings and nothing else.
+- `vm.create` takes `isolation` and `partial`; `vm.move-in` takes `as-regular`.
+- `vm.set-disk-limits` and `vm.set-sr-iov` set the per-device settings M8.1 put in
+  the spec.
+- `compat::check` adds the isolation rows, so `vm.compatibility` and a package's
+  description show them; `vm.info` adds `isolation_label` and `isolation_held`
+  (`RunningVm::hold`, `cpu_group`, `has_cache_group`, or the ledger for a VM another
+  process runs).
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

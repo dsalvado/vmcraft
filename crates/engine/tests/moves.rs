@@ -858,3 +858,38 @@ fn a_linked_clone_with_a_snapshot_moves_and_boots_on_another_library() {
         panic!("no login prompt after reverting to the snapshot:\n{tail}");
     }
 }
+
+/// An isolated VM can come in as Regular, its settings kept to switch back to (M8.10).
+#[test]
+fn an_isolated_vm_can_move_in_as_regular() {
+    let mut there = Lab::offline();
+    let vm = there.create("Pinned", 0);
+    let mut bundle = Bundle::open(&vm).unwrap();
+    let mut spec = bundle.spec().clone();
+    spec.isolation = spec::Isolation {
+        dedicated_cores: true,
+        huge_pages: Some(spec::HugePageSize::M2),
+        ..spec::Isolation::default()
+    };
+    let isolated = spec.isolation.clone();
+    bundle.save_spec(spec).unwrap();
+    let moved = there.move_vm(&vm, json!({}));
+    let package = PathBuf::from(moved["package"].as_str().unwrap());
+
+    let mut here = Lab::offline();
+    let described = here
+        .run("vm.compatibility", json!({"package": package}))
+        .unwrap();
+    let rows = described["rows"].as_array().unwrap();
+    assert!(
+        rows.iter().any(|row| row["item"] == "Dedicated cores"),
+        "{described}"
+    );
+    let result = here.move_in(&package, json!({"as-regular": true})).unwrap();
+    let bundle = Bundle::open(Path::new(result["bundle"].as_str().unwrap())).unwrap();
+    let came = &bundle.spec().isolation;
+    assert_eq!(came.preset(), spec::Preset::Regular);
+    let mut back = came.clone();
+    back.to_isolated();
+    assert_eq!(back, isolated, "the settings are kept to switch back to");
+}

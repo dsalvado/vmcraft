@@ -890,6 +890,16 @@ impl RunningVm {
         self.hold.as_ref()
     }
 
+    /// Its cgroup, when it has one of its own.
+    pub fn cpu_group(&self) -> Option<&Path> {
+        self.cpu_group.as_deref()
+    }
+
+    /// Whether it has a cache and bandwidth group.
+    pub fn has_cache_group(&self) -> bool {
+        self.cache_group.is_some()
+    }
+
     /// Moves threads QEMU or its helpers made since the VM was pinned (such as KVM's
     /// own worker, made when a virtual CPU first runs, which inherits that CPU's
     /// pinning) to the emulator core, or the VM's own cores without one. Nothing for a

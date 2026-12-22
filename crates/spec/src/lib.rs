@@ -696,6 +696,9 @@ pub enum Preset {
     Regular,
     /// [`Isolation::isolated`]'s settings, with any CPU weight.
     Isolated,
+    /// Dedicated cores and some, not all, of Isolated's other settings, nothing else:
+    /// what an Isolated VM keeps on a host that lacks some features.
+    Partial,
     /// Any other mix.
     Custom,
 }
@@ -705,7 +708,18 @@ impl Preset {
         match self {
             Self::Regular => "regular",
             Self::Isolated => "isolated",
+            Self::Partial => "partially-isolated",
             Self::Custom => "custom",
+        }
+    }
+
+    /// The preset's name in the interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Regular => "Regular",
+            Self::Isolated => "Isolated",
+            Self::Partial => "Partially isolated",
+            Self::Custom => "Custom",
         }
     }
 }
@@ -741,6 +755,12 @@ impl Isolation {
             Preset::Regular
         } else if core == Self::isolated() {
             Preset::Isolated
+        } else if core.dedicated_cores
+            && matches!(core.huge_pages, None | Some(HugePageSize::M2))
+            && core.cpu_limit_percent.is_none()
+        {
+            // Every other setting is one Isolated has: some of it is off.
+            Preset::Partial
         } else {
             Preset::Custom
         }

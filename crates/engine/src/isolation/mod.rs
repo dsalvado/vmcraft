@@ -6,6 +6,7 @@
 
 pub mod cache;
 pub mod cgroup;
+pub mod check;
 pub mod host_cores;
 pub mod pages;
 pub mod pin;
@@ -228,13 +229,38 @@ impl Feature {
     }
 }
 
+/// This host's facts, read from its sysfs and procfs.
+pub fn read_report(host: &crate::host::Host) -> Report {
+    Report::read(&isolation::Roots {
+        sys: host.sysfs.clone(),
+        proc: host.procfs.clone(),
+    })
+}
+
+/// What a running VM holds, in words for `vm.info`: its cores, node, huge pages and
+/// groups. `None` when it holds nothing.
+pub fn describe_hold(
+    hold: Option<&Hold>,
+    cpu_group: Option<&Path>,
+    cache_group: bool,
+) -> Option<serde_json::Value> {
+    if hold.is_none() && cpu_group.is_none() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "cores": hold.map(|h| isolation::format_cpulist(&h.cores.concat())).filter(|c| !c.is_empty()),
+        "emulator": hold.and_then(|h| h.emulator.as_deref()).map(isolation::format_cpulist),
+        "node": hold.and_then(|h| h.node),
+        "huge_pages": hold.and_then(|h| h.huge_pages),
+        "cache_group": cache_group,
+        "cpu_group": cpu_group.map(|p| p.display().to_string()),
+    }))
+}
+
 /// Reads this host's report (`host.isolation`): the facts, each feature's state, and
 /// what running VMs hold.
 pub fn host_report(host: &crate::host::Host) -> serde_json::Value {
-    let report = Report::read(&isolation::Roots {
-        sys: host.sysfs.clone(),
-        proc: host.procfs.clone(),
-    });
+    let report = read_report(host);
     let held: Vec<serde_json::Value> = held(&host.runtime_root, None)
         .into_iter()
         .map(|hold| {

@@ -247,6 +247,18 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         ParamKind::Text { max_len: 20 },
         "With unattended, Setup's language, one the ISO has (such as en-US, the default).",
     ),
+    ParamSpec::with_default(
+        "isolation",
+        ParamKind::Choice(&["regular", "isolated"]),
+        "regular",
+        "regular shares this computer's cores and memory with other VMs; isolated gives the VM dedicated cores (QEMU's threads on one more), its memory near them in 2 MiB huge pages reserved at start, and a cache and bandwidth share. vm.isolation changes it later.",
+    ),
+    ParamSpec::with_default(
+        "partial",
+        ParamKind::Bool,
+        "false",
+        "With isolated, where this computer can never give a setting (a feature it lacks, more cores than it has), create the VM without it (Partially isolated), instead of refusing.",
+    ),
 ];
 
 const CONNECT_PARAMS: &[ParamSpec] = &[
@@ -1014,7 +1026,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             limits: None,
         });
     }
-    let spec = VmSpec {
+    let mut spec = VmSpec {
         spec_version: SPEC_VERSION,
         id,
         name: name.clone(),
@@ -1079,6 +1091,12 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         description: String::new(),
         tools_reminder_off: false,
         options: spec::VmOptions::default(),
+    };
+    let dropped = if params.text("isolation") == Some("isolated") {
+        spec.isolation = Isolation::isolated();
+        super::isolation::fit(engine, &mut spec, params.flag("partial").unwrap_or(false))?
+    } else {
+        Vec::new()
     };
 
     // The folder is made when missing, such as the New VM form's default (~/vmcraft).
@@ -1158,6 +1176,13 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
     }
     if plain {
         result.insert("note".into(), json!(STANDARD_DEVICES));
+    }
+    if bundle.spec().isolation.preset() != spec::Preset::Regular {
+        let mut isolation = super::isolation::describe(&bundle.spec().isolation);
+        if let Some(isolation) = isolation.as_object_mut() {
+            isolation.insert("dropped".into(), json!(dropped));
+        }
+        result.insert("isolation".into(), isolation);
     }
     Ok(library::add_made(engine, &bundle, result))
 }
@@ -1259,8 +1284,26 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
         "dates": dates_report(&bundle),
         "machine_note": machine_note(engine, &bundle),
         "isolation": bundle.spec().isolation.preset().as_str(),
+        "isolation_label": bundle.spec().isolation.preset().label(),
+        "isolation_held": held_report(engine, &id),
         "best_baseline": engine.host.best_baseline(),
     }))
+}
+
+/// What the VM holds while it runs: its cores, node, huge pages and groups. A VM running
+/// in another process shows its hold from the ledger.
+fn held_report(engine: &Engine, id: &Uuid) -> Option<Value> {
+    if let Some(vm) = engine.running(id) {
+        return crate::isolation::describe_hold(vm.hold(), vm.cpu_group(), vm.has_cache_group());
+    }
+    if !engine.is_running_elsewhere(id) {
+        return None;
+    }
+    let hold = crate::isolation::held(&engine.host.runtime_root, None)
+        .into_iter()
+        .find(|hold| hold.vm == *id)?;
+    let cache = hold.cache_share;
+    crate::isolation::describe_hold(Some(&hold), None, cache)
 }
 
 /// What to know about the VM's machine version on this host, if anything: too new for
