@@ -1,5 +1,5 @@
-//! What the helper reads and runs on the host: `ip`, `nft` and `sysctl`, and the network
-//! interfaces in sysfs.
+//! What the helper reads and runs on the host: `ip`, `nft`, `sysctl`, and systemd's
+//! `busctl` and `systemctl`, and the network interfaces in sysfs.
 
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
@@ -17,6 +17,10 @@ pub enum Program {
     Ip,
     Nft,
     Sysctl,
+    /// systemd's D-Bus caller: a transient scope for an isolated VM.
+    Busctl,
+    /// Runtime limits on systemd's slices.
+    Systemctl,
 }
 
 impl Program {
@@ -25,6 +29,8 @@ impl Program {
             Self::Ip => "ip",
             Self::Nft => "nft",
             Self::Sysctl => "sysctl",
+            Self::Busctl => "busctl",
+            Self::Systemctl => "systemctl",
         }
     }
 }

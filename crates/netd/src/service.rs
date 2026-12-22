@@ -113,6 +113,7 @@ pub struct Service {
     /// Huge pages vmcraft reserved; taken after `bridges`.
     huge_pages: Mutex<crate::hugepages::HugePages>,
     resctrl: Mutex<crate::resctrl::Resctrl>,
+    host_cores: Mutex<crate::hostcores::HostCores>,
     devices: Box<dyn Devices>,
 }
 
@@ -244,14 +245,20 @@ impl std::fmt::Debug for Service {
 
 fn action_of(request: &Request) -> Option<Action> {
     match request {
-        Request::Hello | Request::List | Request::HugePagesStatus | Request::CacheStatus => None,
+        Request::Hello
+        | Request::List
+        | Request::HugePagesStatus
+        | Request::CacheStatus
+        | Request::CoresStatus => None,
         Request::HugePagesReserve { .. }
         | Request::HugePagesRelease { .. }
         | Request::CacheJoin { .. }
-        | Request::CacheLeave { .. } => Some(Action::IsolationReserve),
-        Request::HugePagesAllow { .. } | Request::CacheAllow { .. } => {
-            Some(Action::IsolationConfigure)
-        }
+        | Request::CacheLeave { .. }
+        | Request::CoresKeep { .. }
+        | Request::CoresRelease { .. } => Some(Action::IsolationReserve),
+        Request::HugePagesAllow { .. }
+        | Request::CacheAllow { .. }
+        | Request::CoresEnable { .. } => Some(Action::IsolationConfigure),
         Request::TapCreate { .. }
         | Request::TapDelete { .. }
         | Request::MacvtapCreate { .. }
@@ -297,8 +304,13 @@ fn check(request: &Request) -> Result<(), Reply> {
         | Request::HugePagesStatus
         | Request::HugePagesAllow { .. }
         | Request::CacheStatus
-        | Request::CacheAllow { .. } => Ok(()),
-        Request::CacheJoin { vm, .. } | Request::CacheLeave { vm } => crate::resctrl::check_vm(vm),
+        | Request::CacheAllow { .. }
+        | Request::CoresStatus
+        | Request::CoresEnable { .. } => Ok(()),
+        Request::CacheJoin { vm, .. }
+        | Request::CacheLeave { vm }
+        | Request::CoresKeep { vm, .. }
+        | Request::CoresRelease { vm } => crate::resctrl::check_vm(vm),
         Request::HugePagesReserve { size_kib, node, .. }
         | Request::HugePagesRelease { size_kib, node, .. } => {
             crate::hugepages::check(*size_kib, *node)
@@ -379,6 +391,11 @@ impl Service {
                 PathBuf::from("/proc"),
                 None,
             )),
+            host_cores: Mutex::new(crate::hostcores::HostCores::new(
+                sysfs.clone(),
+                PathBuf::from("/proc"),
+                None,
+            )),
             sysfs,
             state: None,
             bridges: Mutex::new(Vec::new()),
@@ -406,6 +423,13 @@ impl Service {
         );
         resctrl.tidy();
         self.resctrl = Mutex::new(resctrl);
+        let mut host_cores = crate::hostcores::HostCores::new(
+            self.sysfs.clone(),
+            PathBuf::from("/proc"),
+            Some(path.with_file_name("hostcores.json")),
+        );
+        host_cores.restore_at_start(&*self.runner);
+        self.host_cores = Mutex::new(host_cores);
         self.state = Some(path);
         self
     }
@@ -413,12 +437,29 @@ impl Service {
     /// Reads processes from `procfs` instead of `/proc`, and resctrl from `sysfs`'s
     /// `fs/resctrl` (tests), with no record.
     pub fn with_procfs(mut self, procfs: impl Into<PathBuf>) -> Self {
+        let procfs = procfs.into();
         self.resctrl = Mutex::new(crate::resctrl::Resctrl::new(
             self.sysfs.join("fs/resctrl"),
-            procfs.into(),
+            procfs.clone(),
+            None,
+        ));
+        self.host_cores = Mutex::new(crate::hostcores::HostCores::new(
+            self.sysfs.clone(),
+            procfs,
             None,
         ));
         self
+    }
+
+    fn host_cores(&self) -> std::sync::MutexGuard<'_, crate::hostcores::HostCores> {
+        self.host_cores
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Between requests: VMs whose QEMU ended give their cores back to the host.
+    pub fn tick(&self) {
+        self.host_cores().tick(&*self.runner);
     }
 
     fn resctrl(&self) -> std::sync::MutexGuard<'_, crate::resctrl::Resctrl> {
@@ -616,6 +657,26 @@ impl Service {
                 pids,
             } => self.resctrl().join(peer.uid, vm, *cores, *host_cores, pids),
             Request::CacheLeave { vm } => self.resctrl().leave(peer.uid, vm),
+            Request::CoresStatus => Ok(self.host_cores().status()),
+            Request::CoresEnable { enabled } => self.host_cores().enable(&*self.runner, *enabled),
+            Request::CoresKeep {
+                vm,
+                pids,
+                cpus,
+                weight,
+                limit_percent,
+            } => self.host_cores().keep(
+                &*self.runner,
+                peer.uid,
+                &crate::hostcores::Keep {
+                    vm,
+                    pids,
+                    cpus,
+                    weight: *weight,
+                    limit_percent: *limit_percent,
+                },
+            ),
+            Request::CoresRelease { vm } => self.host_cores().release(&*self.runner, peer.uid, vm),
         };
         outcome.map_or_else(|reply| reply, |result| Reply::Ok { result })
     }

@@ -1248,3 +1248,44 @@ fn an_isolated_vm_gets_a_cache_group_of_its_own_until_it_stops() {
     vm.power_off().unwrap();
     assert!(!group.exists(), "the group goes when the VM stops");
 }
+
+#[test]
+#[ignore = "needs QEMU and the installed helper with host cores turned on; run with --ignored"]
+fn an_isolated_vm_moves_to_its_scope_and_the_host_keeps_the_other_cores() {
+    let report = isolation::Report::read(&isolation::Roots::host());
+    if report.cores.len() < 3 {
+        eprintln!("skipped: this host has too few cores");
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let (bundle, host) = setup(
+        &dir,
+        small_spec(|v| {
+            v["firmware"] = json!({"type": "bios"});
+            v["tpm"] = json!(false);
+            v["guest"] = json!({"family": "linux"});
+            v["isolation"] = json!({"dedicated_cores": true});
+        }),
+    );
+    let on = engine::isolation::host_cores::status(&host.netd_socket);
+    if !on.is_ok_and(|status| status["enabled"] == true) {
+        eprintln!(
+            "skipped: the installed helper doesn't keep the host off VMs' cores (install the system components, then turn it on with host.keep-host-off-cores)"
+        );
+        return;
+    }
+    let vm = launcher::start(&bundle, &host).unwrap();
+    let cgroup = std::fs::read_to_string(format!("/proc/{}/cgroup", vm.pid())).unwrap();
+    let slice = format!("/{}.slice/", vm_core::branding::DIR_NAME);
+    assert!(cgroup.contains(&slice), "QEMU left user.slice: {cgroup}");
+    let held: Vec<u32> = vm.hold().unwrap().cores.concat();
+    let user = std::fs::read_to_string("/sys/fs/cgroup/user.slice/cpuset.cpus").unwrap();
+    let user = isolation::parse_cpulist(user.trim()).unwrap_or_default();
+    assert!(
+        held.iter().all(|cpu| !user.contains(cpu)),
+        "user.slice keeps off {held:?}: {user:?}"
+    );
+    vm.power_off().unwrap();
+    let user = std::fs::read_to_string("/sys/fs/cgroup/user.slice/cpuset.cpus").unwrap();
+    assert!(user.trim().is_empty(), "the limit is lifted: {user}");
+}

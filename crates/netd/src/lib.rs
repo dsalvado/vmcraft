@@ -21,6 +21,7 @@
 
 pub mod client;
 pub mod firewall;
+pub mod hostcores;
 pub mod hugepages;
 pub mod install;
 pub mod names;

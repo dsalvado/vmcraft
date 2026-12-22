@@ -7,6 +7,7 @@
 
 pub mod cache;
 pub mod cgroup;
+pub mod host_cores;
 pub mod pages;
 pub mod pin;
 mod place;

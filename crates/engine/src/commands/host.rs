@@ -21,6 +21,12 @@ const HUGE_PAGES_PARAMS: &[ParamSpec] = &[ParamSpec::required(
     "The most memory, in MiB, isolated VMs may hold in huge pages reserved for them. 0 lets no more be reserved; pages already reserved stay until their VMs stop.",
 )];
 
+const HOST_CORES_PARAMS: &[ParamSpec] = &[ParamSpec::required(
+    "enabled",
+    ParamKind::Bool,
+    "Whether to keep this computer's own programs off the cores isolated VMs hold while they run.",
+)];
+
 const USB_ID_PARAMS: &[ParamSpec] = &[
     ParamSpec::required(
         "vendor",
@@ -53,7 +59,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "host.isolation",
             label: "Isolation on This Host",
-            description: "Says which isolation features this host has (dedicated cores, memory near its cores, huge pages, cache and bandwidth shares, CPU weight, disk limits, SR-IOV, keeping host programs off VMs' cores): each available, needing a setup step (which it names) or not on this computer, with what the host has: cores and threads, NUMA nodes, huge page pools, resctrl, cgroup controllers, IOMMU and SR-IOV adapters; and what the helper allows: MiB of huge pages, and whether VMs may have cache shares (with their groups). Changes nothing.",
+            description: "Says which isolation features this host has (dedicated cores, memory near its cores, huge pages, cache and bandwidth shares, CPU weight, disk limits, SR-IOV, keeping host programs off VMs' cores): each available, needing a setup step (which it names) or not on this computer, with what the host has: cores and threads, NUMA nodes, huge page pools, resctrl, cgroup controllers, IOMMU and SR-IOV adapters; and what the helper allows: MiB of huge pages, whether VMs may have cache shares (with their groups), and whether the host's own programs are kept off VMs' cores. Changes nothing.",
             shortcut: None,
             params: &[],
             enabled: always,
@@ -67,6 +73,15 @@ pub fn commands() -> Vec<Command> {
             params: HUGE_PAGES_PARAMS,
             enabled: always,
             implementation: Implementation::Ready(allow_huge_pages),
+        },
+        Command {
+            id: "host.keep-host-off-cores",
+            label: "Keep Host Programs Off VMs' Cores",
+            description: "Turns on or off keeping this computer's own programs (its services and every user's session) off the cores isolated VMs hold while they run: each such VM moves to a systemd scope of its own, and the rest of the computer is limited to the other cores until the last one stops. Off by default; asks for an administrator's password. Turning it off gives every core back at once.",
+            shortcut: None,
+            params: HOST_CORES_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(keep_host_off_cores),
         },
         Command {
             id: "host.virtio-win",
@@ -294,6 +309,13 @@ fn isolation(engine: &mut Engine, _params: &Params) -> Output {
             },
         );
         object.insert(
+            "host_cores".into(),
+            match crate::isolation::host_cores::status(&engine.host.netd_socket) {
+                Ok(status) => status,
+                Err(why) => json!({"unknown": why}),
+            },
+        );
+        object.insert(
             "cache_shares".into(),
             match crate::isolation::cache::status(&engine.host.netd_socket) {
                 Ok(status) => status,
@@ -302,6 +324,12 @@ fn isolation(engine: &mut Engine, _params: &Params) -> Output {
         );
     }
     Ok(report)
+}
+
+fn keep_host_off_cores(engine: &mut Engine, params: &Params) -> Output {
+    let enabled = params.flag("enabled").unwrap_or(false);
+    crate::isolation::host_cores::enable(&engine.host.netd_socket, enabled)
+        .map_err(CommandError::Failed)
 }
 
 fn allow_huge_pages(engine: &mut Engine, params: &Params) -> Output {

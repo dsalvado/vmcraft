@@ -341,22 +341,8 @@ impl Resctrl {
 
     /// The threads of process `pid`, if it is `uid`'s (root's callers may give any).
     fn threads_of(&self, uid: u32, pid: u32) -> Result<Vec<u32>, Reply> {
+        check_owner(&self.proc, uid, pid)?;
         let process = self.proc.join(pid.to_string());
-        let status = read(&process.join("status"))
-            .ok_or_else(|| Reply::invalid(format!("no process {pid}")))?;
-        let owners: Vec<u32> = status
-            .lines()
-            .find_map(|line| line.strip_prefix("Uid:"))
-            .map(|ids| {
-                ids.split_whitespace()
-                    .filter_map(|id| id.parse().ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let theirs = owners.len() >= 2 && owners.iter().take(2).all(|owner| *owner == uid);
-        if uid != 0 && !theirs {
-            return Err(Reply::denied(format!("process {pid} isn't the caller's")));
-        }
         let threads: Vec<u32> = std::fs::read_dir(process.join("task"))
             .map_err(|_| Reply::invalid(format!("no process {pid}")))?
             .take(MAX_THREADS)
@@ -529,6 +515,27 @@ impl Resctrl {
         write_all(&groups)?;
         write_all(&default)
     }
+}
+
+/// Whether process `pid` is `uid`'s (its real and effective user); root's callers may
+/// give any process.
+pub(crate) fn check_owner(proc: &Path, uid: u32, pid: u32) -> Result<(), Reply> {
+    let status = read(&proc.join(pid.to_string()).join("status"))
+        .ok_or_else(|| Reply::invalid(format!("no process {pid}")))?;
+    let owners: Vec<u32> = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .map(|ids| {
+            ids.split_whitespace()
+                .filter_map(|id| id.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let theirs = owners.len() >= 2 && owners.iter().take(2).all(|owner| *owner == uid);
+    if uid != 0 && !theirs {
+        return Err(Reply::denied(format!("process {pid} isn't the caller's")));
+    }
+    Ok(())
 }
 
 /// One group's schemata: `None` for the default group.

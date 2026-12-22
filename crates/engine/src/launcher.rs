@@ -178,6 +178,9 @@ pub struct RunningVm {
     /// The helper's socket, when the VM has a cache and bandwidth group there
     /// ([`crate::isolation::cache`]); it is removed when the VM goes.
     cache_group: Option<PathBuf>,
+    /// The helper's socket, when the host's programs are kept off the VM's cores
+    /// ([`crate::isolation::host_cores`]); they get them back when the VM goes.
+    host_cores_kept: Option<PathBuf>,
     swtpm: Option<Child>,
     /// Each shared folder's virtiofsd ([`crate::virtiofs`]).
     virtiofsd: Vec<Child>,
@@ -690,6 +693,7 @@ fn launch(
         pinned: Vec::new(),
         cpu_group,
         cache_group: None,
+        host_cores_kept: None,
         qemu,
         swtpm: guard.0.take(),
         virtiofsd: std::mem::take(&mut shares.0),
@@ -739,6 +743,7 @@ fn launch(
             );
             return Err(LaunchError::Isolation(why));
         }
+        vm.keep_host_off(host, spec);
         if !incoming {
             vm.cont()?;
         }
@@ -973,6 +978,48 @@ impl RunningVm {
             &format!("cache and bandwidth group:{cache}{bandwidth}"),
         );
         Ok(())
+    }
+
+    /// Keeps the host's own programs off the VM's cores, when an administrator turned
+    /// that on: QEMU and its helpers move to a systemd scope of their own, and the
+    /// host's slices are limited to the other cores. A VM it fails for still runs on
+    /// its own cores, and its log says why the host's programs aren't kept off them.
+    fn keep_host_off(&mut self, host: &Host, spec: &VmSpec) {
+        let Some(hold) = self.hold.as_ref().filter(|hold| !hold.cores.is_empty()) else {
+            return;
+        };
+        let mut cpus = hold.cores.concat();
+        cpus.extend(hold.emulator.iter().flatten());
+        let mut pids = vec![self.qemu.id()];
+        pids.extend(self.swtpm.as_ref().map(Child::id));
+        pids.extend(self.virtiofsd.iter().map(Child::id));
+        let asked = crate::isolation::host_cores::Keep {
+            vm: spec.id,
+            pids,
+            cpus,
+            weight: spec.isolation.cpu_weight,
+            limit_percent: spec.isolation.cpu_limit_percent,
+        };
+        match crate::isolation::host_cores::keep(&host.netd_socket, asked) {
+            Ok(None) => {}
+            Ok(Some(reply)) => {
+                self.host_cores_kept = Some(host.netd_socket.clone());
+                let host_cpus = reply
+                    .get("host_cpus")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("?");
+                self.log.write(
+                    log::Level::Info,
+                    crate::vm_log::Source::Vmcraft,
+                    &format!("the host's own programs are kept to CPUs {host_cpus}"),
+                );
+            }
+            Err(why) => self.log.write(
+                log::Level::Warn,
+                crate::vm_log::Source::Vmcraft,
+                &format!("the host's own programs couldn't be kept off this VM's cores: {why}"),
+            ),
+        }
     }
 
     /// Writes QEMU's events since the last call to the VM's log, with QEMU's own times.
@@ -1641,6 +1688,9 @@ impl Drop for RunningVm {
         }
         if let (Some(socket), Some(hold)) = (self.cache_group.take(), &self.hold) {
             crate::isolation::cache::leave(&socket, hold.vm);
+        }
+        if let (Some(socket), Some(hold)) = (self.host_cores_kept.take(), &self.hold) {
+            crate::isolation::host_cores::release(&socket, hold.vm);
         }
         let _ = fs::remove_dir_all(&self.runtime_dir);
     }

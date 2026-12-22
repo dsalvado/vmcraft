@@ -452,6 +452,35 @@ group. `RunningVm`'s drop leaves it. `host.isolation` adds `cache_shares` (the
 helper's status). With M8.7 every setting of the Isolated preset is applied; only
 SR-IOV adapters (M8.8) are still refused at start.
 
+## Keeping the host off VMs' cores (M8.9)
+
+Off by default. The VMs run under the user's service, inside `user.slice`, and cgroup
+v2 never lets a group use CPUs its parent lacks, so limiting `user.slice` alone would
+lock the VMs out of their own cores (decided 21 Dec 2026: move the VMs out). When an
+administrator has turned it on (`cores.enable`, action `isolation.configure`;
+`host.keep-host-off-cores` in the engine), each isolated VM with dedicated cores asks
+`netd` (protocol 7, `netd::hostcores`) as it starts, after pinning and its cache group:
+`cores.keep {vm, pids, cpus, weight, limit_percent}` (action `isolation.reserve`, no
+password). netd checks the processes are the caller's and the first is QEMU (`comm`
+`qemu-system*`), that the CPUs are online and that the host keeps one; it makes a
+transient systemd scope `<DIR_NAME>-vm-<id>-<pid>.scope` under `<DIR_NAME>.slice`
+(`busctl call ... StartTransientUnit` with `PIDs`, `AllowedCPUs`, `CPUWeight` and
+`CPUQuotaPerSecUSec`, as libvirt's `machine.slice` holds its VMs), which moves QEMU and
+its helpers there, then limits `system.slice`, `user.slice` and `init.scope` at
+runtime (`systemctl set-property --runtime <unit> AllowedCPUs=<the CPUs no such VM
+holds>`). The VM's CPU weight and limit (M8.6) follow it into the scope; its group
+under the agent's service is left empty and removed as before.
+
+`cores.release {vm}` (from `RunningVm`'s drop) gives the VM's CPUs back; with no VM
+left, `AllowedCPUs=` lifts the limits. netd also notices a QEMU that ended without
+saying so: each VM is recorded with QEMU's start time (`/proc/<pid>/stat`), and the
+server loop's tick every 5 seconds drops VMs whose QEMU is gone. At netd's start the
+limits are lifted if a record (`hostcores.json`) says they were applied, and turning
+the feature off lifts them at once; a scope goes by itself with its processes. A VM
+the helper can't keep apart still runs on its own cores, and its log says why.
+`host.isolation` adds `host_cores` (the helper's status). Not tried on this laptop's
+real slices yet: the installed helper must be reinstalled and the feature turned on.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

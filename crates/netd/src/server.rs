@@ -21,6 +21,8 @@ const IDLE: Duration = Duration::from_secs(60);
 /// How long a reply may take to write.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const TICK: Duration = Duration::from_millis(50);
+/// How often the service looks for VMs that ended without saying so.
+const SERVICE_TICK: Duration = Duration::from_secs(5);
 
 /// The process on the other end of `stream`, from the kernel (`SO_PEERCRED`) and
 /// `/proc` under `proc_root`.
@@ -53,7 +55,12 @@ pub fn serve(listener: &UnixListener, service: &Arc<Service>, proc_root: &Path, 
     if listener.set_nonblocking(true).is_err() {
         return;
     }
+    let mut last_tick = std::time::Instant::now();
     while !stop.load(Ordering::SeqCst) {
+        if last_tick.elapsed() >= SERVICE_TICK {
+            service.tick();
+            last_tick = std::time::Instant::now();
+        }
         let Ok((stream, _)) = listener.accept() else {
             std::thread::sleep(TICK);
             continue;

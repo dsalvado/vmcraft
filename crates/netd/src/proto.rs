@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version `hello` reports.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 /// The longest request line.
 pub const MAX_REQUEST: usize = 4096;
 /// The longest reply line a client reads.
@@ -123,6 +123,30 @@ pub enum Request {
     /// Removes VM `vm`'s group, one of the caller's.
     #[serde(rename = "cache.leave")]
     CacheLeave { vm: String },
+    /// Whether the host's programs are kept off isolated VMs' cores, and which VMs;
+    /// needs no permission.
+    #[serde(rename = "cores.status")]
+    CoresStatus,
+    /// Turns keeping the host's programs off isolated VMs' cores on or off (kept across
+    /// restarts); off lifts the limits now.
+    #[serde(rename = "cores.enable")]
+    CoresEnable { enabled: bool },
+    /// Moves VM `vm`'s processes (the caller's, QEMU first) to a systemd scope of their
+    /// own allowed `cpus`, with its CPU weight and limit, and limits the host's slices
+    /// to the CPUs no such VM holds.
+    #[serde(rename = "cores.keep")]
+    CoresKeep {
+        vm: String,
+        pids: Vec<u32>,
+        cpus: Vec<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit_percent: Option<u32>,
+    },
+    /// Gives VM `vm`'s CPUs back to the host's programs.
+    #[serde(rename = "cores.release")]
+    CoresRelease { vm: String },
 }
 
 /// USB devices an administrator allowed: by vendor and product id (four hex digits
