@@ -120,8 +120,9 @@ pub fn unit_file() -> String {
          PrivateTmp=yes\n\
          ProtectControlGroups=yes\n\
          ProtectKernelTunables=yes\n\
-         # Shared NAT turns IP forwarding on; every other kernel setting stays read-only.\n\
-         ReadWritePaths=/proc/sys/net/ipv4/ip_forward\n\
+         # Kernel settings stay read-only except IP forwarding (shared NAT), the huge page\n\
+         # pools (isolated VMs' memory) and resctrl (their cache and bandwidth shares).\n\
+         ReadWritePaths=/proc/sys/net/ipv4/ip_forward /sys/kernel/mm/hugepages /sys/devices/system/node -/sys/fs/resctrl\n\
          ProtectClock=yes\n\
          ProtectHostname=yes\n\
          RestrictAddressFamilies=AF_UNIX AF_NETLINK\n\
@@ -236,6 +237,20 @@ mod tests {
         assert!(unit.contains("ExecStart=/opt/vmcraft/bin/vmcraft-netd serve\n"));
         assert!(unit.contains("CapabilityBoundingSet=CAP_NET_ADMIN\n"));
         assert!(unit.contains("ProtectSystem=strict\n"));
+        // /sys is read-only under ProtectKernelTunables, but for what the helper writes.
+        assert!(unit.contains("ProtectKernelTunables=yes\n"));
+        let writable = unit
+            .lines()
+            .find_map(|line| line.strip_prefix("ReadWritePaths="))
+            .unwrap();
+        for path in [
+            "/proc/sys/net/ipv4/ip_forward",
+            "/sys/kernel/mm/hugepages",
+            "/sys/devices/system/node",
+            "-/sys/fs/resctrl",
+        ] {
+            assert!(writable.split(' ').any(|p| p == path), "{path}: {writable}");
+        }
         assert!(unit.contains("RuntimeDirectory=vmcraft-netd\n"));
         assert!(unit.contains("StateDirectory=vmcraft-netd\n"));
     }
