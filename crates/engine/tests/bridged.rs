@@ -111,6 +111,12 @@ fn a_bridged_vm_reaches_the_network_through_its_macvtap() {
         assert!(status.success(), "the test failed inside the namespace");
         return;
     }
+    // No IPv6 in the namespace: interfaces coming up send their own neighbour and
+    // multicast messages, which would be counted as the VM's frames (until 22 Dec 2026
+    // they were, and the test passed with the adapter joined to nothing).
+    for conf in ["all", "default"] {
+        std::fs::write(format!("/proc/sys/net/ipv6/conf/{conf}/disable_ipv6"), "1").unwrap();
+    }
     // The "network": a veth pair, the VM on one end, the other end watched.
     ip(&["link", "add", "up0", "type", "veth", "peer", "name", "far0"]);
     ip(&["link", "set", "dev", "up0", "up"]);
