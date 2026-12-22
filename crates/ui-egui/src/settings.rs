@@ -36,10 +36,12 @@ use crate::hardware::Device;
 use crate::look::{self, Entry};
 
 mod devices;
+mod edits;
 mod memory;
 mod options;
 mod processors;
 pub use devices::{AddForm, DiskRow};
+pub use edits::{Edit, edit_key};
 pub use memory::MemoryGuide;
 pub use options::OptionsForm;
 pub use processors::CpuExtras;
@@ -235,6 +237,8 @@ pub struct NetworkSettings {
     pub choices: Vec<Choice>,
     /// The choice picked for the adapter shown, by its value.
     pub chosen: String,
+    /// The choices picked for the adapters shown before it, by adapter id.
+    picks: std::collections::BTreeMap<String, String>,
     /// Why nothing can be changed now (running, suspended, template), if so.
     pub locked: Option<String>,
     /// The helper is missing and the setup can run: offer it.
@@ -288,6 +292,9 @@ pub struct NetworkSettings {
     pub cdroms: Vec<CdromRow>,
     /// The disc image typed or picked for the drive shown.
     pub cdrom_path: String,
+    /// The drive and the disk last shown: what the typed image and size are for.
+    drive_at: usize,
+    disk_at: usize,
     /// The memory and processors the VM has, and what the panes' fields say.
     memory_mib: Option<u64>,
     pub memory_text: String,
@@ -328,6 +335,8 @@ pub struct NetworkSettings {
     pub add: AddForm,
     /// Browse was pressed: for a folder to share, or a disc image.
     browse: Option<crate::backend::PickFor>,
+    /// Closed with changes not applied: the question about them shows instead.
+    asking: bool,
     open: bool,
 }
 
@@ -728,6 +737,9 @@ impl NetworkSettings {
             browse: None,
             cdroms: cdroms(&spec),
             cdrom_path: String::new(),
+            drive_at: 0,
+            disk_at: 0,
+            asking: false,
             memory_mib: spec.pointer("/memory_mib").and_then(Value::as_u64),
             memory_text: spec
                 .pointer("/memory_mib")
@@ -784,6 +796,7 @@ impl NetworkSettings {
             adapters,
             adapter: at,
             chosen,
+            picks: std::collections::BTreeMap::new(),
             locked,
             error,
             host_port: String::new(),
@@ -954,7 +967,7 @@ impl NetworkSettings {
         if let Some(entry) = self.panes().iter().position(|(p, _)| *p == pane) {
             self.entry = entry;
             if let Pane::Adapter(at) = pane {
-                self.adapter = at;
+                self.switch_adapter(at);
             }
         }
     }
@@ -1091,8 +1104,7 @@ impl NetworkSettings {
                 }
             }
         });
-        let changed =
-            Some(self.memory_text.trim()) != self.memory_mib.map(|m| m.to_string()).as_deref();
+        let changed = self.memory_changed();
         if Button::new("Apply")
             .enabled(changeable && changed)
             .show(ui)
@@ -1160,9 +1172,7 @@ impl NetworkSettings {
             .label("Give the guest the processor's performance counters")
             .enabled(changeable)
             .show(ui);
-        let changed = Some(self.cpus_text.trim()) != self.cpus.map(|n| n.to_string()).as_deref()
-            || self.cpu_model_wanted != self.cpu_model
-            || self.cpu_extras_wanted != self.cpu_extras;
+        let changed = self.cpus_changed();
         if Button::new("Apply")
             .enabled(changeable && changed)
             .show(ui)
@@ -1178,8 +1188,16 @@ impl NetworkSettings {
 
     /// Puts the typed or picked image in the drive shown.
     pub fn put_in_cdrom(&self) -> Result<Outcome, String> {
+        match self.pane() {
+            Some(Pane::Cdrom(at)) => self.put_in(at),
+            _ => Err("Pick a CD/DVD drive first.".into()),
+        }
+    }
+
+    /// Puts the typed or picked image in the drive at `at`.
+    fn put_in(&self, at: usize) -> Result<Outcome, String> {
         self.cdrom_locked()?;
-        let drive = self.cdrom().ok_or("Pick a CD/DVD drive first.")?;
+        let drive = self.cdroms.get(at).ok_or("Pick a CD/DVD drive first.")?;
         let image = crate::new_vm::clean_path(&self.cdrom_path);
         if image.is_empty() {
             return Err("Type or browse to a disc image first.".into());
@@ -1540,11 +1558,15 @@ impl NetworkSettings {
 
     /// Connects the adapter shown to the choice picked.
     pub fn connect(&self) -> Result<Outcome, String> {
-        let adapter = self.changeable()?;
+        self.connect_to(self.changeable()?, &self.chosen)
+    }
+
+    /// Connects `adapter` to the choice `picked`.
+    fn connect_to(&self, adapter: &AdapterRow, picked: &str) -> Result<Outcome, String> {
         let choice = self
             .choices
             .iter()
-            .find(|c| !c.value.is_empty() && c.value == self.chosen)
+            .find(|c| !c.value.is_empty() && c.value == picked)
             .ok_or("Pick a network first.")?;
         if let Some(why) = &choice.blocked {
             return Err(why.clone());
@@ -1687,11 +1709,7 @@ impl NetworkSettings {
                 .enabled(changeable)
                 .show(ui);
         }
-        let changed = self.autostart_on != self.autostart.on
-            || (self.autostart_on
-                && (self.autostart_order.trim() != self.autostart.order.to_string()
-                    || self.autostart_delay.trim() != self.autostart.delay_secs.to_string()
-                    || self.autostart_wait != self.autostart.wait_for_agent));
+        let changed = self.autostart_changed();
         if Button::new("Apply")
             .enabled(changeable && changed)
             .show(ui)
@@ -1882,9 +1900,7 @@ impl NetworkSettings {
             RadioGroup::new("Records from", Bind::bound(&mut self.sound_input_wanted))
                 .show(ui, |ui, _| device_radios(ui, &inputs, &chosen));
         }
-        let saved = self.sound.as_ref()?;
-        let changed = self.sound_output_wanted != saved.output_device
-            || self.sound_input_wanted != saved.input_device;
+        let changed = self.sound_devices_changed();
         if Button::new("Apply Sound Devices")
             .enabled(changeable && changed)
             .show(ui)
@@ -1952,8 +1968,14 @@ impl NetworkSettings {
                 None
             }
             Pane::Adapter(_) => self.network_pane(ui, changeable, saved, current),
-            Pane::Cdrom(at) => self.cdrom_section(ui, at),
-            Pane::Disk(at) => self.disk_section(ui, at, changeable),
+            Pane::Cdrom(at) => {
+                self.drive_at = at;
+                self.cdrom_section(ui, at)
+            }
+            Pane::Disk(at) => {
+                self.disk_at = at;
+                self.disk_section(ui, at, changeable)
+            }
             Pane::Add => self.add_section(ui, changeable),
             Pane::Memory => self.memory_section(ui, changeable),
             Pane::Processors => self.processors_section(ui, changeable),
@@ -2098,8 +2120,10 @@ impl NetworkSettings {
     /// the dialog again; `Ok(Outcome::Closed)` closes it; `Err` is a message, and the
     /// dialog stays.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Result<Outcome, String>> {
+        if self.asking {
+            return self.ask_about_edits(ui);
+        }
         let mut answer: Option<Result<Outcome, String>> = None;
-        let adapter_before = self.adapter;
         let locked = self.locked.clone();
         let changeable = locked.is_none();
         let current = self.current().cloned();
@@ -2187,21 +2211,14 @@ impl NetworkSettings {
         if let Some(entry) = picked_entry {
             self.entry = entry;
             if let Some(Pane::Adapter(at)) = self.pane() {
-                self.adapter = at;
+                self.switch_adapter(at);
             }
         }
         self.open = open;
-        if self.adapter != adapter_before {
-            // Another adapter: show what it is on.
-            self.chosen = self
-                .current()
-                .map(|a| a.attached.clone())
-                .unwrap_or_default();
-        }
         if answer.is_some() {
             return answer;
         }
-        shown.output.closed.map(|_| Ok(Outcome::Closed))
+        shown.output.closed.and_then(|_| self.close())
     }
 }
 

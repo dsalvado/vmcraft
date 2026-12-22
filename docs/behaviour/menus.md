@@ -15,7 +15,7 @@ right. Most items have an icon on the left and a shortcut on the right.
 | Close Tab | Ctrl+W | Done (Ctrl+W) |
 | Connect to Server… | Ctrl+L | Waits on a decision (`host.add`; the API stays local for now) |
 | Export to OVF… | | Planned (M7.6) |
-| Exit | | Done (the window's close) |
+| Exit (with VMs running, asks what happens to them first) | | Done (Quit, the same as closing the window; see "Closing the window" in main-window.md) |
 
 vmcraft also has Import VM Folder and Import OVA or OVF (M7.5) in File.
 
@@ -46,7 +46,7 @@ Virtual Network Editor (done) and Preferences (planned, M9).*
 | Send Ctrl+Alt+Del | | Done |
 | Grab Input (send the keyboard and mouse to the guest) | Ctrl+G | Done (UI.4), Ctrl+G; a click on the screen also does it |
 | SSH ▸ (connect to the guest by SSH) | | Done as Connect now (SSH or RDP) |
-| Snapshot ▸ Take Snapshot…, Revert to Snapshot, Snapshot Manager | Snapshot Manager: Ctrl+M | Take Snapshot (Ctrl+M) and Snapshot Manager (Ctrl+Shift+M) are done; Revert to the current snapshot in one step is not planned yet |
+| Snapshot ▸ Take Snapshot…, Revert to Snapshot, Snapshot Manager | Snapshot Manager: Ctrl+M | Done: Take Snapshot, Revert to Snapshot (the current one, in one step) and Snapshot Manager (Ctrl+M since UI.11) |
 | Capture Screen (save a picture of the guest's screen) | Ctrl+Alt+PrtScn | Done (UI.4), no shortcut: Ctrl+Alt belongs to the console's release keys |
 | Manage ▸ | | See "Manage" below |
 | Install (guest tools)… | | Done (Install Guest Tools) |
@@ -62,8 +62,8 @@ hardware.
 | --- | --- | --- |
 | Start Up Guest | Ctrl+B | Done as Power On (Ctrl+B) |
 | Shut Down Guest | Ctrl+E | Done (Ctrl+E) |
-| Suspend Guest | Ctrl+J | Done as Suspend (Ctrl+Z) |
-| Restart Guest | Ctrl+R | Done as Restart (no shortcut) |
+| Suspend Guest | Ctrl+J | Done as Suspend (Ctrl+J since UI.11; it was Ctrl+Z, which text fields take for Undo) |
+| Restart Guest | Ctrl+R | Done (UI.11, Ctrl+R): through the guest agent. Without one it says so and points to the guest tools or Reset, since the virtual power button only shuts a guest down |
 | Power On | | Done |
 | Power Off | | Done |
 | Suspend | | Done (vmcraft has one Suspend) |
@@ -110,16 +110,16 @@ Snapshot and Snapshot Manager; Rename…, Clone… and Move to Another Host…; 
 Open VM Folder; Mark as Favorite (a check mark), Remove from Library and Delete from
 Disk. Right-clicking a VM also brings its tab to the front, so the menu acts on it.*
 
-## Keyboard shortcuts that differ
+## Keyboard shortcuts for a running VM
 
 | Action | Reference | vmcraft today |
 | --- | --- | --- |
-| Suspend | Ctrl+J | Ctrl+Z |
-| Restart | Ctrl+R | none |
-| Take Snapshot | none | Ctrl+M |
-| Snapshot Manager | Ctrl+M | Ctrl+Shift+M |
 | Pause | Ctrl+Shift+P | Ctrl+Shift+P |
 | Grab Input | Ctrl+G | Ctrl+G |
+| Suspend | Ctrl+J | Ctrl+J |
+| Restart Guest | Ctrl+R | Ctrl+R |
+| Snapshot Manager | Ctrl+M | Ctrl+M |
+| Take Snapshot | none | none |
 
-Matching them is a choice to make; shortcuts are behaviour, not artwork, so either
-way is allowed.
+Shortcuts are behaviour, not artwork. Since UI.11 (22 Dec 2026) these all match, so the
+keys people already know do what they expect.

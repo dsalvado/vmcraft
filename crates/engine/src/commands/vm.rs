@@ -420,12 +420,15 @@ pub fn commands() -> Vec<Command> {
             enabled: always,
             implementation: Implementation::Ready(open_bundle),
         },
-        planned(
-            "vm.restart",
-            "Restart Guest",
-            "Asks the guest OS to restart.",
-            "M2",
-        ),
+        Command {
+            id: "vm.restart",
+            label: "Restart Guest",
+            description: "Asks the guest OS to restart, through its guest agent, so its programs close and its disks are written first. The VM stays on. Reset restarts a guest that can't be asked.",
+            shortcut: Some("Ctrl+R"),
+            params: &[BUNDLE],
+            enabled: when_running,
+            implementation: Implementation::Ready(restart),
+        },
         planned(
             "vm.power-on-connect",
             "Power On and Connect",
@@ -436,7 +439,7 @@ pub fn commands() -> Vec<Command> {
             id: "vm.suspend",
             label: "Suspend",
             description: "Saves the running VM's memory to its bundle and stops it; Power On resumes it where it was.",
-            shortcut: Some("Ctrl+Z"),
+            shortcut: Some("Ctrl+J"),
             params: &[BUNDLE],
             enabled: when_suspendable,
             implementation: Implementation::Ready(suspend),
@@ -1652,6 +1655,34 @@ fn shut_down(engine: &mut Engine, params: &Params) -> Output {
         .running_mut(&id)
         .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
     vm.request_shutdown().map_err(CommandError::failed)?;
+    Ok(json!({"requested": true}))
+}
+
+/// Why a guest without its agent can't be asked to restart.
+const NO_AGENT_TO_RESTART: &str = "The guest can't be asked to restart: its guest agent isn't connected. Install the guest tools, restart from inside the guest, or use Reset, which doesn't ask the guest.";
+
+/// Asks the running VM's guest to restart. QEMU's virtual power button only shuts a
+/// guest down, so this goes through the guest agent.
+fn restart(engine: &mut Engine, params: &Params) -> Output {
+    let id = open(params)?.spec().id;
+    if engine.is_running_elsewhere(&id) {
+        return Err(CommandError::Disabled(ELSEWHERE.into()));
+    }
+    let vm = engine
+        .running_mut(&id)
+        .ok_or_else(|| CommandError::Disabled("The VM is not running.".into()))?;
+    if !vm.status().map_err(CommandError::failed)?.running {
+        return Err(CommandError::Disabled(
+            "The VM is paused: let it run on first.".into(),
+        ));
+    }
+    if !vm.agent_connected().map_err(CommandError::failed)? {
+        return Err(CommandError::Disabled(NO_AGENT_TO_RESTART.into()));
+    }
+    vm.guest_agent(AGENT_WAIT)
+        .map_err(CommandError::failed)?
+        .restart()
+        .map_err(CommandError::failed)?;
     Ok(json!({"requested": true}))
 }
 

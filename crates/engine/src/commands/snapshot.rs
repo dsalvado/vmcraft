@@ -77,7 +77,7 @@ pub fn commands() -> Vec<Command> {
             id: "vm.snapshot",
             label: "Take Snapshot",
             description: "Saves the VM's disks, and a running VM's memory, as they are now: a snapshot you can return to.",
-            shortcut: Some("Ctrl+M"),
+            shortcut: None,
             params: TAKE_PARAMS,
             enabled: here_or_stopped,
             implementation: Implementation::Ready(take),

@@ -56,6 +56,13 @@ pub enum Outcome {
     AddToLibrary {
         bundles: Vec<String>,
     },
+    /// From Settings, closed with changes not applied yet: run each of these in order
+    /// (the command and its arguments), then close.
+    ApplyAll {
+        commands: Vec<(String, Map<String, Value>)>,
+    },
+    /// From the question before the window closes: what happens to the running VMs.
+    CloseWindow(crate::closing::CloseHow),
     /// Closed without doing anything.
     Closed,
 }

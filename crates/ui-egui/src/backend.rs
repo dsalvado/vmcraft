@@ -18,6 +18,12 @@ pub trait Backend {
     /// Where the commands run, for the status bar: "Host agent", "This app".
     fn place(&self) -> String;
 
+    /// Whether running VMs go on after the window closes: they do in the host agent, not
+    /// in an engine of the window's own process.
+    fn vms_outlive_window(&self) -> bool {
+        true
+    }
+
     /// A new connection to the running VM's display (QEMU's D-Bus display), for its
     /// console. Backends without consoles keep the default, which says so.
     #[cfg(target_os = "linux")]

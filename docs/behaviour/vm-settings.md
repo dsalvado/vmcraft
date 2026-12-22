@@ -13,7 +13,9 @@ in white; the dialog, like every dialog, takes the window's theme (square button
 blue selection); the Memory slider spans the pane. Kept different: the panes' groups are
 titled sections with a rule rather than boxes with the title in the frame; the footer
 has Close (changes apply with each pane's Apply) rather than OK, Cancel and Help; the
-tabs are craft's.*
+tabs are craft's. Since UI.11 (22 Dec 2026) Close never drops a change: with some not
+applied it names them and asks Apply, Don't Apply or Keep Editing, and one pane's Apply
+keeps what was typed in the others.*
 
 ## Hardware
 

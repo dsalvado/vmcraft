@@ -86,7 +86,8 @@ fn list(engine: &mut Engine, _params: &Params) -> Output {
             let name = opened
                 .as_ref()
                 .map_or(entry.name.as_str(), |bundle| bundle.spec().name.as_str());
-            let running = engine.is_running(&entry.id) || engine.is_running_elsewhere(&entry.id);
+            let here = engine.is_running(&entry.id);
+            let running = here || engine.is_running_elsewhere(&entry.id);
             json!({
                 "bundle": entry.bundle,
                 "id": entry.id,
@@ -94,6 +95,7 @@ fn list(engine: &mut Engine, _params: &Params) -> Output {
                 "present": opened.is_some(),
                 "template": opened.as_ref().is_some_and(|bundle| bundle.spec().template),
                 "running": running,
+                "running_here": here,
                 "favorite": entry.favorite,
             })
         })

@@ -3,6 +3,7 @@
 pub mod about;
 pub mod app;
 pub mod backend;
+pub mod closing;
 pub mod commands;
 pub mod compat_view;
 #[cfg(target_os = "linux")]

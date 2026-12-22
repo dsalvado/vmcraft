@@ -496,7 +496,7 @@ fn windows_logs_on_by_itself() {
 
     let boot = "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')";
     let (_, before) = try_guest_run(&lab, &vm, boot).unwrap();
-    // A restart from inside Windows (vm.restart isn't built yet).
+    // A restart from inside Windows, as its Start menu does.
     let (code, out) = try_guest_run(&lab, &vm, "shutdown.exe /r /t 5").unwrap();
     assert_eq!(code, 0, "{out}");
     let end = Instant::now() + Duration::from_secs(15 * 60);

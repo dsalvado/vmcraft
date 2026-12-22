@@ -99,7 +99,7 @@ fn exit_codes_tell_mistakes_from_failures() {
     assert_eq!(stopped.status.code(), Some(3));
     assert!(stderr(&stopped).contains("The VM is not running."));
 
-    let planned = vmcraft(dir.path(), &["vm", "restart", &bundle]);
+    let planned = vmcraft(dir.path(), &["vm", "power-on-connect", &bundle]);
     assert_eq!(planned.status.code(), Some(3));
     assert!(stderr(&planned).contains("planned for M2"));
 
@@ -285,7 +285,7 @@ fn commands_go_to_the_host_agent_when_it_runs() {
     let info: Value = serde_json::from_str(&stdout(&info)).unwrap();
     assert_eq!(info["spec"]["machine"]["version"], "9.0");
 
-    let planned = vmcraft(dir.path(), &["vm", "restart", "Remote.vmcraft"]);
+    let planned = vmcraft(dir.path(), &["vm", "power-on-connect", "Remote.vmcraft"]);
     assert_eq!(planned.status.code(), Some(3));
     assert!(stderr(&planned).contains("planned for M2"));
     // A job runs in the agent, which outlives this command.

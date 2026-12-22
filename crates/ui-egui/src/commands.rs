@@ -127,7 +127,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "vm.snapshot-manager",
         "Snapshot Manager",
         "Shows the VM's snapshots, to go back to one, delete it or clone it.",
-        Some("Ctrl+Shift+M"),
+        Some("Ctrl+M"),
         None,
     ),
     (
@@ -673,6 +673,7 @@ impl Commands {
                 | "vm.install-tools"
                 | "vm.pause"
                 | "vm.reset"
+                | "vm.restart"
                     if context.running == Some(false) =>
                 {
                     Some("The VM is not running.")
@@ -876,7 +877,7 @@ mod tests {
             local: false,
         };
         let commands = Commands::new(
-            ["vm.pause", "vm.reset", "vm.power-on-firmware"]
+            ["vm.pause", "vm.reset", "vm.restart", "vm.power-on-firmware"]
                 .into_iter()
                 .map(on_vm)
                 .collect(),
@@ -894,7 +895,7 @@ mod tests {
             suspended: true,
             ..off.clone()
         };
-        for id in ["vm.pause", "vm.reset"] {
+        for id in ["vm.pause", "vm.reset", "vm.restart"] {
             assert_eq!(
                 commands.state(id, &off),
                 Err("The VM is not running.".into())

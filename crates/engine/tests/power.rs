@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use bundle::Bundle;
 use engine::Engine;
-use engine::commands::{Availability, Registry};
+use engine::commands::{Availability, CommandError, Registry};
 use engine::host::Host;
 use engine::launcher::{self, AdapterDevices};
 use serde_json::{Map, Value, json};
@@ -64,7 +64,7 @@ fn pause_freezes_the_vm_and_again_lets_it_run_on() {
     let dir = TempDir::new().unwrap();
     let (registry, mut engine) = engine(&dir);
     let on = vm(&registry, &mut engine, &dir, "bios");
-    for id in ["vm.pause", "vm.reset"] {
+    for id in ["vm.pause", "vm.reset", "vm.restart"] {
         assert!(
             matches!(
                 registry.availability(&engine, id, &on),
@@ -75,9 +75,19 @@ fn pause_freezes_the_vm_and_again_lets_it_run_on() {
     }
     registry.run(&mut engine, "vm.power-on", &on).unwrap();
 
+    // Nothing in this guest answers: Restart says so, and what to do instead.
+    match registry.run(&mut engine, "vm.restart", &on) {
+        Err(CommandError::Disabled(why)) => assert!(why.contains("guest tools"), "{why}"),
+        other => panic!("refused without a guest agent: {other:?}"),
+    }
+
     let paused = registry.run(&mut engine, "vm.pause", &on).unwrap();
     assert_eq!(paused, json!({"paused": true}));
     assert_eq!(state(&registry, &mut engine, &on), "paused");
+    match registry.run(&mut engine, "vm.restart", &on) {
+        Err(CommandError::Disabled(why)) => assert!(why.contains("paused"), "{why}"),
+        other => panic!("refused while paused: {other:?}"),
+    }
     assert_eq!(engine.running_count(), 1, "QEMU keeps the VM in memory");
 
     let resumed = registry.run(&mut engine, "vm.pause", &on).unwrap();

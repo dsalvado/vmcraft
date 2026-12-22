@@ -140,3 +140,15 @@ toolbar closes it.*
 Full screen hides the window's frame, menus and library and shows only the guest,
 with a small bar at the top edge for leaving full screen and the main VM actions.
 *vmcraft: done (`view.full-screen-console`).*
+
+## Closing the window
+
+Closing the window, or File › Exit, while VMs run asks what to do with them: suspend
+them, power them off, or let them run in the background.
+*vmcraft: done (UI.11, 22 Dec 2026). With the host agent the answers are Run in Background
+(the default), Suspend, Shut Down and Cancel; without it the VMs stop with the window, so
+Run in Background isn't offered and the question says why. Shut Down keeps the window open
+until the guests have stopped, then closes it; closing it again meanwhile offers Power
+Off for a guest that doesn't listen. A VM that can't be suspended keeps the window open,
+with the reason. VMs run by another vmcraft process aren't asked about. Kept different:
+closing one VM's tab still leaves the VM running without a question.*

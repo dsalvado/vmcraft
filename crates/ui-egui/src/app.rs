@@ -38,6 +38,7 @@ use serde_json::{Map, Value};
 
 use crate::about::{About, BuildInfo};
 use crate::backend::{Backend, HostClipboard, PathPicker, Pick, PickFor};
+use crate::closing::{CloseHow, Closing};
 use crate::commands::{CommandInfo, Commands, Context};
 use crate::console_view::{ConsoleView, Polled, Scale};
 use crate::device_bar::{self, DeviceBar};
@@ -122,6 +123,8 @@ pub struct VmTab {
     pub name: String,
     /// Running, when known.
     pub running: Option<bool>,
+    /// Running in this backend's engine, not in another vmcraft process.
+    pub here: bool,
     /// The bundle was there when the library was last read.
     pub present: bool,
     /// The preview's sample, not a real VM.
@@ -144,6 +147,7 @@ impl VmTab {
             bundle: "Sample.vmcraft".into(),
             name: "Sample VM".into(),
             running: Some(false),
+            here: false,
             present: true,
             sample: true,
             template: false,
@@ -166,6 +170,7 @@ impl VmTab {
             bundle: text("bundle")?,
             name: text("name")?,
             running: entry.get("running").and_then(Value::as_bool),
+            here: entry.get("running_here").and_then(Value::as_bool) == Some(true),
             present: entry
                 .get("present")
                 .and_then(Value::as_bool)
@@ -280,6 +285,8 @@ pub struct Vmcraft {
     last_screens: Vec<(String, egui::TextureHandle, [u32; 2])>,
     /// The dialog open over the window, if any.
     dialog: Option<Open>,
+    /// Whether the window is on its way to closing, with VMs running.
+    closing: Closing,
     /// The Snapshot Manager comes back when the dialog opened from it finishes.
     back_to_manager: bool,
     /// Whether the Virtual Network Editor comes back once the open dialog closes.
@@ -410,6 +417,7 @@ impl Vmcraft {
             description: None,
             last_screens: Vec::new(),
             dialog: None,
+            closing: Closing::No,
             back_to_manager: false,
             back_to_editor: false,
             network: None,
@@ -892,6 +900,124 @@ impl Vmcraft {
         )));
     }
 
+    /// Opens Settings again as `shown` says (the adapter, the page and the pane), with
+    /// the changes not applied yet in `before`; those `done` names were.
+    fn reopen_settings(
+        &mut self,
+        shown: Option<(Option<String>, usize, Option<crate::settings::Pane>)>,
+        before: Option<&NetworkSettings>,
+        done: &[String],
+    ) {
+        let Some((adapter, page, pane)) = shown else {
+            return;
+        };
+        self.open_settings(adapter, page);
+        if let Some(Open::Settings(settings)) = &mut self.dialog {
+            if let Some(pane) = pane {
+                settings.show_pane(pane);
+            }
+            if let Some(before) = before {
+                settings.keep_edits(before, done);
+            }
+        }
+    }
+
+    /// Whether the window may close now. With VMs running it stays open and asks what
+    /// happens to them first; once answered it closes itself.
+    pub fn close_requested(&mut self) -> bool {
+        if self.closing == Closing::Now {
+            return true;
+        }
+        self.refresh_library();
+        let running = self.running_here();
+        if running.is_empty() {
+            return true;
+        }
+        if self.dialog.is_none() {
+            let names: Vec<String> = running.into_iter().map(|vm| vm.name).collect();
+            self.dialog = Some(Open::Choose(crate::closing::question(
+                &names,
+                self.backend.vms_outlive_window(),
+                matches!(self.closing, Closing::Waiting { .. }),
+            )));
+        }
+        false
+    }
+
+    /// Whether the window is on its way to closing.
+    pub fn closing(&self) -> Closing {
+        self.closing
+    }
+
+    /// The library's VMs that this backend runs.
+    fn running_here(&self) -> Vec<VmTab> {
+        self.library
+            .iter()
+            .filter(|vm| vm.running == Some(true) && vm.here && !vm.sample)
+            .cloned()
+            .collect()
+    }
+
+    /// Does with the running VMs what the user chose, then lets the window close. One
+    /// that refuses (a VM that can't be suspended) keeps it open, with the reason shown.
+    fn close_window(&mut self, how: CloseHow) {
+        let command = match how {
+            CloseHow::Stay => {
+                self.closing = Closing::No;
+                return;
+            }
+            CloseHow::Leave => {
+                self.closing = Closing::Now;
+                return;
+            }
+            CloseHow::Suspend => "vm.suspend",
+            CloseHow::ShutDown => "vm.shut-down",
+            CloseHow::PowerOff => "vm.power-off",
+        };
+        self.refresh_library();
+        let mut all = true;
+        for vm in self.running_here() {
+            let mut arguments = Map::new();
+            arguments.insert("bundle".into(), Value::String(vm.bundle));
+            all &= self.run_with(command, &arguments).is_some();
+        }
+        self.closing = match (all, how) {
+            (false, _) => Closing::No,
+            (true, CloseHow::ShutDown) => {
+                self.notes.push(
+                    "The window closes once the VMs have shut down. Close it again to stop waiting."
+                        .into(),
+                );
+                Closing::Waiting { looked: None }
+            }
+            (true, _) => Closing::Now,
+        };
+    }
+
+    /// Closes the window once the VMs it waits for have stopped and no dialog is open
+    /// (a VM may ask what to do with its disks when it stops).
+    fn keep_closing(&mut self, ctx: &egui::Context) {
+        if let Closing::Waiting { looked } = self.closing {
+            let now = ctx.input(|input| input.time);
+            if looked.is_none_or(|at| now - at >= crate::closing::LOOK_EVERY) {
+                self.refresh_library();
+                self.refresh_status();
+                self.closing = if self.running_here().is_empty() {
+                    Closing::Now
+                } else {
+                    Closing::Waiting { looked: Some(now) }
+                };
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                crate::closing::LOOK_EVERY,
+            ));
+        }
+        if self.closing == Closing::Now && self.dialog.is_none() {
+            use craft::ui::runtime::windows::{WindowAction, WindowHost};
+            WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close);
+        }
+    }
+
     /// Opens Removable Devices over the VM in front, read afresh.
     fn open_devices(&mut self) {
         let Some(target) = self.target() else {
@@ -987,6 +1113,10 @@ impl Vmcraft {
             )),
             _ => None,
         };
+        let before = match &self.dialog {
+            Some(Open::Settings(settings)) => Some(settings.clone()),
+            _ => None,
+        };
         // So does the network editor, on the network it showed; a failed command
         // brings it back as it was, with what was typed.
         let from_editor = std::mem::take(&mut self.back_to_editor);
@@ -1024,11 +1154,12 @@ impl Vmcraft {
                 {
                     self.forget_vm(bundle);
                 }
-                if let Some((adapter, page, pane)) = back_to_settings {
-                    self.open_settings(adapter, page);
-                    if let (Some(pane), Some(Open::Settings(settings))) = (pane, &mut self.dialog) {
-                        settings.show_pane(pane);
-                    }
+                if back_to_settings.is_some() {
+                    let done: Vec<String> = made
+                        .iter()
+                        .map(|_| crate::settings::edit_key(&id, &arguments))
+                        .collect();
+                    self.reopen_settings(back_to_settings, before.as_deref(), &done);
                 } else if back_to_devices {
                     self.open_devices();
                 } else if let Some(select) = back_to_editor {
@@ -1099,6 +1230,21 @@ impl Vmcraft {
                 )));
             }
             (Outcome::AddToLibrary { bundles }, _) => self.add_found(&bundles),
+            (Outcome::ApplyAll { commands }, _) => {
+                let mut done = Vec::new();
+                let count = commands.len();
+                for (id, arguments) in commands {
+                    if self.run_with(&id, &arguments).is_none() {
+                        break;
+                    }
+                    done.push(crate::settings::edit_key(&id, &arguments));
+                }
+                // One was refused: Settings comes back with what is left.
+                if done.len() < count {
+                    self.reopen_settings(back_to_settings, before.as_deref(), &done);
+                }
+            }
+            (Outcome::CloseWindow(how), _) => self.close_window(how),
             (Outcome::DeleteNetwork { name }, _) => {
                 self.back_to_editor = true;
                 self.dialog = Some(Open::Confirm(Confirm::new(
@@ -1120,6 +1266,7 @@ impl Vmcraft {
 
     /// Shows the open dialog and acts on its answer.
     fn dialogs(&mut self, ui: &mut Ui) {
+        self.keep_closing(ui.ctx());
         let answer = match &mut self.dialog {
             None => return,
             Some(Open::Take(dialog)) => dialog.show(ui).map(Ok),

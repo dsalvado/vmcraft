@@ -537,7 +537,7 @@ fn stopped_vms_can_be_checked_but_not_powered_off() {
         registry.availability(&engine, "vm.power-on", &arguments),
         Availability::Enabled
     );
-    for id in ["vm.power-off", "vm.shut-down"] {
+    for id in ["vm.power-off", "vm.shut-down", "vm.restart"] {
         assert_eq!(
             registry.availability(&engine, id, &arguments),
             Availability::Disabled("The VM is not running.".into())

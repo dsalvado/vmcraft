@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use craft::behavior::placement::Defaults;
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::shell::app::{AppSpec, ShellApp, run};
+use craft::ui::shell::embed::CloseDecision;
 use egui::Ui;
 use ui_egui::{BuildInfo, Vmcraft};
 
@@ -27,6 +28,14 @@ impl ShellApp for Desktop {
 
     fn ui(&mut self, ui: &mut Ui) {
         self.0.ui(ui);
+    }
+
+    fn close_requested(&mut self) -> CloseDecision {
+        if self.0.close_requested() {
+            CloseDecision::Close
+        } else {
+            CloseDecision::Hold
+        }
     }
 
     fn output(&mut self, output: FrameOutput) {

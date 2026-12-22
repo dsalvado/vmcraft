@@ -121,6 +121,10 @@ mod unix {
             "this app (VMs stop when it quits; start vmcraft-agent to keep them running)".into()
         }
 
+        fn vms_outlive_window(&self) -> bool {
+            false
+        }
+
         #[cfg(target_os = "linux")]
         fn open_display(&mut self, bundle: &str) -> Result<std::os::unix::net::UnixStream, String> {
             self.engine

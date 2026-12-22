@@ -174,6 +174,15 @@ impl<S: Timed> GuestAgent<S> {
         self.execute("guest-ping", &json!({})).map(|_| ())
     }
 
+    /// Asks the guest OS to restart. The agent answers only a refusal: silence, or a
+    /// closed connection, means the guest is on its way down.
+    pub fn restart(&mut self) -> Result<(), GaError> {
+        match self.execute("guest-shutdown", &json!({"mode": "reboot"})) {
+            Ok(_) | Err(GaError::NoAnswer | GaError::Closed) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The agent's version.
     pub fn info(&mut self) -> Result<AgentInfo, GaError> {
         let reply = self.execute("guest-info", &json!({}))?;
@@ -447,6 +456,30 @@ mod tests {
     fn a_silent_guest_times_out() {
         let error = GuestAgent::sync(Script::new(&[]), SECOND, 1).unwrap_err();
         assert_eq!(error, GaError::NoAnswer);
+    }
+
+    #[test]
+    fn a_restart_takes_silence_as_yes_and_reports_a_refusal() {
+        let mut silent =
+            GuestAgent::sync(Script::new(&[b"\xff{\"return\": 1}\n"]), SECOND, 1).unwrap();
+        assert_eq!(silent.restart(), Ok(()));
+        let sent = String::from_utf8_lossy(&silent.stream.written[1..]).into_owned();
+        assert!(sent.contains("\"guest-shutdown\""), "{sent}");
+        assert!(sent.contains("\"mode\":\"reboot\""), "{sent}");
+
+        let mut refusing = GuestAgent::sync(
+            Script::new(&[
+                b"\xff{\"return\": 1}\n",
+                b"{\"error\": {\"class\": \"GenericError\", \"desc\": \"not allowed\"}}\n",
+            ]),
+            SECOND,
+            1,
+        )
+        .unwrap();
+        assert!(matches!(
+            refusing.restart(),
+            Err(GaError::Command { desc, .. }) if desc == "not allowed"
+        ));
     }
 
     #[test]

@@ -170,8 +170,7 @@ impl NetworkSettings {
                     .enabled(changeable)
                     .show(ui)
             });
-        let changed =
-            form.family != self.options.family || form.variant.trim() != self.options.variant;
+        let changed = self.guest_os_changed();
         let apply = Button::new("Apply")
             .enabled(changeable && changed)
             .show(ui)
@@ -208,8 +207,7 @@ impl NetworkSettings {
             .label("Close the VM's tab after powering off or suspending")
             .enabled(changeable)
             .show(ui);
-        let changed = form.full_screen != self.options.full_screen
-            || form.close_tab != self.options.close_tab;
+        let changed = self.power_changed();
         let apply = Button::new("Apply")
             .enabled(changeable && changed)
             .show(ui)
@@ -275,11 +273,7 @@ impl NetworkSettings {
                         .show(ui)
                 });
         }
-        let saved = &self.options;
-        let changed = form.auto_on != saved.auto_on
-            || (form.auto_on
-                && (form.auto_hours.trim() != saved.auto_hours
-                    || form.auto_keep.trim() != saved.auto_keep));
+        let changed = self.auto_snapshots_changed();
         if Button::new("Apply schedule")
             .enabled(changeable && changed)
             .show(ui)

@@ -122,7 +122,7 @@ fn commands_run_in_the_shared_engine() {
     );
     assert_eq!(
         other
-            .availability("vm.restart", &args(bundle.clone()))
+            .availability("vm.power-on-connect", &args(bundle.clone()))
             .unwrap(),
         Availability::NotImplemented {
             planned: "M2".into()
@@ -234,9 +234,9 @@ fn command_errors_arrive_intact() {
         Err(CommandError::Unknown("vm.explode".into()))
     );
     assert_eq!(
-        client.run("vm.restart", &Map::new()),
+        client.run("vm.power-on-connect", &Map::new()),
         Err(CommandError::NotImplemented {
-            id: "vm.restart".into(),
+            id: "vm.power-on-connect".into(),
             planned: "M2".into()
         })
     );

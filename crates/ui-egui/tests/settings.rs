@@ -639,3 +639,219 @@ fn clicking_the_options_tab_shows_its_page() {
     fixture.click(&options).idle(4);
     assert_eq!(settings(&app).page, ui_egui::settings::OPTIONS);
 }
+
+/// Settings over `app`, drawn and settled.
+fn drawn(app: &Rc<RefCell<Vmcraft>>) -> Fixture {
+    let input = app.borrow_mut().command_input();
+    let shown = Rc::clone(app);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    fixture
+        .commands(input)
+        .room(Vec2::new(1200.0, 1000.0))
+        .idle(30);
+    fixture
+}
+
+fn click(fixture: &mut Fixture, label: &str) {
+    let button = fixture.by_label(label).expect(label);
+    fixture.click(&button).idle(6);
+}
+
+fn edit(app: &Rc<RefCell<Vmcraft>>, change: impl FnOnce(&mut NetworkSettings)) {
+    match app.borrow_mut().dialog() {
+        Some(Open::Settings(settings)) => change(settings),
+        other => panic!("Settings is open, not {other:?}"),
+    }
+}
+
+/// Settings read afresh: what the VM really has.
+fn saved(app: &Rc<RefCell<Vmcraft>>) -> NetworkSettings {
+    app.borrow_mut().fire("vm.settings");
+    settings(app)
+}
+
+#[test]
+fn closing_settings_without_changes_asks_nothing() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    let mut fixture = drawn(&app);
+    click(&mut fixture, "Close");
+    assert!(app.borrow_mut().dialog().is_none());
+}
+
+#[test]
+fn closing_settings_with_changes_asks_and_apply_keeps_them_all() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    edit(&app, |s| {
+        s.memory_text = "3072".into();
+        s.chosen = "quiet".into();
+        s.options_wanted.close_tab = true;
+    });
+    let mut fixture = drawn(&app);
+    click(&mut fixture, "Close");
+    assert!(settings(&app).is_asking());
+    let texts = fixture.texts();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.text.contains("Memory, Network adapter net0 and Power")),
+        "{texts:?}"
+    );
+
+    // Keep Editing goes back to them.
+    click(&mut fixture, "Keep Editing");
+    let back = settings(&app);
+    assert!(!back.is_asking());
+    assert_eq!(back.memory_text, "3072");
+
+    click(&mut fixture, "Close");
+    click(&mut fixture, "Apply");
+    assert!(app.borrow_mut().dialog().is_none(), "applied and closed");
+    let now = saved(&app);
+    assert_eq!(now.memory_text, "3072");
+    assert_eq!(now.chosen, "quiet");
+    assert!(now.options.close_tab);
+}
+
+#[test]
+fn changes_not_wanted_are_dropped_only_when_said_so() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    let before = settings(&app).memory_text;
+    edit(&app, |s| s.memory_text = "3072".into());
+    let mut fixture = drawn(&app);
+    click(&mut fixture, "Close");
+    click(&mut fixture, "Don't Apply");
+    assert!(app.borrow_mut().dialog().is_none());
+    assert_eq!(saved(&app).memory_text, before);
+}
+
+#[test]
+fn a_change_that_cant_be_applied_brings_its_pane_back() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    edit(&app, |s| {
+        s.memory_text = "3072".into();
+        s.options_wanted.auto_on = true;
+        s.options_wanted.auto_hours = "often".into();
+    });
+    let mut fixture = drawn(&app);
+    click(&mut fixture, "Close");
+    click(&mut fixture, "Apply");
+    let back = settings(&app);
+    assert!(!back.is_asking());
+    assert_eq!(back.pane(), Some(Pane::Snapshots));
+    assert_eq!(back.memory_text, "3072", "nothing typed is lost");
+    assert_eq!(back.options_wanted.auto_hours, "often");
+}
+
+#[test]
+fn what_the_backend_refuses_stays_typed_and_the_rest_is_applied() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    edit(&app, |s| {
+        s.memory_text = "3072".into();
+        s.cdrom_path = String::new();
+        s.share_path = "/no/such/folder".into();
+        s.options_wanted.close_tab = true;
+    });
+    let answer = match app.borrow_mut().dialog() {
+        Some(Open::Settings(settings)) => settings.apply_all(),
+        other => panic!("{other:?}"),
+    };
+    app.borrow_mut().answer_dialog(answer);
+    let back = settings(&app);
+    assert_eq!(back.share_path, "/no/such/folder");
+    assert_eq!(back.edits().len(), 1, "{:?}", back.edits());
+    assert!(back.options.close_tab, "applied before the refusal");
+}
+
+/// Each pane has its own Apply, and Settings is read afresh after it: what was typed in
+/// the other panes stays.
+#[test]
+fn one_panes_apply_keeps_the_other_panes_changes() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    act(
+        &app,
+        |s| {
+            s.memory_text = "3072".into();
+            s.cpus_text = "1".into();
+            s.options_wanted.full_screen = true;
+        },
+        NetworkSettings::set_memory,
+    );
+    let back = settings(&app);
+    assert_eq!(back.memory_text, "3072");
+    assert_eq!(back.cpus_text, "1");
+    assert!(back.options_wanted.full_screen && !back.options.full_screen);
+    let left: Vec<String> = back.edits().into_iter().map(|e| e.what).collect();
+    assert_eq!(left, ["Processors", "Power"]);
+}
+
+#[test]
+fn a_network_picked_for_one_adapter_stays_while_another_is_shown() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    act(
+        &app,
+        |s| {
+            s.start_adding();
+            s.add.kind = "nic".into();
+        },
+        NetworkSettings::add_device,
+    );
+    show_pane(&app, Pane::Adapter(0));
+    edit(&app, |s| s.chosen = "quiet".into());
+    show_pane(&app, Pane::Adapter(1));
+    assert_eq!(settings(&app).chosen, "nat");
+    show_pane(&app, Pane::Adapter(0));
+    assert_eq!(settings(&app).chosen, "quiet");
+    show_pane(&app, Pane::Adapter(1));
+    let answer = match app.borrow_mut().dialog() {
+        Some(Open::Settings(settings)) => settings.apply_all(),
+        other => panic!("{other:?}"),
+    };
+    app.borrow_mut().answer_dialog(answer);
+    let attached: Vec<String> = saved(&app)
+        .adapters
+        .iter()
+        .map(|a| a.attached.clone())
+        .collect();
+    assert_eq!(attached, ["quiet", "nat"]);
+}
+
+/// Enter answers the question with its default button, as in every other dialog, also
+/// when Settings was closed from a field being typed in.
+#[test]
+fn enter_applies_the_changes_when_settings_asks() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.settings");
+    let mut fixture = drawn(&app);
+    let field = fixture.by_label("Memory (MiB)").expect("the memory field");
+    fixture.click(&field).idle(4);
+    edit(&app, |s| s.memory_text = "3072".into());
+    click(&mut fixture, "Close");
+    assert!(settings(&app).is_asking());
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    fixture.frame(vec![enter(true)]);
+    fixture.frame(vec![enter(false)]);
+    fixture.idle(6);
+    assert!(app.borrow_mut().dialog().is_none(), "answered");
+    assert_eq!(saved(&app).memory_text, "3072");
+}
