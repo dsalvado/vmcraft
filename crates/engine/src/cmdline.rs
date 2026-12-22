@@ -1238,6 +1238,9 @@ fn network(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
                 })?;
                 args.push("-netdev");
                 args.push(format!("tap,id={id},fd={fd}{}", tap_speed(launch)));
+                if let Some(object) = device.as_object_mut() {
+                    object.insert("netdev".into(), json!(id));
+                }
             }
             NetworkAttachment::HostOnly { .. } | NetworkAttachment::NatNetwork { .. } => {
                 // The adapter's own tap, made by the network helper on the network's
@@ -2654,6 +2657,10 @@ mod tests {
             .map(|s| s.into_string().unwrap())
             .collect();
         assert!(args.contains(&"tap,id=net0,fd=7".to_owned()), "{args:?}");
+        // The adapter is joined to its macvtap, not left with no peer.
+        let devices = json_values(&args, "-device");
+        let nic = devices.iter().find(|d| d["id"] == "net0").unwrap();
+        assert_eq!(nic["netdev"], "net0", "{nic}");
         launch.vhost_net = true;
         let args: Vec<String> = qemu_args(&launch)
             .unwrap()
