@@ -43,6 +43,9 @@ use crate::dialogs::Outcome;
 /// The width of the band over each wizard page that holds its title and step.
 const WIZARD_BAND: f32 = 540.0;
 
+/// Each sharing card's width: two side by side across the band.
+const CARD_WIDTH: f32 = 236.0;
+
 /// The longest text kept from the backend.
 const MAX_TEXT: usize = 500;
 /// The most machine versions the Compatibility choice lists.
@@ -283,6 +286,116 @@ pub struct NewVmForm {
     can_browse: bool,
     /// Browse was pressed: what the window is asked to pick.
     browse: Option<(PickFor, &'static str, Pick)>,
+    /// How the VM shares this computer: `regular` or `isolated` (M8.11).
+    pub sharing: String,
+    /// What Isolated gives a VM of these processors and memory here, from
+    /// `host.isolation-fit`, and for which (processors, memory) it was asked.
+    pub fit: Option<IsolationFit>,
+    fit_for: Option<(u64, u64)>,
+}
+
+/// One isolation setting in the wizard's preview: given (or a note), or not here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FitRow {
+    pub item: String,
+    /// `ok`, `note`, `off` or `blocks`.
+    pub state: String,
+    pub detail: String,
+}
+
+impl FitRow {
+    /// Whether the VM gets the setting here.
+    pub fn given(&self) -> bool {
+        matches!(self.state.as_str(), "ok" | "note")
+    }
+}
+
+/// What Isolated gives a new VM on this computer (`host.isolation-fit`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IsolationFit {
+    /// `isolated`, `partially-isolated` or `regular` (nothing can be given here).
+    pub preset: String,
+    pub label: String,
+    pub rows: Vec<FitRow>,
+    pub cores_total: u64,
+    pub cores_vm: u64,
+    pub emulator_core: bool,
+    pub cores_left: u64,
+    /// The backend couldn't say.
+    pub error: Option<String>,
+}
+
+impl IsolationFit {
+    fn from_json(answer: &Value) -> Self {
+        let text = |value: &Value, key: &str| -> String {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .chars()
+                .take(MAX_TEXT)
+                .collect()
+        };
+        let number = |key: &str| answer.get(key).and_then(Value::as_u64).unwrap_or(0);
+        Self {
+            preset: text(answer, "preset"),
+            label: text(answer, "label"),
+            rows: answer
+                .get("rows")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .take(16)
+                        .map(|row| FitRow {
+                            item: text(row, "item"),
+                            state: text(row, "state"),
+                            detail: text(row, "detail"),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            cores_total: number("cores_total").min(4096),
+            cores_vm: number("cores_vm").min(4096),
+            emulator_core: answer.get("emulator_core").and_then(Value::as_bool) == Some(true),
+            cores_left: number("cores_left").min(4096),
+            error: None,
+        }
+    }
+
+    /// Whether this computer lacks some of Isolated's settings.
+    pub fn partial(&self) -> bool {
+        self.preset != "isolated"
+    }
+
+    /// The cores the VM would hold, QEMU's included.
+    fn held(&self) -> u64 {
+        self.cores_vm + u64::from(self.emulator_core)
+    }
+
+    /// What Isolated costs here, for its card.
+    pub fn cost(&self) -> String {
+        if self.cores_vm > 0 {
+            format!(
+                "Holds {} of this computer's {} cores and all its memory while it runs, used or not; other isolated VMs wait for what's left.",
+                self.held(),
+                self.cores_total
+            )
+        } else {
+            "Holds all its memory while it runs, used or not.".to_owned()
+        }
+    }
+
+    /// What remains for the rest of the computer, under the core bar.
+    pub fn remain(&self) -> String {
+        if self.cores_vm > 0 {
+            format!(
+                "{} of {} cores remain for this computer and other VMs",
+                self.cores_left, self.cores_total
+            )
+        } else {
+            format!("All {} cores stay shared", self.cores_total)
+        }
+    }
 }
 
 /// What the Browse button of the image field picks: an installer ISO.
@@ -422,6 +535,9 @@ impl NewVmForm {
             open: true,
             can_browse: false,
             browse: None,
+            sharing: "regular".into(),
+            fit: None,
+            fit_for: None,
         }
     }
 
@@ -593,7 +709,12 @@ impl NewVmForm {
     /// Why page `page` can't be left yet, if it can't.
     pub fn check(&self, page: Page) -> Result<(), String> {
         match page {
-            Page::Kind => Ok(()),
+            Page::Kind => match &self.fit {
+                Some(fit) if self.isolated() && fit.error.is_none() && fit.preset == "regular" => {
+                    Err("This computer can give an isolated VM none of its settings: choose Regular.".into())
+                }
+                _ => Ok(()),
+            },
             Page::System => match self.chosen() {
                 Some(os) if os.tpm && !self.swtpm => Err(format!(
                     "{} needs a TPM, which needs swtpm: install it with craft-launcher.",
@@ -735,6 +856,11 @@ impl NewVmForm {
                 }
             }
         }
+        if self.isolated() {
+            arguments.insert("isolation".into(), json!("isolated"));
+            // What this computer can never give is dropped, as the first page showed.
+            arguments.insert("partial".into(), json!(true));
+        }
         Ok(Outcome::Run {
             id: "vm.create".into(),
             arguments,
@@ -824,6 +950,9 @@ impl NewVmForm {
             },
             if self.tpm { ", a TPM" } else { "" }
         ));
+        if self.isolated() {
+            lines.push(self.isolation_summary());
+        }
         if let Some(version) = self.older_machine() {
             lines.push(format!(
                 "Machine version {version}: the VM starts on QEMU {version} and newer."
@@ -843,6 +972,16 @@ impl NewVmForm {
 
     /// The backend's answer to the form's request `id`.
     pub fn answer(&mut self, id: &str, answer: Result<Value, String>) {
+        if id == "host.isolation-fit" {
+            self.fit = Some(match answer {
+                Ok(answer) => IsolationFit::from_json(&answer),
+                Err(why) => IsolationFit {
+                    error: Some(why.chars().take(MAX_TEXT).collect()),
+                    ..IsolationFit::default()
+                },
+            });
+            return;
+        }
         let answer = match answer {
             Ok(answer) => answer,
             Err(why) => {
@@ -892,6 +1031,59 @@ impl NewVmForm {
         self.request = Some((id.to_owned(), arguments));
     }
 
+    /// Whether Isolated is chosen.
+    pub fn isolated(&self) -> bool {
+        self.sharing == "isolated"
+    }
+
+    /// The processors and memory typed, when both are whole numbers.
+    fn sized(&self) -> Option<(u64, u64)> {
+        let cpus = self.cpus.trim().parse::<u64>().ok()?;
+        let memory = self.memory_mib.trim().parse::<u64>().ok()?;
+        Some((cpus, memory))
+    }
+
+    /// Asks what Isolated gives a VM of the size typed, when it isn't known yet.
+    fn ask_fit(&mut self) {
+        if !self.isolated() || self.request.is_some() {
+            return;
+        }
+        let Some(size) = self.sized() else {
+            return;
+        };
+        if self.fit_for == Some(size) {
+            return;
+        }
+        self.fit_for = Some(size);
+        let mut arguments = Map::new();
+        arguments.insert("cpus".into(), json!(size.0));
+        arguments.insert("memory-mib".into(), json!(size.1));
+        self.request = Some(("host.isolation-fit".to_owned(), arguments));
+    }
+
+    /// The Summary page's line about isolation.
+    pub fn isolation_summary(&self) -> String {
+        match &self.fit {
+            Some(fit) if fit.error.is_none() && fit.partial() => {
+                let lacking: Vec<String> = fit
+                    .rows
+                    .iter()
+                    .filter(|row| !row.given())
+                    .map(|row| row.item.to_lowercase())
+                    .collect();
+                if fit.preset == "regular" {
+                    "Isolated, but this computer can give it none of the settings: it runs as Regular.".to_owned()
+                } else {
+                    format!(
+                        "Partially isolated: everything but {}, which this computer can't give.",
+                        lacking.join(", ")
+                    )
+                }
+            }
+            _ => "Isolated: cores and memory of its own while it runs.".to_owned(),
+        }
+    }
+
     /// Whether the chosen OS's image is to be downloaded, and should be watched.
     fn watching(&self) -> bool {
         self.page == Page::Source
@@ -901,6 +1093,7 @@ impl NewVmForm {
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Option<Result<Outcome, String>> {
+        self.ask_fit();
         // While an image downloads, read its progress every second.
         if self.watching() && self.request.is_none() {
             let now = ui.input(|i| i.time);
@@ -998,6 +1191,91 @@ impl NewVmForm {
         });
         for note in self.host_notes() {
             Text::new(note).shade(Shade::Faint).show(ui);
+        }
+        self.sharing_part(ui);
+    }
+
+    /// Regular or Isolated, as two cards with what each gains and costs, and what this
+    /// computer gives an isolated VM (M8.11).
+    fn sharing_part(&mut self, ui: &mut Ui) {
+        crate::look::section(ui, "How it shares this computer");
+        let fit = self.fit.clone();
+        let partially = fit
+            .as_ref()
+            .is_some_and(|fit| fit.error.is_none() && fit.partial());
+        let isolated = self.isolated();
+        let cost = fit.as_ref().filter(|fit| fit.error.is_none()).map_or_else(
+            || "Holds its cores and all its memory while it runs, used or not.".to_owned(),
+            IsolationFit::cost,
+        );
+        RadioGroup::new("How it shares this computer", Bind::bound(&mut self.sharing)).show(
+            ui,
+            |ui, _| {
+                ui.horizontal_top(|ui| {
+                    card(ui, !isolated, |ui| {
+                        Radio::new("regular".to_owned()).label("Regular").show(ui);
+                        Text::new("Shares processors and memory with other VMs and this computer's programs.")
+                            .show(ui);
+                        gains_costs(
+                            ui,
+                            "Starts anywhere, any time. Unused memory goes back to the computer. Suspend and move work as usual.",
+                            "A busy neighbour can slow it, now and then.",
+                        );
+                    });
+                    card(ui, isolated, |ui| {
+                        Radio::new("isolated".to_owned())
+                            .label(if partially {
+                                "Isolated (partially, here)"
+                            } else {
+                                "Isolated"
+                            })
+                            .show(ui);
+                        Text::new("Cores and memory of its own, so busy neighbours can't slow it.")
+                            .show(ui);
+                        gains_costs(
+                            ui,
+                            "Steady speed for timing-sensitive work: audio, trading, tests, real-time.",
+                            &cost,
+                        );
+                    });
+                });
+            },
+        );
+        if !self.isolated() {
+            return;
+        }
+        let Some(fit) = fit else {
+            Text::new("Asking what this computer gives it…")
+                .shade(Shade::Muted)
+                .show(ui);
+            return;
+        };
+        if let Some(why) = &fit.error {
+            Text::new(format!(
+                "This computer couldn't say what it gives an isolated VM: {why}"
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+            return;
+        }
+        Text::new("What this computer gives it")
+            .role(TypeRole::Label)
+            .show(ui);
+        ui.horizontal_wrapped(|ui| {
+            for row in &fit.rows {
+                chip(ui, row);
+            }
+        });
+        for row in fit.rows.iter().filter(|row| !row.given()) {
+            Text::new(format!("{}: {}", row.item, row.detail))
+                .shade(Shade::Faint)
+                .show(ui);
+        }
+        if fit.cores_total > 0 {
+            Text::new(format!("Cores while it runs: {}", fit.remain()))
+                .role(TypeRole::Label)
+                .show(ui);
+            core_bar(ui, &fit);
         }
     }
 
@@ -1337,6 +1615,89 @@ impl NewVmForm {
             Text::new(line).show(ui);
         }
     }
+}
+
+/// One of the sharing cards: a white panel, outlined in blue when chosen.
+fn card(ui: &mut Ui, chosen: bool, add: impl FnOnce(&mut Ui)) {
+    let (fill, stroke) = if chosen {
+        (
+            egui::Color32::from_rgb(0xee, 0xf4, 0xfc),
+            egui::Stroke::new(2.0, egui::Color32::from_rgb(0x0a, 0x64, 0xc8)),
+        )
+    } else {
+        (
+            egui::Color32::WHITE,
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(0xd9, 0xd9, 0xd9)),
+        )
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(2.0)
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(CARD_WIDTH);
+            ui.vertical(add);
+        });
+}
+
+/// A card's Gains and Costs.
+fn gains_costs(ui: &mut Ui, gains: &str, costs: &str) {
+    Text::new("Gains").role(TypeRole::Label).show(ui);
+    Text::new(gains.to_owned()).shade(Shade::Muted).show(ui);
+    Text::new("Costs").role(TypeRole::Label).show(ui);
+    Text::new(costs.to_owned()).shade(Shade::Muted).show(ui);
+}
+
+/// A setting as a chip: ✓ given, – not here.
+fn chip(ui: &mut Ui, row: &FitRow) {
+    let (mark, fill, ink, edge) = if row.given() {
+        (
+            "✓",
+            (0xec, 0xf6, 0xee),
+            (0x1f, 0x6b, 0x30),
+            (0xc6, 0xe2, 0xcc),
+        )
+    } else {
+        (
+            "–",
+            (0xf3, 0xf3, 0xf3),
+            (0x6a, 0x6a, 0x6a),
+            (0xdd, 0xdd, 0xdd),
+        )
+    };
+    let rgb = |(r, g, b): (u8, u8, u8)| egui::Color32::from_rgb(r, g, b);
+    egui::Frame::new()
+        .fill(rgb(fill))
+        .stroke(egui::Stroke::new(1.0, rgb(edge)))
+        .corner_radius(2.0)
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(format!("{mark} {}", row.item)).color(rgb(ink)));
+        });
+}
+
+/// The computer's cores: the VM's in blue, QEMU's lighter, the rest grey.
+fn core_bar(ui: &mut Ui, fit: &IsolationFit) {
+    let total = usize::try_from(fit.cores_total.min(256)).unwrap_or(0);
+    let vm = usize::try_from(fit.cores_vm).unwrap_or(0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        for at in 0..total {
+            let color = if at < vm {
+                egui::Color32::from_rgb(0x0a, 0x64, 0xc8)
+            } else if at == vm && fit.emulator_core {
+                egui::Color32::from_rgb(0x7f, 0xa9, 0xdc)
+            } else {
+                egui::Color32::from_rgb(0xd9, 0xd9, 0xd9)
+            };
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 12.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 2.0, color);
+        }
+    });
+    Text::new("Blue: this VM · light blue: QEMU's own work · grey: this computer and other VMs")
+        .shade(Shade::Faint)
+        .show(ui);
 }
 
 #[cfg(test)]

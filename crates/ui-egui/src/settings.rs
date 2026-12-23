@@ -40,11 +40,14 @@ mod edits;
 mod memory;
 mod options;
 mod processors;
+mod resources;
+
 pub use devices::{AddForm, DiskRow};
 pub use edits::{Edit, edit_key};
 pub use memory::MemoryGuide;
 pub use options::OptionsForm;
 pub use processors::CpuExtras;
+pub use resources::{IsolationForm, IsolationHost, held_words};
 
 /// The longest text kept from a backend answer.
 const MAX_TEXT: usize = 300;
@@ -177,6 +180,8 @@ pub enum Pane {
     Power,
     Snapshots,
     Isolation,
+    /// Regular or Isolated, and each isolated setting (M8.11).
+    ResourceIsolation,
     GuestTools,
     Autologin,
     Encryption,
@@ -335,6 +340,15 @@ pub struct NetworkSettings {
     pub add: AddForm,
     /// Browse was pressed: for a folder to share, or a disc image.
     browse: Option<crate::backend::PickFor>,
+    /// The VM's isolation as it has it and as the Resource isolation pane says, its
+    /// preset's name, what it holds while it runs, and what this computer has (M8.11).
+    isolation: IsolationForm,
+    pub isolation_wanted: IsolationForm,
+    isolation_label: String,
+    isolation_held: Option<String>,
+    isolation_host: IsolationHost,
+    /// The memory typed to let isolated VMs set aside in huge pages, in MiB.
+    pub allowance_text: String,
     /// Closed with changes not applied: the question about them shows instead.
     asking: bool,
     open: bool,
@@ -740,6 +754,21 @@ impl NetworkSettings {
             drive_at: 0,
             disk_at: 0,
             asking: false,
+            isolation: IsolationForm::read(&info),
+            isolation_wanted: IsolationForm::read(&info),
+            isolation_label: info
+                .get("isolation_label")
+                .and_then(Value::as_str)
+                .unwrap_or("Regular")
+                .chars()
+                .take(MAX_TEXT)
+                .collect(),
+            isolation_held: info
+                .get("isolation_held")
+                .filter(|held| !held.is_null())
+                .and_then(held_words),
+            isolation_host: IsolationHost::default(),
+            allowance_text: String::new(),
             memory_mib: spec.pointer("/memory_mib").and_then(Value::as_u64),
             memory_text: spec
                 .pointer("/memory_mib")
@@ -849,6 +878,10 @@ impl NetworkSettings {
                     } else {
                         "Isolated"
                     }),
+                ),
+                (
+                    Pane::ResourceIsolation,
+                    Entry::new("gauge", "Resource isolation").value(self.isolation_value()),
                 ),
                 (
                     Pane::GuestTools,
@@ -1995,6 +2028,7 @@ impl NetworkSettings {
             Pane::Power => self.power_section(ui),
             Pane::Snapshots => self.snapshots_section(ui),
             Pane::Isolation => self.isolation_section(ui),
+            Pane::ResourceIsolation => self.resources_section(ui),
             Pane::GuestTools => self.guest_tools_section(ui),
             Pane::Autologin => self.autologin_section(ui),
             Pane::Encryption => self.encryption_section(ui, changeable),

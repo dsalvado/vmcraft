@@ -269,3 +269,36 @@ fn disk_limits_and_sr_iov_are_set_on_their_devices() {
     ));
     assert!(why.contains("bridged"), "{why}");
 }
+
+#[test]
+fn the_new_vm_wizard_s_preview_says_what_isolated_gives_here() {
+    let mut lab = Lab::new(2);
+    let fit = lab
+        .run("host.isolation-fit", json!({"cpus": 2, "memory-mib": 512}))
+        .unwrap();
+    assert_eq!(fit["preset"], "partially-isolated");
+    assert_eq!(fit["label"], "Partially isolated");
+    assert_eq!(
+        (
+            &fit["cores_total"],
+            &fit["cores_vm"],
+            &fit["emulator_core"],
+            &fit["cores_left"]
+        ),
+        (&json!(4), &json!(1), &json!(true), &json!(2))
+    );
+    let rows = fit["rows"].as_array().unwrap();
+    let state = |item: &str| {
+        rows.iter()
+            .find(|row| row["item"] == item)
+            .map(|row| row["state"].clone())
+            .unwrap()
+    };
+    assert_eq!(state("Dedicated cores"), "ok");
+    assert_eq!(state("Cache and memory bandwidth"), "off");
+    assert_eq!(fit["dropped"], json!(["Cache and memory bandwidth"]));
+    // More processors than cores: none can be dedicated, and the rest stays.
+    let fit = lab.run("host.isolation-fit", json!({"cpus": 8})).unwrap();
+    assert_eq!(fit["cores_vm"], 0);
+    assert_eq!(fit["cores_left"], 4);
+}

@@ -183,3 +183,41 @@ fn other_hosts_than_linux_block_dedicated_cores() {
     );
     assert_eq!(state_of(&rows, CORES), State::Blocks);
 }
+
+#[test]
+fn the_wizard_s_preview_on_a_laptop_is_partially_isolated() {
+    let preview = preview(&laptop(), true, &spec(2, json!({})));
+    assert_eq!(preview.preset, "partially-isolated");
+    assert_eq!(preview.label, "Partially isolated");
+    assert_eq!(preview.dropped, [CACHE]);
+    assert_eq!(
+        (preview.cores_total, preview.cores_vm, preview.emulator_core),
+        (4, 1, true)
+    );
+    assert_eq!(preview.cores_left, 2);
+    assert_eq!(state_of(&preview.rows, CORES), State::Ok);
+    let cache = preview.rows.iter().find(|row| row.item == CACHE).unwrap();
+    assert_eq!(cache.state, State::Off, "dropped, so the VM goes without");
+    assert!(!cache.detail.is_empty());
+}
+
+#[test]
+fn the_wizard_s_preview_for_8_cpus_holds_no_cores() {
+    let preview = preview(&laptop(), true, &spec(8, json!({})));
+    assert_eq!(preview.preset, "partially-isolated", "huge pages stay");
+    assert_eq!(state_of(&preview.rows, CORES), State::Off);
+    assert_eq!((preview.cores_vm, preview.cores_left), (0, 4));
+}
+
+#[test]
+fn the_wizard_s_preview_off_linux_holds_no_cores_and_blocks_nothing() {
+    let mut report = laptop();
+    report.huge_pages.clear();
+    let preview = preview(&report, false, &spec(2, json!({})));
+    assert_eq!(preview.cores_vm, 0);
+    assert!(
+        preview.rows.iter().all(|row| row.state != State::Blocks),
+        "{:?}",
+        preview.rows
+    );
+}

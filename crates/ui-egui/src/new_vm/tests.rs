@@ -313,3 +313,67 @@ fn custom_can_make_a_vm_for_an_older_qemu() {
     // An older host's form, or one that lists nothing, sends nothing either.
     assert!(self::form().machine_versions.is_empty());
 }
+
+#[test]
+fn isolated_asks_what_this_computer_gives_and_makes_it_partially() {
+    let mut form = form();
+    assert!(!form.isolated(), "Regular by default");
+    form.ask_fit();
+    assert!(form.take_request().is_none(), "nothing asked for Regular");
+    form.sharing = "isolated".into();
+    form.ask_fit();
+    let (id, asked) = form.take_request().unwrap();
+    assert_eq!(id, "host.isolation-fit");
+    assert_eq!(asked["cpus"], 2);
+    form.ask_fit();
+    assert!(form.take_request().is_none(), "asked once per size");
+    form.answer(
+        "host.isolation-fit",
+        Ok(json!({
+            "preset": "partially-isolated", "label": "Partially isolated",
+            "rows": [
+                {"item": "Dedicated cores", "state": "ok", "detail": "2 of 4."},
+                {"item": "Cache and memory bandwidth", "state": "off", "detail": "Not here."},
+            ],
+            "cores_total": 4, "cores_vm": 1, "emulator_core": true, "cores_left": 2,
+        })),
+    );
+    let fit = form.fit.clone().unwrap();
+    assert!(fit.partial());
+    assert_eq!(
+        fit.remain(),
+        "2 of 4 cores remain for this computer and other VMs"
+    );
+    assert!(
+        fit.cost().contains("Holds 2 of this computer's 4 cores"),
+        "{}",
+        fit.cost()
+    );
+    assert_eq!(
+        form.isolation_summary(),
+        "Partially isolated: everything but cache and memory bandwidth, which this computer can't give."
+    );
+    // A new size asks again.
+    form.cpus = "4".into();
+    form.ask_fit();
+    assert_eq!(form.take_request().unwrap().1["cpus"], 4);
+
+    form.name = "Mine".into();
+    form.choose("");
+    let made = arguments(&form);
+    assert_eq!(made["isolation"], "isolated");
+    assert_eq!(made["partial"], true);
+}
+
+#[test]
+fn isolated_can_t_go_on_where_nothing_can_be_given() {
+    let mut form = form();
+    form.sharing = "isolated".into();
+    form.answer(
+        "host.isolation-fit",
+        Ok(json!({"preset": "regular", "rows": []})),
+    );
+    assert!(form.go_next().is_err());
+    form.sharing = "regular".into();
+    assert!(form.go_next().is_ok());
+}

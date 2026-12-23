@@ -548,6 +548,23 @@ and SR-IOV (off without virtual functions; the bridged network otherwise).
   (`RunningVm::hold`, `cpu_group`, `has_cache_group`, or the ledger for a VM another
   process runs).
 
+## Isolation interface (M8.11)
+
+- `host.isolation-fit` (read-only, `cpus` and `memory-mib`) fits the Isolated preset to
+  this host for a VM of that size, before it exists (`check::preview`: the rows of what
+  it keeps, those dropped as off with why, the preset it ends as, and the cores its
+  processors and QEMU's threads would hold of the host's).
+- `new_vm`: the first page's `sharing` (regular or isolated) as two cards; Isolated
+  asks `host.isolation-fit` through the form's request slot again whenever the
+  processors or memory change, and `vm.create` gets `isolation` with `partial`.
+- `settings::resources`: the Resource isolation pane (`Pane::ResourceIsolation`), an
+  `IsolationForm` read from `vm.info` (a Regular VM shows its saved settings, or the
+  preset's less what `host.isolation` says the host lacks), applied with one
+  `vm.isolation` call and listed among Settings' unapplied changes.
+- `hardware::details`: the Isolation line (`isolation_line`) and, while the VM runs,
+  Holds (`settings::held_words` over `vm.info`'s `isolation_held`); the VM page's link
+  opens Settings at the pane.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

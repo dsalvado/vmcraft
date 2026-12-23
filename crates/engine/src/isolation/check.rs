@@ -253,6 +253,91 @@ pub fn partial(report: &Report, linux: bool, spec: &VmSpec) -> (Isolation, Vec<&
     (spec.isolation, dropped)
 }
 
+/// What the Isolated preset would give a VM like `spec` on this host, for the New VM
+/// wizard: one row per setting (those it keeps as checked, those dropped with why, as
+/// Off), what was dropped, and the cores it would hold.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Preview {
+    /// `isolated`, `partially-isolated`, or `regular` when nothing can be given here.
+    pub preset: &'static str,
+    pub label: &'static str,
+    pub rows: Vec<Row>,
+    pub dropped: Vec<&'static str>,
+    /// This host's cores.
+    pub cores_total: usize,
+    /// The cores its virtual CPUs would hold, and whether one more is QEMU's.
+    pub cores_vm: usize,
+    pub emulator_core: bool,
+    /// The cores left for the host and other VMs.
+    pub cores_left: usize,
+}
+
+/// The Isolated preset fitted to this host for a VM like `spec` (its processors and
+/// memory), around no running VM.
+pub fn preview(report: &Report, linux: bool, spec: &VmSpec) -> Preview {
+    let mut wanted = spec.clone();
+    wanted.isolation = Isolation::isolated();
+    let asked = rows(report, linux, &wanted, &[]);
+    let (kept, dropped) = partial(report, linux, &wanted);
+    let fitted = VmSpec {
+        isolation: kept,
+        ..wanted
+    };
+    let mut shown = Vec::new();
+    for item in [CORES, NUMA, PAGES, CACHE] {
+        let kept_row = rows(report, linux, &fitted, &[])
+            .into_iter()
+            .find(|row| row.item == item);
+        let row = kept_row.or_else(|| {
+            asked
+                .iter()
+                .find(|row| row.item == item)
+                .map(|row| Row::new(item, State::Off, row.detail.clone()))
+        });
+        shown.extend(row);
+    }
+    if dropped.contains(&EMULATOR) {
+        let why = asked
+            .iter()
+            .find(|row| row.item == CORES)
+            .map_or_else(String::new, |row| row.detail.clone());
+        shown.push(Row::new(
+            EMULATOR,
+            State::Off,
+            format!("QEMU's threads share its cores instead: {why}"),
+        ));
+    }
+    let hold = if fitted.isolation.dedicated_cores {
+        place_unchecked(report, &fitted, &[]).ok().flatten()
+    } else {
+        None
+    };
+    let cores_vm = hold.as_ref().map_or(0, |hold| hold.cores.len());
+    let emulator_core = hold.as_ref().is_some_and(|hold| hold.emulator.is_some());
+    let cores_total = report.cores.len();
+    let preset = if fitted.isolation.reserves() {
+        fitted.isolation.preset()
+    } else {
+        spec::Preset::Regular
+    };
+    let preset = match preset {
+        spec::Preset::Custom => spec::Preset::Partial,
+        other => other,
+    };
+    Preview {
+        preset: preset.as_str(),
+        label: preset.label(),
+        rows: shown,
+        dropped,
+        cores_total,
+        cores_vm,
+        emulator_core,
+        cores_left: cores_total
+            .saturating_sub(cores_vm)
+            .saturating_sub(usize::from(emulator_core)),
+    }
+}
+
 /// Whether the VM's virtual CPUs fit on dedicated cores without QEMU's threads on a
 /// core of their own.
 fn fits_without_emulator(report: &Report, linux: bool, spec: &VmSpec) -> bool {

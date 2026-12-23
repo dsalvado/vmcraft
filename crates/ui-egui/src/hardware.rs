@@ -252,18 +252,64 @@ pub fn details(info: &Value, bundle: &str) -> Vec<(String, String)> {
         let note: String = note.chars().take(MAX_TEXT * 4).collect();
         details.push(("Compatibility".to_owned(), note));
     }
-    if let Some(label) = text(info, "/isolation_label") {
-        details.push(("Preset".to_owned(), label));
-    } else if let Some(isolation) = text(info, "/isolation") {
-        let mut words = isolation.clone();
+    if let Some(line) = isolation_line(info) {
+        details.push(("Isolation".to_owned(), line));
+    }
+    if let Some(held) = info
+        .get("isolation_held")
+        .filter(|held| !held.is_null())
+        .and_then(crate::settings::held_words)
+    {
+        let mut words = held;
         if let Some(first) = words.get_mut(..1) {
             first.make_ascii_uppercase();
         }
-        details.push(("Preset".to_owned(), words));
+        details.push(("Holds".to_owned(), format!("{words}.")));
     }
     let bundle: String = bundle.chars().take(MAX_TEXT * 4).collect();
     details.push(("Bundle".to_owned(), bundle));
     details
+}
+
+/// The VM's isolation in words: its preset, and what it means for this VM.
+pub fn isolation_line(info: &Value) -> Option<String> {
+    let preset = text(info, "/isolation")?;
+    let label = text(info, "/isolation_label").unwrap_or_else(|| {
+        let mut words = preset.replace('-', " ");
+        if let Some(first) = words.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        words
+    });
+    let isolation = info.pointer("/spec/isolation");
+    let flag =
+        |key: &str| isolation.and_then(|i| i.get(key)).and_then(Value::as_bool) == Some(true);
+    let why = match preset.as_str() {
+        "regular" => "shares processors and memory with other VMs.".to_owned(),
+        "isolated" => "cores and memory of its own while it runs.".to_owned(),
+        _ => {
+            let pages = isolation
+                .and_then(|i| i.get("huge_pages"))
+                .is_some_and(|p| !p.is_null());
+            let missing: Vec<&str> = [
+                (flag("dedicated_cores"), "dedicated cores"),
+                (flag("emulator_core"), "a core for QEMU's own work"),
+                (flag("numa_bind"), "memory near its cores"),
+                (pages, "huge pages"),
+                (flag("cache_share"), "a cache share"),
+            ]
+            .into_iter()
+            .filter(|(on, _)| !on)
+            .map(|(_, what)| what)
+            .collect();
+            if missing.is_empty() {
+                "its own choice of isolated settings.".to_owned()
+            } else {
+                format!("everything but {}.", missing.join(", "))
+            }
+        }
+    };
+    Some(format!("{label} · {why}"))
 }
 
 /// The dates and snapshot lines of the summary page's details, from `vm.info` with

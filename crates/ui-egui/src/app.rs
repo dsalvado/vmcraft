@@ -895,6 +895,7 @@ impl Vmcraft {
                 .with_shares(shares)
                 .with_host_drives(self.backend.run("host.cdrom-drives", &Map::new()))
                 .with_sound_devices(self.backend.run("host.sound-devices", &Map::new()))
+                .with_isolation_host(self.backend.run("host.isolation", &Map::new()))
                 .on_page(page)
                 .browsable(self.picker.is_some()),
         )));
@@ -3115,6 +3116,7 @@ impl Vmcraft {
         let mut copy_password = false;
         let mut open_device = None;
         let mut save_description = false;
+        let mut change_isolation = false;
         let info = self.hardware_of(&tab.bundle);
         let devices = crate::hardware::devices(&info);
         // What this computer gives the VM (M7.7): a VM that moved away runs elsewhere.
@@ -3257,6 +3259,16 @@ impl Vmcraft {
                                                     .show(ui);
                                             }
                                         });
+                                    // Opens Settings at Resource isolation (M8.11).
+                                    if !tab.sample
+                                        && info.get("isolation").is_some()
+                                        && Button::new("Change isolation…")
+                                            .variant(link)
+                                            .show(ui)
+                                            .clicked()
+                                    {
+                                        change_isolation = true;
+                                    }
                                 });
                             if !needs.is_empty() {
                                 let shown =
@@ -3290,6 +3302,21 @@ impl Vmcraft {
         }
         if let Some(at) = open_device {
             self.open_device_settings(devices.get(at).map(|d| d.icon), at);
+        }
+        if change_isolation {
+            self.open_isolation_settings();
+        }
+    }
+
+    /// Opens Settings at Resource isolation, for the VM page's Change Isolation link.
+    fn open_isolation_settings(&mut self) {
+        if let Err(reason) = self.commands.state("vm.settings", &self.context()) {
+            self.notes.push(reason);
+            return;
+        }
+        self.open_settings(None, crate::settings::OPTIONS);
+        if let Some(Open::Settings(dialog)) = &mut self.dialog {
+            dialog.show_pane(crate::settings::Pane::ResourceIsolation);
         }
     }
 

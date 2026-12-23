@@ -174,6 +174,15 @@ impl NetworkSettings {
                 let run = self.set_guest_os();
                 add("Guest OS", "vm.set-guest-os", Pane::General, run);
             }
+            if self.isolation_changed() {
+                let run = self.set_isolation();
+                add(
+                    "Resource isolation",
+                    "vm.isolation",
+                    Pane::ResourceIsolation,
+                    run,
+                );
+            }
             if self.options_wanted.firmware != self.options.firmware {
                 let run = self.set_firmware();
                 add("Firmware", "vm.set-firmware", Pane::Advanced, run);
@@ -360,6 +369,7 @@ impl NetworkSettings {
                     self.options_wanted.family.clone_from(&from.family);
                     self.options_wanted.variant.clone_from(&from.variant);
                 }
+                "vm.isolation" => self.isolation_wanted = before.isolation_wanted.clone(),
                 "vm.set-firmware" => self.options_wanted.firmware.clone_from(&from.firmware),
                 "vm.power-options" => {
                     self.options_wanted.full_screen = from.full_screen;

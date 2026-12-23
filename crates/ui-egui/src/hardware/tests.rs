@@ -130,6 +130,45 @@ fn details_name_the_guest_machine_and_bundle() {
     };
     assert_eq!(value("Guest OS"), "Windows (windows-11)");
     assert_eq!(value("Machine"), "q35 8.2, x86_64");
-    assert_eq!(value("Preset"), "Regular");
+    assert_eq!(
+        value("Isolation"),
+        "Regular · shares processors and memory with other VMs."
+    );
     assert_eq!(value("Bundle"), "/vms/Win 11.vmcraft");
+}
+
+#[test]
+fn a_partially_isolated_vm_says_what_it_goes_without_and_what_it_holds() {
+    let info = json!({
+        "isolation": "partially-isolated",
+        "isolation_label": "Partially isolated",
+        "isolation_held": {
+            "cores": "1-2,5-6",
+            "emulator": "3,7",
+            "huge_pages": {"size_kib": 2048, "count": 1024},
+            "cache_group": false,
+        },
+        "spec": {"isolation": {
+            "dedicated_cores": true,
+            "emulator_core": true,
+            "numa_bind": true,
+            "huge_pages": "2m",
+        }},
+    });
+    let details = details(&info, "/vms/x");
+    let value = |name: &str| {
+        details
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+            .unwrap()
+    };
+    assert_eq!(
+        value("Isolation"),
+        "Partially isolated · everything but a cache share."
+    );
+    assert_eq!(
+        value("Holds"),
+        "Cores 1-2,5-6, QEMU's work on 3,7, 2 GiB of huge pages."
+    );
 }

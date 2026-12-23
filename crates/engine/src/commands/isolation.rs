@@ -7,7 +7,7 @@ use spec::{DiskLimits, VmSpec};
 use spec::{HugePageSize, Isolation, MAX_CPU_WEIGHT, MAX_DISK_IOPS, MAX_DISK_MIB_PER_SEC, Preset};
 
 use super::vm::open_repaired;
-use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params};
+use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params, always};
 use crate::Engine;
 use crate::compat::Row;
 use crate::isolation::check;
@@ -111,8 +111,35 @@ const SR_IOV_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const FIT_PARAMS: &[ParamSpec] = &[
+    ParamSpec::with_default(
+        "cpus",
+        ParamKind::Integer { min: 1, max: 1024 },
+        "2",
+        "The VM's virtual CPUs.",
+    ),
+    ParamSpec::with_default(
+        "memory-mib",
+        ParamKind::Integer {
+            min: 16,
+            max: 16 * 1024 * 1024,
+        },
+        "2048",
+        "The VM's memory in MiB.",
+    ),
+];
+
 pub fn commands() -> Vec<Command> {
     vec![
+        Command {
+            id: "host.isolation-fit",
+            label: "Isolation for a New VM",
+            description: "Says what the Isolated preset would give a new VM with these processors and memory on this computer, before it is made: one row per setting (ok, note, or off with why: what it can never give is dropped, as vm.create with partial drops it), the preset it ends as (isolated, partially-isolated, or regular when nothing can be given), and the cores it would hold (its processors', QEMU's) of this computer's, with how many remain. Running VMs aren't counted. Changes nothing.",
+            shortcut: None,
+            params: FIT_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(isolation_fit),
+        },
         Command {
             id: "vm.isolation",
             label: "Isolation",
@@ -141,6 +168,29 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(set_sr_iov),
         },
     ]
+}
+
+fn isolation_fit(engine: &mut Engine, params: &Params) -> Output {
+    let cpus = params.integer("cpus").unwrap_or(2);
+    let memory = params.integer("memory-mib").unwrap_or(2048);
+    let spec = VmSpec::from_json(
+        &json!({
+            "spec_version": spec::SPEC_VERSION,
+            "id": uuid::Uuid::new_v4(),
+            "name": "preview",
+            "guest": {"family": "linux"},
+            "arch": "x86_64",
+            "machine": {"type": "q35", "version": "8.2"},
+            "cpu": {"count": cpus, "model": "host"},
+            "memory_mib": memory,
+            "firmware": {"type": "bios"},
+        })
+        .to_string(),
+    )
+    .map_err(|e| CommandError::BadArguments(vec![e.to_string()]))?;
+    let report = crate::isolation::read_report(&engine.host);
+    let preview = check::preview(&report, cfg!(target_os = "linux"), &spec);
+    serde_json::to_value(preview).map_err(CommandError::failed)
 }
 
 /// The isolation rows of `spec` on this host, around what other running VMs hold.
