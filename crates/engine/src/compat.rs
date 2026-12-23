@@ -73,6 +73,11 @@ pub fn check(host: &Host, spec: &VmSpec, networks: Option<&Networks>, facts: &Fa
     rows.push(firmware_row(host, spec));
     if spec.tpm {
         rows.push(match host.swtpm {
+            Some(_) if host.swtpm_rules_missing => Row::new(
+                "TPM",
+                State::Blocks,
+                "swtpm is installed, and this computer's AppArmor profile for it doesn't allow the TPM's files yet: run the system setup again (host.setup), which adds the rules.",
+            ),
             Some(_) => Row::new("TPM", State::Ok, "swtpm is installed."),
             None => Row::new(
                 "TPM",

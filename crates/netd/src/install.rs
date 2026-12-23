@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use vm_core::branding::{APP_ID, DISPLAY_NAME, INSTALL_DIR, NETWORK_HELPER, REPOSITORY};
+use vm_core::branding::{APP_ID, DIR_NAME, DISPLAY_NAME, INSTALL_DIR, NETWORK_HELPER, REPOSITORY};
 
 use crate::service::Action;
 
@@ -56,16 +56,47 @@ impl Layout {
         ))
     }
 
-    /// Copies `program` and writes the service and policy files.
+    /// The AppArmor profile some distributions (Ubuntu, Debian) confine swtpm with.
+    pub fn swtpm_profile(&self) -> PathBuf {
+        self.under(SWTPM_PROFILE)
+    }
+
+    /// The profile's local additions, which it includes and package updates keep.
+    pub fn swtpm_local(&self) -> PathBuf {
+        self.under(SWTPM_LOCAL)
+    }
+
+    /// Whether swtpm's AppArmor profile is here without the rules VMs' TPMs need.
+    pub fn swtpm_rules_missing(&self) -> bool {
+        self.swtpm_profile().is_file()
+            && !fs::read_to_string(self.swtpm_local())
+                .is_ok_and(|text| text.contains(&swtpm_rules()))
+    }
+
+    /// Copies `program` and writes the service and policy files, and the TPM rules
+    /// where swtpm's AppArmor profile is installed.
     pub fn install(&self, program: &Path) -> io::Result<Vec<PathBuf>> {
         let bytes = fs::read(program)?;
         write_file(&self.program(), &bytes, 0o755)?;
         write_file(&self.unit(), unit_file().as_bytes(), 0o644)?;
         write_file(&self.policy(), policy_file().as_bytes(), 0o644)?;
-        Ok(vec![self.program(), self.unit(), self.policy()])
+        let mut written = vec![self.program(), self.unit(), self.policy()];
+        if self.swtpm_profile().is_file() {
+            let local = self.swtpm_local();
+            let others = without_block(&fs::read_to_string(&local).unwrap_or_default());
+            let mut text = others.trim_end().to_owned();
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&swtpm_rules());
+            write_file(&local, text.as_bytes(), 0o644)?;
+            written.push(local);
+        }
+        Ok(written)
     }
 
-    /// Removes the files [`Self::install`] wrote, returning those that were there.
+    /// Removes the files [`Self::install`] wrote, and its TPM rules (anything else in
+    /// that file stays), returning those that were there.
     pub fn uninstall(&self) -> io::Result<Vec<PathBuf>> {
         let mut removed = Vec::new();
         for path in [self.unit(), self.policy(), self.program()] {
@@ -75,8 +106,65 @@ impl Layout {
                 Err(e) => return Err(e),
             }
         }
+        let local = self.swtpm_local();
+        match fs::read_to_string(&local) {
+            Ok(text) if text.contains(&block_start()) => {
+                write_file(&local, without_block(&text).as_bytes(), 0o644)?;
+                removed.push(local);
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         Ok(removed)
     }
+}
+
+/// swtpm's AppArmor profile, and its local additions.
+pub const SWTPM_PROFILE: &str = "/etc/apparmor.d/usr.bin.swtpm";
+const SWTPM_LOCAL: &str = "/etc/apparmor.d/local/usr.bin.swtpm";
+
+fn block_start() -> String {
+    format!("# BEGIN {NETWORK_HELPER}: TPMs of {DISPLAY_NAME}'s VMs")
+}
+
+fn block_end() -> String {
+    format!("# END {NETWORK_HELPER}")
+}
+
+/// The rules swtpm needs for VMs' TPMs: its socket, `swtpm.sock` in the VM's runtime
+/// folder (the user's runtime folder, or the temporary folder named for the user
+/// without one), and the TPM's state in the VM's own folder (`tpm/`), wherever the user
+/// keeps VMs. Only files the user running swtpm owns.
+pub fn swtpm_rules() -> String {
+    format!(
+        "{start}\n\
+         # Written by {NETWORK_HELPER} install for {DIR_NAME}, removed by its uninstall.\n\
+         owner /**/swtpm.sock rwk,\n\
+         owner /**/tpm/ r,\n\
+         owner /**/tpm/** rwk,\n\
+         {end}\n",
+        start = block_start(),
+        end = block_end(),
+    )
+}
+
+/// `text` without the rules' block, if it has one.
+fn without_block(text: &str) -> String {
+    let (start, end) = (block_start(), block_end());
+    let mut out = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if line == start {
+            inside = true;
+        } else if inside && line == end {
+            inside = false;
+        } else if !inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// Writes `bytes` to `path` in one step (a new file renamed over it), with `mode`.
@@ -232,6 +320,42 @@ mod tests {
         layout.install(&program).unwrap();
         assert_eq!(layout.uninstall().unwrap().len(), 3);
         assert!(layout.uninstall().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_tpm_rules_join_swtpm_s_profile_and_leave_with_the_helper() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let program = dir.path().join("netd-build");
+        fs::write(&program, b"#!fake").unwrap();
+        let layout = Layout::new(dir.path().join("root"));
+        // No AppArmor profile for swtpm: nothing to add.
+        assert_eq!(layout.install(&program).unwrap().len(), 3);
+        assert!(!layout.swtpm_local().exists());
+        assert!(!layout.swtpm_rules_missing());
+        layout.uninstall().unwrap();
+
+        fs::create_dir_all(layout.swtpm_local().parent().unwrap()).unwrap();
+        fs::write(layout.swtpm_profile(), "profile swtpm {}\n").unwrap();
+        let theirs = "# Site-specific additions\n/srv/tpm/** rwk,\n";
+        fs::write(layout.swtpm_local(), theirs).unwrap();
+        assert!(layout.swtpm_rules_missing());
+        let written = layout.install(&program).unwrap();
+        assert!(written.contains(&layout.swtpm_local()));
+        assert!(!layout.swtpm_rules_missing());
+        let text = fs::read_to_string(layout.swtpm_local()).unwrap();
+        assert!(text.starts_with(theirs), "{text}");
+        assert!(
+            text.contains("owner /**/swtpm.sock rwk,\nowner /**/tpm/ r,\n"),
+            "{text}"
+        );
+        // Installing again keeps one block.
+        layout.install(&program).unwrap();
+        let again = fs::read_to_string(layout.swtpm_local()).unwrap();
+        assert_eq!(again, text);
+        // Uninstalling takes only the block away; the file stays, as the profile
+        // includes it.
+        assert!(layout.uninstall().unwrap().contains(&layout.swtpm_local()));
+        assert_eq!(fs::read_to_string(layout.swtpm_local()).unwrap(), theirs);
     }
 
     #[test]

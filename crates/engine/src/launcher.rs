@@ -1937,9 +1937,13 @@ fn start_swtpm(
             return Ok(child);
         }
         if let Ok(Some(_)) = child.try_wait() {
+            let mut log = log_tail(&log_path);
+            if host.swtpm_rules_missing && log.contains("Permission denied") {
+                log.push_str(SWTPM_RULES_HINT);
+            }
             return Err(LaunchError::Exited {
                 program: "swtpm",
-                log: log_tail(&log_path),
+                log,
             });
         }
         if Instant::now() >= deadline {
@@ -1950,6 +1954,9 @@ fn start_swtpm(
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// Said when swtpm is refused its files and the setup's rules for it are missing.
+pub const SWTPM_RULES_HINT: &str = " This computer's AppArmor profile for swtpm doesn't allow the TPM's files here yet: run the system setup again (host.setup), which adds the rules.";
 
 /// Whether `program` (virtiofsd) can share a folder read-only.
 pub fn virtiofsd_offers_read_only(program: &Path) -> bool {

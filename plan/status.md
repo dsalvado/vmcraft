@@ -21,7 +21,7 @@ logging and the console's device bar, LOG.1 to LOG.6 with HW.1; LOG.1 to LOG.6 a
 | M0.1 Versioned VM spec (`spec` crate) | Done |
 | M0.2 VM bundle format (`bundle` crate) | Done |
 | M0.3 QMP client (`qmp` crate) | Done |
-| M0.4 QEMU launcher (`engine` crate) | Done |
+| M0.4 QEMU launcher (`engine` crate) | Done. Fixed 22 Dec 2026: Ubuntu's AppArmor profile for swtpm refused its socket in the VM's runtime folder (`/run/user/<uid>/vmcraft/<vm>/`) and its state outside the home folder, so a VM with a TPM didn't start under the installed agent; the real tests had run under `/tmp`, which the profile allows, and caught it only once moved to another disk. The system setup now adds a block of rules to the profile's local additions (`/etc/apparmor.d/local/usr.bin.swtpm`: `swtpm.sock` and the VM's `tpm/` folder, files the user owns), keeping anything else there, and reloads the profile; uninstall takes the block away. `host.setup-status` says `tpm_rules_missing`; a TPM VM's compatibility row blocks with the reason until the rules are in, and swtpm's refusal at start names the fix. Checked with `apparmor_parser` against the real profile, and by real tests after the setup ran again. |
 | M0.5 Command registry (`engine::commands`) | Done (42 engine commands since M2.10b: 34 ready, 8 planned; the interface adds its own, `vm.resume` and the Snapshot Manager among them) |
 | M0.6 CLI (`apps/cli`, binary `vmcraft-cli` since M0.8) | Done; VMs run in the foreground until M0.7 |
 | M0.7 Host agent (`agent` crate, `vmcraft-agent` binary) | Done; polkit checks moved to M2 (see architecture.md) |

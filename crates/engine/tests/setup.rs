@@ -52,7 +52,7 @@ fn the_status_explains_each_item_and_why_setup_cant_run() {
     assert_eq!(status["can_set_up"], false);
     assert!(status["why_not"].as_str().unwrap().contains("vmcraft-netd"));
     let items = status["items"].as_array().unwrap();
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4);
     assert!(
         items
             .iter()

@@ -10,7 +10,7 @@ plan"). This file breaks the current milestone into tasks, one task id per commi
 | M0.1 | Versioned VM spec (`spec` crate, low): CPU, memory, firmware, disks, NICs, TPM; serde with a schema version and upgrade path; validation that treats input as hostile | – |
 | M0.2 | VM bundle format: folder with spec, qcow2 disks, UEFI vars, swtpm state; import refuses paths outside the chosen folder | M0.1 |
 | M0.3 | QMP client (`qmp` crate, low) on the `qapi` crate: connect, capabilities, typed commands and events, timeouts, hostile-reply tests | – |
-| M0.4 | QEMU launcher (`engine`): build the command line from a spec, start OVMF and swtpm, connect QMP, stop cleanly | M0.1, M0.3 |
+| M0.4 | QEMU launcher (`engine`): build the command line from a spec, start OVMF and swtpm, connect QMP, stop cleanly. Fixed 22 Dec 2026: the setup adds swtpm's AppArmor rules, which Ubuntu's profile needs for VMs' TPMs | M0.1, M0.3 |
 | M0.5 | Command registry (`engine`): id, label, shortcut, parameter docs, enabled check, implemented flag, tests | – |
 | M0.6 | CLI (`apps/cli`) over the registry, including `vmcraft-cli verify` (release-verify) | M0.5 |
 | M0.7 | Host agent (`agent`): runs VMs for the user, JSON control channel (polkit checks moved to M2, with the first privileged work) | M0.4, M0.5 |

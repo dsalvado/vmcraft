@@ -135,6 +135,37 @@ mod app {
         Ok(())
     }
 
+    /// Loads swtpm's AppArmor profile again, with the TPM rules added or taken away.
+    /// Where AppArmor or the profile isn't there, there is nothing to load. A failure
+    /// is reported but doesn't stop the setup: only VMs with a TPM need it.
+    fn reload_swtpm_profile() {
+        let profile = Path::new(netd::install::SWTPM_PROFILE);
+        let Some(parser) = ["/usr/sbin/apparmor_parser", "/sbin/apparmor_parser"]
+            .into_iter()
+            .map(Path::new)
+            .find(|p| p.is_file())
+        else {
+            return;
+        };
+        if !profile.is_file() {
+            return;
+        }
+        match Command::new(parser).arg("-r").arg(profile).output() {
+            Ok(output) if output.status.success() => {
+                println!("reloaded {}", profile.display());
+            }
+            Ok(output) => eprintln!(
+                "warning: {} wasn't reloaded, so VMs with a TPM may not start until the next restart: {}",
+                profile.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            Err(e) => eprintln!(
+                "warning: can't run {}: {e}; VMs with a TPM may not start until the next restart",
+                parser.display()
+            ),
+        }
+    }
+
     fn systemctl(args: &[&str]) -> Result<(), String> {
         let program = ["/usr/bin/systemctl", "/bin/systemctl"]
             .into_iter()
@@ -168,6 +199,9 @@ mod app {
         for path in &written {
             println!("installed {}", path.display());
         }
+        if real {
+            reload_swtpm_profile();
+        }
         if real && !no_start {
             let unit = format!("{NETWORK_HELPER}.service");
             systemctl(&["daemon-reload"])?;
@@ -194,6 +228,9 @@ mod app {
             .map_err(|e| format!("can't uninstall: {e}"))?;
         for path in &removed {
             println!("removed {}", path.display());
+        }
+        if real {
+            reload_swtpm_profile();
         }
         if real && !no_stop {
             let _ = systemctl(&["daemon-reload"]);

@@ -432,6 +432,11 @@ pub const SETUP_ITEMS: &[(&str, &str, &str)] = &[
         "Permissions",
         "A polkit policy: connecting your VMs to networks needs no password, while changing this computer's virtual networks asks for an administrator's password, remembered for a few minutes.",
     ),
+    (
+        "tpm-rules",
+        "TPM rules",
+        "Where AppArmor confines swtpm (the program that gives VMs their TPM), a few lines added to its profile's local additions (/etc/apparmor.d/local/usr.bin.swtpm), so it may make its socket in your runtime folder and keep a VM's TPM in the VM's folder, wherever you keep VMs. Only files you own; anything else in that file stays.",
+    ),
 ];
 
 fn when_setup_possible(engine: &Engine, _: &Map<String, Value>) -> Result<(), String> {
@@ -487,6 +492,7 @@ fn setup_status(engine: &mut Engine, _params: &Params) -> Output {
     let possible = when_setup_possible(engine, &Map::new());
     Ok(json!({
         "network_helper": helper_status(&engine.host.netd_socket),
+        "tpm_rules_missing": engine.host.swtpm_rules_missing,
         "can_set_up": possible.is_ok(),
         "why_not": possible.err(),
         "items": items,

@@ -45,6 +45,9 @@ pub struct Host {
     /// can talk to it.
     pub audio: Audio,
     pub swtpm: Option<PathBuf>,
+    /// AppArmor confines swtpm here (Ubuntu, Debian) and the setup hasn't added the
+    /// rules VMs' TPMs need, so their sockets and state are refused (M0.4).
+    pub swtpm_rules_missing: bool,
     /// virtiofsd, for shared folders ([`crate::virtiofs`]): a separate program, installed
     /// like QEMU. Distributions put it outside the PATH (`/usr/libexec`).
     pub virtiofsd: Option<PathBuf>,
@@ -170,6 +173,7 @@ impl Host {
             qemu_aarch64: find_program("qemu-system-aarch64"),
             qemu_img: find_program("qemu-img"),
             swtpm: find_program("swtpm"),
+            swtpm_rules_missing: swtpm_rules_missing(Path::new("/sys")),
             virtiofsd: crate::virtiofs::find(),
             firmware: firmware::load(&firmware::default_dirs()),
             kvm: std::fs::OpenOptions::new()
@@ -258,6 +262,7 @@ impl Host {
             io_uring: false,
             audio: Audio::None,
             swtpm: None,
+            swtpm_rules_missing: false,
             virtiofsd: None,
             firmware: Vec::new(),
             kvm: false,
@@ -338,6 +343,19 @@ pub fn default_image_cache() -> PathBuf {
             || default_runtime_root().join("images"),
             |cache| cache.join(vm_core::branding::DIR_NAME).join("images"),
         )
+}
+
+/// Whether AppArmor is on (as `sys` says) and swtpm's profile lacks the setup's rules.
+#[cfg(target_os = "linux")]
+fn swtpm_rules_missing(sys: &Path) -> bool {
+    std::fs::read_to_string(sys.join("module/apparmor/parameters/enabled"))
+        .is_ok_and(|on| on.trim() == "Y")
+        && netd::install::Layout::new("/").swtpm_rules_missing()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn swtpm_rules_missing(_: &Path) -> bool {
+    false
 }
 
 /// `$XDG_RUNTIME_DIR/vmcraft` (a private, memory-backed folder on Linux), or a folder

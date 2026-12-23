@@ -273,3 +273,21 @@ fn this_host_runs_the_lowest_baseline_whole() {
     assert_eq!(host.missing_features("x86-64-v2"), None, "{baselines:?}");
     assert!(host.best_baseline().is_some());
 }
+
+#[test]
+fn a_tpm_blocks_until_the_setup_adds_swtpm_s_rules() {
+    let mut host = full_host();
+    host.swtpm_rules_missing = true;
+    let rows = check(&host, &spec_with(|_| {}), None, &Facts::default());
+    let tpm = row(&rows, "TPM");
+    assert_eq!(tpm.state, State::Blocks);
+    assert!(tpm.detail.contains("host.setup"), "{}", tpm.detail);
+    // A VM without a TPM doesn't care.
+    let rows = check(
+        &host,
+        &spec_with(|v| v["tpm"] = json!(false)),
+        None,
+        &Facts::default(),
+    );
+    assert!(rows.iter().all(|r| r.item != "TPM"));
+}
