@@ -565,6 +565,14 @@ and SR-IOV (off without virtual functions; the bridged network otherwise).
   Holds (`settings::held_words` over `vm.info`'s `isolation_held`); the VM page's link
   opens Settings at the pane.
 
+## Isolation real tests (M8.12)
+
+`engine/tests/isolation_real.rs` reruns itself under `systemd-run --user -p Delegate=yes`
+(forwarding `PATH`, `TMPDIR` and its `VMCRAFT_TEST_*` settings) so the VM gets its own
+cgroup, boots `VMCRAFT_TEST_CLOUD_IMAGE` isolated, and finds QEMU by its `vm-<id>`
+cgroup to read each thread's `Cpus_allowed_list`. A second `Engine` on the same runtime
+root stands in for a restarted agent. Huge pages only with `VMCRAFT_TEST_HUGE_PAGES`.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder
