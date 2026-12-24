@@ -140,6 +140,44 @@ fn info_reports_each_disks_size() {
 }
 
 #[test]
+fn readiness_lists_what_a_bare_computer_lacks_and_changes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    engine.host.vm_folder = dir.path().join("VMs");
+    let said = registry
+        .run(&mut engine, "host.readiness", &Map::new())
+        .unwrap();
+    // No QEMU, no KVM: not ready, and nothing was made.
+    assert_eq!(said["ready"], false);
+    assert!(!dir.path().join("VMs").exists());
+    let items = said["items"].as_array().unwrap();
+    let state = |id: &str| {
+        items.iter().find(|item| item["id"] == id).unwrap()["state"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(state("qemu"), "missing");
+    assert_eq!(state("qemu-img"), "missing");
+    assert_eq!(state("kvm"), "missing");
+    // The helper's socket is in the temp folder, so it can't answer: the setup fixes it.
+    assert_eq!(state("network-helper"), "missing");
+    assert!(
+        said["setup_fixes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("network-helper"))
+    );
+    for item in items {
+        assert!(
+            item["level"].is_string() && item["detail"].is_string(),
+            "{item}"
+        );
+    }
+}
+
+#[test]
 fn the_wizard_s_custom_choices_reach_the_spec() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new().unwrap();

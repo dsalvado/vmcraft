@@ -603,6 +603,19 @@ cards.
   refused with `disk-image`). `host.info` adds `threads` and `memory_mib` for the
   Processors and Memory pages.
 
+## Readiness (M9.2)
+
+`engine::readiness` answers "can VMs run here, and what is missing?" for the first-run
+screen (M9.3) and `host.readiness`. `check(host, probe)` is pure: the `Host` already holds
+what detection found (QEMU, `qemu-img`, firmware, swtpm and its AppArmor rules,
+virtio-win, virtiofsd, KVM access), and a `Probe` holds the rest (whether `/dev/kvm`
+exists, whether the user is listed in its group without this session having it, free
+space where new VMs go, whether the network helper answers, the agent's user unit, the
+IOMMU). Each `Item` has a `Level` (required, recommended, optional), a `State` (ok, low,
+missing), what it is needed for and a `Fix`: `Setup` (one `host.setup`), `Install` (a
+package, which craft-launcher or the distribution provides), `Command` (one the user runs)
+or `Manual`. Nothing in it changes the computer.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

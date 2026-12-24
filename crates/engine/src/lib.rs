@@ -48,6 +48,7 @@ pub mod library;
 pub mod linked;
 pub mod move_in;
 pub mod move_out;
+pub mod readiness;
 pub mod shares;
 pub mod snapshot;
 #[cfg(unix)]

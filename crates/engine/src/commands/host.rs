@@ -70,6 +70,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(info),
         },
         Command {
+            id: "host.readiness",
+            label: "Check This Computer",
+            description: "Checks everything VMs need on this computer: KVM access, QEMU and its disk tools, UEFI firmware, free space where new VMs go, the network helper, swtpm and its AppArmor rules, virtio-win, virtiofsd, the background service and the IOMMU. Each item is required, recommended or optional, ok, low or missing, with what it is needed for and how to fix it: by the system setup (host.setup), a package to install, a command to run, or something only you can do. ready is true when nothing required is missing. Changes nothing.",
+            shortcut: None,
+            params: &[],
+            enabled: always,
+            implementation: Implementation::Ready(readiness),
+        },
+        Command {
             id: "host.isolation",
             label: "Isolation on This Host",
             description: "Says which isolation features this host has (dedicated cores, memory near its cores, huge pages, cache and bandwidth shares, CPU weight, disk limits, SR-IOV, keeping host programs off VMs' cores): each available, needing a setup step (which it names) or not on this computer, with what the host has: cores and threads, NUMA nodes, huge page pools, resctrl, cgroup controllers, IOMMU and SR-IOV adapters; and what the helper allows: MiB of huge pages, whether VMs may have cache shares (with their groups), whether the host's own programs are kept off VMs' cores, and the virtual functions of adapters VMs are bridged onto (on, free, and which VM holds each). Changes nothing.",
@@ -321,6 +330,25 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
         "guest_user": crate::cloud_init::default_guest_user(),
         "virtio_win": virtio_win_report(&host.virtio_win),
         "isolation": crate::isolation::host_report(host),
+    }))
+}
+
+fn readiness(engine: &mut Engine, _params: &Params) -> Output {
+    use crate::readiness::{Fix, Probe, check, ready};
+    let items = check(&engine.host, &Probe::read(&engine.host));
+    let by_setup: Vec<&str> = items
+        .iter()
+        .filter(|item| item.fix == Some(Fix::Setup))
+        .map(|item| item.id)
+        .collect();
+    let possible = when_setup_possible(engine, &Map::new());
+    Ok(json!({
+        "ready": ready(&items),
+        "items": items,
+        // What one host.setup fixes, and whether it can run here.
+        "setup_fixes": by_setup,
+        "can_set_up": possible.is_ok(),
+        "why_not": possible.err(),
     }))
 }
 

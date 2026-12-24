@@ -199,7 +199,8 @@ fn an_image_is_downloaded_verified_and_then_reused() {
 
     // Again: the checksum is read, the image isn't.
     let again = downloads.start(os, cache.path(), server.clone()).unwrap();
-    assert!(matches!(wait(&again), State::Done { note: None, .. }));
+    let state = wait(&again);
+    assert!(matches!(state, State::Done { note: None, .. }), "{state:?}");
     assert_eq!(server.gets(IMAGE_URL).len(), 1);
     assert_eq!(server.gets(SUMS_URL).len(), 2);
 
