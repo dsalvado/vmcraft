@@ -23,8 +23,8 @@ use crate::host::{self, Host};
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a QMP command may take.
 const QMP_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a QMP command that flushes the disks before QEMU answers may take, such as
-/// `stop`, a save's end or a snapshot's: on a slow disk with much cached, well past
+/// How long a QMP command that drains or flushes the disks before QEMU answers may
+/// take, such as `stop`, a save's end, a snapshot's, or changing or ejecting a disc: on a slow disk with much cached, well past
 /// [`QMP_TIMEOUT`] (M9.1: 40 MB/s disks went over 10 s).
 pub const SLOW_QMP_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long a process gets to exit after being asked, before it is killed.
@@ -1524,11 +1524,13 @@ impl RunningVm {
         let filename = image
             .to_str()
             .ok_or(LaunchError::BadPath(image.to_owned(), "not UTF-8"))?;
-        self.qmp.execute_raw(
+        // QEMU drains the guest's disk I/O before it swaps the medium.
+        self.qmp.execute_raw_within(
             "blockdev-change-medium",
             serde_json::json!({"id": drive, "filename": filename,
                                "format": "raw", "read-only-mode": "read-only",
                                "force": true}),
+            SLOW_QMP_TIMEOUT,
         )?;
         Ok(())
     }
@@ -1539,8 +1541,11 @@ impl RunningVm {
         if self.media(drive)?.is_none() {
             return Ok(());
         }
-        self.qmp
-            .execute_raw("eject", serde_json::json!({"id": drive, "force": true}))?;
+        self.qmp.execute_raw_within(
+            "eject",
+            serde_json::json!({"id": drive, "force": true}),
+            SLOW_QMP_TIMEOUT,
+        )?;
         Ok(())
     }
 
