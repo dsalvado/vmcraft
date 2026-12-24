@@ -747,111 +747,6 @@ impl Confirm {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_tree_puts_children_under_parents_and_marks_the_current_state() {
-        let listed = json!({
-            "current": "b",
-            "snapshots": [
-                {"id": "a", "parent": null, "name": "Installed", "description": "", "created": 0, "memory": false},
-                {"id": "b", "parent": "a", "name": "Updated", "description": "Before 24.10", "created": 86_400, "memory": true},
-                {"id": "c", "parent": "a", "name": "Other", "description": "", "created": 1_765_203_649, "memory": false},
-                {"id": "d", "parent": "gone", "name": "Orphan", "description": "", "created": 0, "memory": false},
-            ]
-        });
-        let rows = tree_rows(&listed);
-        let shape: Vec<(&str, usize)> = rows.iter().map(|r| (r.name.as_str(), r.depth)).collect();
-        assert_eq!(
-            shape,
-            [
-                ("Installed", 0),
-                ("Updated", 1),
-                ("You are here", 2),
-                ("Other", 1),
-                ("Orphan", 0)
-            ]
-        );
-        assert_eq!(
-            rows[1].detail,
-            "1970-01-02 00:00 UTC, with memory. Before 24.10"
-        );
-        assert_eq!(rows[3].detail, "2025-12-08 14:20 UTC");
-    }
-
-    #[test]
-    fn without_snapshots_the_tree_is_the_current_state() {
-        let rows = tree_rows(&json!({"current": null, "snapshots": []}));
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, None);
-        // A loop or junk is shown, never followed for ever.
-        let looped = json!({"current": null, "snapshots": [
-            {"id": "a", "parent": "b", "name": "A"}, {"id": "b", "parent": "a", "name": "B"}, 7
-        ]});
-        assert!(tree_rows(&looped).len() <= 3);
-    }
-
-    fn target(running: bool, template: bool) -> Target {
-        Target {
-            bundle: "/vms/Gold.vmcraft".into(),
-            name: "Gold".into(),
-            running,
-            template,
-        }
-    }
-
-    #[test]
-    fn a_clone_form_says_what_it_can_make() {
-        let form = CloneForm::new(target(false, true), None);
-        assert!(
-            form.linked,
-            "a template's clone is linked unless the user says"
-        );
-        assert_eq!(form.folder, "/vms");
-        assert_eq!(form.name, "Clone of Gold");
-        let Ok(Outcome::Run { id, arguments }) = form.accept() else {
-            panic!("runs");
-        };
-        assert_eq!(id, "vm.clone");
-        assert_eq!(arguments["linked"], true);
-
-        let mut form = CloneForm::new(target(true, false), None);
-        assert!(!form.linked && form.linked_blocker().is_some());
-        assert!(
-            form.accept().is_err(),
-            "a running VM's current state isn't cloned"
-        );
-        form.snapshot = Some(("s1".into(), "Installed".into()));
-        form.linked = true;
-        let Ok(Outcome::Run { arguments, .. }) = form.accept() else {
-            panic!("runs");
-        };
-        assert_eq!(arguments["snapshot"], "s1");
-        assert_eq!(arguments["linked"], false, "never linked unless allowed");
-        form.name = "  ".into();
-        assert!(form.accept().is_err());
-    }
-
-    #[test]
-    fn take_snapshot_sends_memory_only_for_a_running_vm() {
-        let mut take = TakeSnapshot::new(target(true, false));
-        assert!(take.memory);
-        take.name = " Before update ".into();
-        let Outcome::Run { arguments, .. } = take.accept() else {
-            panic!("runs");
-        };
-        assert_eq!(arguments["name"], "Before update");
-        assert_eq!(arguments["memory"], true);
-        let Outcome::Run { arguments, .. } = TakeSnapshot::new(target(false, false)).accept()
-        else {
-            panic!("runs");
-        };
-        assert!(arguments.get("memory").is_none() && arguments.get("name").is_none());
-    }
-}
-
 /// A VM Scan for Virtual Machines found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -970,5 +865,110 @@ impl ScanResults {
             (Some(_), _) | (_, Some(_)) => Some(Outcome::Closed),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_puts_children_under_parents_and_marks_the_current_state() {
+        let listed = json!({
+            "current": "b",
+            "snapshots": [
+                {"id": "a", "parent": null, "name": "Installed", "description": "", "created": 0, "memory": false},
+                {"id": "b", "parent": "a", "name": "Updated", "description": "Before 24.10", "created": 86_400, "memory": true},
+                {"id": "c", "parent": "a", "name": "Other", "description": "", "created": 1_765_203_649, "memory": false},
+                {"id": "d", "parent": "gone", "name": "Orphan", "description": "", "created": 0, "memory": false},
+            ]
+        });
+        let rows = tree_rows(&listed);
+        let shape: Vec<(&str, usize)> = rows.iter().map(|r| (r.name.as_str(), r.depth)).collect();
+        assert_eq!(
+            shape,
+            [
+                ("Installed", 0),
+                ("Updated", 1),
+                ("You are here", 2),
+                ("Other", 1),
+                ("Orphan", 0)
+            ]
+        );
+        assert_eq!(
+            rows[1].detail,
+            "1970-01-02 00:00 UTC, with memory. Before 24.10"
+        );
+        assert_eq!(rows[3].detail, "2025-12-08 14:20 UTC");
+    }
+
+    #[test]
+    fn without_snapshots_the_tree_is_the_current_state() {
+        let rows = tree_rows(&json!({"current": null, "snapshots": []}));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, None);
+        // A loop or junk is shown, never followed for ever.
+        let looped = json!({"current": null, "snapshots": [
+            {"id": "a", "parent": "b", "name": "A"}, {"id": "b", "parent": "a", "name": "B"}, 7
+        ]});
+        assert!(tree_rows(&looped).len() <= 3);
+    }
+
+    fn target(running: bool, template: bool) -> Target {
+        Target {
+            bundle: "/vms/Gold.vmcraft".into(),
+            name: "Gold".into(),
+            running,
+            template,
+        }
+    }
+
+    #[test]
+    fn a_clone_form_says_what_it_can_make() {
+        let form = CloneForm::new(target(false, true), None);
+        assert!(
+            form.linked,
+            "a template's clone is linked unless the user says"
+        );
+        assert_eq!(form.folder, "/vms");
+        assert_eq!(form.name, "Clone of Gold");
+        let Ok(Outcome::Run { id, arguments }) = form.accept() else {
+            panic!("runs");
+        };
+        assert_eq!(id, "vm.clone");
+        assert_eq!(arguments["linked"], true);
+
+        let mut form = CloneForm::new(target(true, false), None);
+        assert!(!form.linked && form.linked_blocker().is_some());
+        assert!(
+            form.accept().is_err(),
+            "a running VM's current state isn't cloned"
+        );
+        form.snapshot = Some(("s1".into(), "Installed".into()));
+        form.linked = true;
+        let Ok(Outcome::Run { arguments, .. }) = form.accept() else {
+            panic!("runs");
+        };
+        assert_eq!(arguments["snapshot"], "s1");
+        assert_eq!(arguments["linked"], false, "never linked unless allowed");
+        form.name = "  ".into();
+        assert!(form.accept().is_err());
+    }
+
+    #[test]
+    fn take_snapshot_sends_memory_only_for_a_running_vm() {
+        let mut take = TakeSnapshot::new(target(true, false));
+        assert!(take.memory);
+        take.name = " Before update ".into();
+        let Outcome::Run { arguments, .. } = take.accept() else {
+            panic!("runs");
+        };
+        assert_eq!(arguments["name"], "Before update");
+        assert_eq!(arguments["memory"], true);
+        let Outcome::Run { arguments, .. } = TakeSnapshot::new(target(false, false)).accept()
+        else {
+            panic!("runs");
+        };
+        assert!(arguments.get("memory").is_none() && arguments.get("name").is_none());
     }
 }
