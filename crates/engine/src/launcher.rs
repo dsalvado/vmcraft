@@ -23,6 +23,10 @@ use crate::host::{self, Host};
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a QMP command may take.
 const QMP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a QMP command that flushes the disks before QEMU answers may take, such as
+/// `stop`, a save's end or a snapshot's: on a slow disk with much cached, well past
+/// [`QMP_TIMEOUT`] (M9.1: 40 MB/s disks went over 10 s).
+pub const SLOW_QMP_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long a process gets to exit after being asked, before it is killed.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How much of a log is quoted in an error.
@@ -1542,7 +1546,9 @@ impl RunningVm {
 
     /// Stops the guest's CPUs; its state stays in memory.
     pub fn pause(&mut self) -> Result<(), LaunchError> {
-        self.qmp.execute_raw("stop", serde_json::json!({}))?;
+        // QEMU drains and flushes every disk before it answers.
+        self.qmp
+            .execute_raw_within("stop", serde_json::json!({}), SLOW_QMP_TIMEOUT)?;
         Ok(())
     }
 
@@ -1597,8 +1603,11 @@ impl RunningVm {
             "migrate-set-parameters",
             serde_json::json!({"max-bandwidth": 1_u64 << 40}),
         )?;
-        self.qmp
-            .execute_raw("migrate", serde_json::json!({"uri": uri}))?;
+        self.qmp.execute_raw_within(
+            "migrate",
+            serde_json::json!({"uri": uri}),
+            SLOW_QMP_TIMEOUT,
+        )?;
         self.wait_for_state(memory_mib, true)
     }
 
@@ -1615,9 +1624,16 @@ impl RunningVm {
     fn wait_for_state(&mut self, memory_mib: u64, saving: bool) -> Result<(), LaunchError> {
         let deadline = Instant::now() + Duration::from_secs(60_u64.saturating_add(memory_mib / 50));
         loop {
-            let reply = self
-                .qmp
-                .execute_raw("query-migrate", serde_json::json!({}))?;
+            // The save's last step flushes the disks while QEMU holds its main loop, so
+            // a reply may be slow; the whole save still ends at `deadline`.
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .max(QMP_TIMEOUT);
+            let reply = self.qmp.execute_raw_within(
+                "query-migrate",
+                serde_json::json!({}),
+                left.min(SLOW_QMP_TIMEOUT),
+            )?;
             match reply.get("status").and_then(serde_json::Value::as_str) {
                 Some("completed") => return Ok(()),
                 Some("failed" | "cancelled") => {

@@ -126,6 +126,31 @@ impl Client<std::os::unix::net::UnixStream> {
         Self::handshake(stream)
     }
 
+    /// Runs a command that may keep QEMU busy longer than the connection's usual
+    /// timeout, such as `stop` or the end of a save, which flush the disks before QEMU
+    /// answers: waits up to `timeout` for this reply, then restores the usual timeout.
+    pub fn execute_raw_within(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, QmpError> {
+        let usual = self
+            .stream
+            .read_timeout()
+            .map_err(|e| self.io_failure(&e))?;
+        // A zero timeout means "block forever" to the OS.
+        self.stream
+            .set_read_timeout(Some(timeout.max(std::time::Duration::from_millis(1))))
+            .map_err(|e| self.io_failure(&e))?;
+        let reply = self.execute_raw(name, arguments);
+        let restored = self.stream.set_read_timeout(usual);
+        if let Err(e) = restored {
+            return Err(self.io_failure(&e));
+        }
+        reply
+    }
+
     /// The events QEMU has sent and nobody took, without waiting: what is queued, and
     /// whatever has arrived on the socket since. For a log that follows the VM between
     /// commands. Commands run one at a time, so nothing waiting there is a reply; a late

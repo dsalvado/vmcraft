@@ -25,6 +25,10 @@ use engine::linked::full_chains;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
+/// How long a test waits for a move job. Generous: on a slow disk, with other tests
+/// running beside it, a small move took over two minutes (M9.1).
+const JOB_LIMIT: Duration = Duration::from_secs(600);
+
 fn args(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
 }
@@ -91,7 +95,7 @@ impl Lab {
         let id = started["job"].as_u64().unwrap();
         let package = PathBuf::from(started["package"].as_str().unwrap());
         let job = self.engine.jobs().get(id).unwrap();
-        let until = Instant::now() + Duration::from_secs(120);
+        let until = Instant::now() + JOB_LIMIT;
         while matches!(job.state(), State::Running { .. }) {
             assert!(Instant::now() < until, "the move took too long");
             std::thread::sleep(Duration::from_millis(10));
@@ -479,7 +483,7 @@ impl Lab {
     /// Waits for job `id` and settles it.
     fn settle(&mut self, id: u64) -> State {
         let job = self.engine.jobs().get(id).unwrap();
-        let until = Instant::now() + Duration::from_secs(120);
+        let until = Instant::now() + JOB_LIMIT;
         while matches!(job.state(), State::Running { .. }) {
             assert!(Instant::now() < until, "the job took too long");
             std::thread::sleep(Duration::from_millis(10));

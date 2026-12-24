@@ -214,6 +214,29 @@ fn a_reply_of_the_wrong_shape_is_an_error_not_a_crash() {
 }
 
 #[test]
+fn a_slow_command_waits_its_own_time_then_the_usual_one_returns() {
+    let (stream, fake) = start(Duration::from_millis(200), |f| {
+        f.handshake();
+        // `stop` flushing a slow disk: well past the usual 200 ms.
+        let slow = f.expect("stop");
+        thread::sleep(Duration::from_millis(600));
+        f.send(&json!({"return": {}, "id": slow}).to_string());
+        // The next command is back on the usual time, and this one is too late.
+        let late = f.expect("query-status");
+        thread::sleep(Duration::from_millis(600));
+        f.send(&json!({"return": {"running": false, "status": "paused"}, "id": late}).to_string());
+    });
+    let mut client = Client::handshake(stream).unwrap();
+    let stopped = client.execute_raw_within("stop", json!({}), Duration::from_secs(5));
+    assert_eq!(stopped, Ok(json!({})));
+    assert_eq!(
+        client.execute(&query_status {}).err(),
+        Some(QmpError::Timeout)
+    );
+    fake.join().unwrap();
+}
+
+#[test]
 fn a_late_reply_after_a_timeout_is_skipped() {
     let (stream, fake) = start(Duration::from_millis(200), |f| {
         f.handshake();

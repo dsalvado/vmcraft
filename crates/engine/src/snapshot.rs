@@ -434,8 +434,9 @@ fn remove_nodes(vm: &mut RunningVm, nodes: &[String]) {
 }
 
 fn qmp(vm: &mut RunningVm, command: &str, arguments: Value) -> Result<Value, SnapshotError> {
+    // Snapshot commands write to or flush the disks before QEMU answers.
     vm.qmp()
-        .execute_raw(command, arguments)
+        .execute_raw_within(command, arguments, crate::launcher::SLOW_QMP_TIMEOUT)
         .map_err(|e| SnapshotError::Qmp(e.to_string()))
 }
 

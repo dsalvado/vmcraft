@@ -447,6 +447,29 @@ versions, never the reverse, and saved state loads only on the same QEMU or newe
 | --- | --- | --- |
 | QEMU.1 | Two QEMU versions: `packaging/build-qemu.sh` (signature-checked source build into a prefix), the real tests and CI run with the system's QEMU and with the newest release; the minimum (8.2) recorded; the machine versions QEMU offers read at detection; a Compatibility choice in the Custom wizard (`vm.create`'s `machine-version`); Power On greyed out with the reason for a VM whose machine version or suspended state is newer than QEMU; snapshots with memory record their QEMU, and a revert on an older one leaves the VM shut down; a note on machine versions QEMU deprecates; the compatibility note in `BUILDING.md` and the design doc. M7.4 uses the same check. Testing on 11.2 also found: a QEMU without the clipboard agent (`qemu-vdagent`) now runs VMs without clipboard sharing instead of failing, and monitors are made with `-object monitor-qmp` where QEMU has it, since 11.2 deprecates `-mon`; a QEMU without host USB (`usb-host`) says so when a device is connected. Done 18 Dec 2026 (checked by unit tests, the engine and wizard tests, and the real tests with QEMU 8.2.2 (111 passed) and QEMU 11.2.0 (111 passed)). | M0 |
 
+## M9: polish, hardening, packaging and first release (about 3.5 developer-months)
+
+Broken down 23 Dec 2026 and approved. Still open (asked, not yet decided): the
+clipboard row of the polish bar (text only, as QEMU's clipboard is, is proposed), the
+Windows install target measured on the Server 2019 evaluation ISO until a Windows 11
+ISO is at hand, property tests (`proptest`) on stable Rust instead of `cargo-fuzz`
+(nightly), where the beta is published, and whether M7.5b (`.vmx` import) joins M9.
+
+| Id | Task | Depends on |
+| --- | --- | --- |
+| M9.1 | Reliability fixes: the timeouts the slow test disk showed. QMP commands that flush the disks before QEMU answers (`stop`, a save's `migrate` and `query-migrate`, snapshot commands) wait up to their own longer deadline instead of the usual 10 s; the real tests' fixed waits for move jobs are relaxed. Done 23 Dec 2026 (3 minutes for those commands, 10 for move jobs in the tests; a fake-QEMU test, and the real tests on both QEMUs). | M8 |
+| M9.2 | Readiness check: `host.readiness` lists what vmcraft needs (KVM access and group, free space, IOMMU, QEMU, UEFI firmware, swtpm, virtio-win, the network helper and service, the AppArmor rules), each with what is missing and whether vmcraft can fix it. | M9.1 |
+| M9.3 | First-run screen on M9.2: the items to fix, fixed with one password prompt (`host.setup`), then straight to "pick an OS". Target: ready to make a VM within 5 minutes on a fresh distribution. | M9.2 |
+| M9.4 | Plain error messages: known QEMU, QMP and system errors mapped to what happened, why and what to do, with **Fix** where vmcraft can and the detail behind a toggle; unmapped errors logged and counted locally only; a test fails if the real tests meet an unmapped error. | M9.1 |
+| M9.5 | Upgrade paths: fixtures of every earlier format (VM folder, library, host settings, package) upgrade cleanly; files from a newer vmcraft are refused with a plain reason. | M9.1 |
+| M9.6 | Hardening: property and malformed-file tests for every parser of outside input (QMP, OVF/OVA, `.vmcraftpkg`, ISO 9660, DHCP, VNC, USB uevents, guest agent, REST), a review of `netd`'s polkit checks and of path traversal on import, an advisory sweep. | M9.1 |
+| M9.7 | Boot time and the polish-bar harness: Start to a usable desktop and console input to frame measured, UEFI's boot delay tuned, a `bench` run for the polish-bar checks that can be automated; the comparison with other VM software stays a manual run. | M9.1 |
+| M9.8 | Release-build cleanup: release builds hide items not planned for v1.0 (checked in CI), and a switcher review of menus, shortcuts and dialogs, then fixes. | M9.4 |
+| M9.9 | Packages: AppImage (built on Ubuntu 24.04), deb and rpm under `packaging/linux/`, no QEMU or other GPL program inside; they install the helper, polkit rules and user service. | M9.3 |
+| M9.10 | Release workflow: `release.yml` builds reproducibly from a tag with `SHA256SUMS` and its signature; each package test-installed in throwaway Ubuntu 24.04 and Fedora VMs. | M9.9 |
+| M9.11 | Docs: a user guide (getting started, OS catalog, networks, shared folders and USB, moves and OVA, isolation, troubleshooting linked from the error messages); README, SECURITY, ATTRIBUTION and contributors checked. | M9.4 |
+| M9.12 | Beta: a pre-release `0.9.0`, a full real-test pass on both QEMUs, first run timed on a fresh distribution, polish-bar numbers recorded; then v1.0. | M9.1 to M9.11 |
+
 ## Done
 
 Step 0 (skeleton): see status.md. M0 (foundation, M0.1 to M0.11): done 8 Dec 2026, see
