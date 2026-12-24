@@ -159,6 +159,13 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         Some("M9"),
     ),
     (
+        "help.check-computer",
+        "Check This Computer",
+        "Shows what VMs need on this computer and what is missing, with how to fix each (the system setup fixes some with one password), then goes on to make a VM.",
+        None,
+        None,
+    ),
+    (
         "help.about",
         "About vmcraft",
         "Shows vmcraft's version, licence and credits.",
@@ -756,6 +763,7 @@ pub fn icon(id: &str) -> Option<&'static str> {
         "view.autofit-guest" => "monitor",
         "view.share-clipboard" => "copy",
         "help.about" | "help.contents" => "info",
+        "help.check-computer" => "check",
         _ => return None,
     })
 }

@@ -175,6 +175,19 @@ fn readiness_lists_what_a_bare_computer_lacks_and_changes_nothing() {
             "{item}"
         );
     }
+    // The first-run screen: not seen yet, then seen, then asked for again.
+    assert_eq!(said["first_run_done"], false);
+    let mut done = |arguments: Value| {
+        registry
+            .run(&mut engine, "host.first-run-done", &args(arguments))
+            .unwrap();
+        registry
+            .run(&mut engine, "host.readiness", &Map::new())
+            .unwrap()["first_run_done"]
+            .clone()
+    };
+    assert_eq!(done(json!({})), true);
+    assert_eq!(done(json!({"done": false})), false);
 }
 
 #[test]

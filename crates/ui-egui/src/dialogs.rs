@@ -63,6 +63,8 @@ pub enum Outcome {
     },
     /// From the question before the window closes: what happens to the running VMs.
     CloseWindow(crate::closing::CloseHow),
+    /// From Set Up This Computer: what to do next.
+    FirstRun(crate::first_run::Next),
     /// Closed without doing anything.
     Closed,
 }

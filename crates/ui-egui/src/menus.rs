@@ -115,7 +115,13 @@ pub const MENUS: &[(&str, &[&str])] = &[
     ),
     (
         "Help",
-        &["help.contents", "log.read", "log.folder", "help.about"],
+        &[
+            "help.contents",
+            "help.check-computer",
+            "log.read",
+            "log.folder",
+            "help.about",
+        ],
     ),
 ];
 

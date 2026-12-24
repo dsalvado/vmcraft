@@ -181,6 +181,7 @@ fn host_settings_are_private_and_read_as_hostile() {
     let settings = HostSettings {
         virtio_win: Some(PathBuf::from("/isos/virtio-win.iso")),
         image_cache: Some(PathBuf::from("/backup/images")),
+        first_run_done: true,
     };
     settings.save(&path).unwrap();
     assert_eq!(HostSettings::load(&path).unwrap(), settings);

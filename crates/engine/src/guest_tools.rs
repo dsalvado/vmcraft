@@ -140,6 +140,10 @@ pub struct HostSettings {
     /// The folder downloaded OS images are kept in, when not the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_cache: Option<PathBuf>,
+    /// Whether the first-run screen was seen and closed (M9.3); until then the desktop
+    /// app shows it at launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_run_done: bool,
 }
 
 impl HostSettings {

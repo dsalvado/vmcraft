@@ -616,6 +616,14 @@ missing), what it is needed for and a `Fix`: `Setup` (one `host.setup`), `Instal
 package, which craft-launcher or the distribution provides), `Command` (one the user runs)
 or `Manual`. Nothing in it changes the computer.
 
+The desktop app shows it as Set Up This Computer (`ui-egui::first_run`, M9.3), opened by
+`Vmcraft::with_first_run` at launch while `host.readiness` says the screen wasn't seen
+(`first_run_done`, in the host settings, set by `host.first-run-done`) or something
+required is missing, and by Help › Check This Computer. Its buttons answer with
+`Outcome::FirstRun(Next)`: `Setup` runs `host.setup` and opens the screen again read
+afresh, `CheckAgain` reads again, `CreateVm` and `Later` mark it seen, and `CreateVm`
+opens the New VM wizard. Tests and scripts build the window without it.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

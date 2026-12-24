@@ -12,6 +12,12 @@ const VIRTIO_WIN_PARAMS: &[ParamSpec] = &[ParamSpec::optional(
     "The virtio-win ISO to give Windows guests, absolute. Leave it out to go back to the one installed on this host.",
 )];
 
+const FIRST_RUN_PARAMS: &[ParamSpec] = &[ParamSpec::optional(
+    "done",
+    ParamKind::Bool,
+    "false to show the first-run screen again at the next launch. Default true.",
+)];
+
 const HUGE_PAGES_PARAMS: &[ParamSpec] = &[ParamSpec::required(
     "mib",
     ParamKind::Integer {
@@ -77,6 +83,15 @@ pub fn commands() -> Vec<Command> {
             params: &[],
             enabled: always,
             implementation: Implementation::Ready(readiness),
+        },
+        Command {
+            id: "host.first-run-done",
+            label: "Done Setting Up",
+            description: "Records that the first-run screen was seen, so the desktop app no longer opens it at launch (it still does while something required is missing); with done false, it opens again at the next launch. Kept in the host settings.",
+            shortcut: None,
+            params: FIRST_RUN_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(first_run_done),
         },
         Command {
             id: "host.isolation",
@@ -342,14 +357,28 @@ fn readiness(engine: &mut Engine, _params: &Params) -> Output {
         .map(|item| item.id)
         .collect();
     let possible = when_setup_possible(engine, &Map::new());
+    let first_run_done = crate::guest_tools::HostSettings::load(&engine.host.settings)
+        .is_ok_and(|settings| settings.first_run_done);
     Ok(json!({
         "ready": ready(&items),
+        "first_run_done": first_run_done,
         "items": items,
         // What one host.setup fixes, and whether it can run here.
         "setup_fixes": by_setup,
         "can_set_up": possible.is_ok(),
         "why_not": possible.err(),
     }))
+}
+
+fn first_run_done(engine: &mut Engine, params: &Params) -> Output {
+    use crate::guest_tools::HostSettings;
+    let done = params.flag("done").unwrap_or(true);
+    let path = &engine.host.settings;
+    // A damaged settings file is replaced, rather than leaving the screen stuck.
+    let mut settings = HostSettings::load(path).unwrap_or_default();
+    settings.first_run_done = done;
+    settings.save(path).map_err(CommandError::Failed)?;
+    Ok(json!({ "first_run_done": done }))
 }
 
 fn isolation(engine: &mut Engine, _params: &Params) -> Output {

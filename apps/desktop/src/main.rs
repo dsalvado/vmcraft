@@ -86,7 +86,8 @@ fn main() -> ExitCode {
             Vmcraft::new(backend::connect(), BUILD, preview)
                 .with_picker(Box::new(backend::NativePicker::new(ctx)))
                 .with_host_clipboard(Box::new(backend::SystemClipboard::default()))
-                .with_window_opener(Box::new(backend::open_window)),
+                .with_window_opener(Box::new(backend::open_window))
+                .with_first_run(),
         )
     }) {
         Ok(()) => ExitCode::SUCCESS,

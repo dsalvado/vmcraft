@@ -373,6 +373,7 @@ pub enum Open {
     MoveIn(Box<crate::moves::MoveIn>),
     ImportOvf(Box<crate::moves::ImportOvf>),
     Export(Box<crate::moves::ExportOva>),
+    FirstRun(Box<crate::first_run::FirstRun>),
 }
 
 impl Vmcraft {
@@ -860,7 +861,13 @@ impl Vmcraft {
                 .answers
                 .first()
                 .map_or(Outcome::Closed, |(_, outcome)| outcome.clone())),
-            Some(Open::Manager(_) | Open::Settings(_) | Open::Editor(_) | Open::Devices(_))
+            Some(
+                Open::Manager(_)
+                | Open::Settings(_)
+                | Open::Editor(_)
+                | Open::Devices(_)
+                | Open::FirstRun(_),
+            )
             | None => return,
         };
         self.finish(outcome);
@@ -1055,6 +1062,62 @@ impl Vmcraft {
         self.devices_line = crate::devices::status_line(usb.as_ref(), shares.as_ref());
     }
 
+    /// Opens Set Up This Computer, read afresh.
+    fn open_first_run(&mut self) {
+        let readiness = self.backend.run("host.readiness", &Map::new());
+        let setup = self.backend.run("host.setup-status", &Map::new());
+        self.dialog = Some(Open::FirstRun(Box::new(crate::first_run::FirstRun::new(
+            readiness, setup,
+        ))));
+    }
+
+    /// Opens Set Up This Computer at launch when it wasn't seen yet, or while something
+    /// VMs need is missing (M9.3). The desktop app asks for it; tests and scripts don't.
+    pub fn with_first_run(mut self) -> Self {
+        if self.commands.get("host.readiness").is_some()
+            && let Ok(readiness) = self.backend.run("host.readiness", &Map::new())
+            && crate::first_run::FirstRun::wanted(&readiness)
+        {
+            self.open_first_run();
+        }
+        self
+    }
+
+    /// Does what Set Up This Computer asked: the setup (then the screen again, read
+    /// afresh), reading again, or marking it seen and going on.
+    fn first_run_next(&mut self, next: crate::first_run::Next) {
+        use crate::first_run::Next;
+        match next {
+            Next::Setup => {
+                self.run_with("host.setup", &Map::new());
+                self.open_first_run();
+            }
+            Next::CheckAgain => self.open_first_run(),
+            Next::CreateVm | Next::Later => {
+                // Quietly: a note saying "done" would only be noise.
+                if self.commands.get("host.first-run-done").is_some()
+                    && let Err(why) = self.backend.run("host.first-run-done", &Map::new())
+                {
+                    self.notes.push(why);
+                }
+                if next == Next::CreateVm {
+                    self.open_new_vm();
+                }
+            }
+        }
+    }
+
+    /// Opens the New Virtual Machine wizard, read afresh.
+    fn open_new_vm(&mut self) {
+        self.back_to_manager = false;
+        self.back_to_editor = false;
+        let info = self.backend.run("host.info", &Map::new());
+        let catalog = self.backend.run("catalog.list", &Map::new());
+        self.dialog = Some(Open::NewVm(Box::new(
+            NewVmForm::new(info, catalog).browsable(self.picker.is_some()),
+        )));
+    }
+
     /// Opens the Virtual Network Editor, read afresh, showing network `select`.
     fn open_editor(&mut self, select: Option<&str>) {
         let networks = self.backend.run("network.list", &Map::new());
@@ -1195,6 +1258,7 @@ impl Vmcraft {
                     }
                 }
             }
+            (Outcome::FirstRun(next), _) => self.first_run_next(next),
             (Outcome::Take, Some(target)) => {
                 self.back_to_manager = true;
                 self.dialog = Some(Open::Take(TakeSnapshot::new(target)));
@@ -1312,6 +1376,13 @@ impl Vmcraft {
             }
             Some(Open::Editor(dialog)) => dialog.show(ui),
             Some(Open::Devices(dialog)) => dialog.show(ui),
+            Some(Open::FirstRun(dialog)) => {
+                let answer = dialog.show(ui);
+                if let Some(command) = dialog.take_copy() {
+                    self.to_copy.push(command);
+                }
+                answer
+            }
             Some(Open::MoveOut(dialog)) => {
                 let answer = dialog.show(ui);
                 ask_picker(&mut self.picker, dialog.take_browse());
@@ -1671,14 +1742,11 @@ impl Vmcraft {
                 self.back_to_manager = false;
                 self.open_devices();
             }
-            "vm.create" => {
+            "vm.create" => self.open_new_vm(),
+            "help.check-computer" => {
                 self.back_to_manager = false;
                 self.back_to_editor = false;
-                let info = self.backend.run("host.info", &Map::new());
-                let catalog = self.backend.run("catalog.list", &Map::new());
-                self.dialog = Some(Open::NewVm(Box::new(
-                    NewVmForm::new(info, catalog).browsable(self.picker.is_some()),
-                )));
+                self.open_first_run();
             }
             "edit.network-editor" => {
                 self.back_to_manager = false;
