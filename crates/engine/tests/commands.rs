@@ -140,6 +140,88 @@ fn info_reports_each_disks_size() {
 }
 
 #[test]
+fn the_wizard_s_custom_choices_reach_the_spec() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    // A qemu-img that writes down what it was asked and makes the file.
+    let qemu_img = dir.path().join("qemu-img");
+    let asked = dir.path().join("asked");
+    std::fs::write(
+        &qemu_img,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\nfor a; do file=$prev; prev=$a; done\n: > \"$file\"\n",
+            asked.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&qemu_img, std::fs::Permissions::from_mode(0o755)).unwrap();
+    engine.host.qemu_img = Some(qemu_img);
+
+    let bundle = create(
+        &registry,
+        &mut engine,
+        &dir,
+        json!({"disk-gib": 20, "cpus": 4, "cores-per-socket": 2, "disk-bus": "nvme",
+               "allocate": true, "network": "disconnected"}),
+    );
+    let info = registry
+        .run(
+            &mut engine,
+            "vm.info",
+            &args(json!({"bundle": bundle.to_str().unwrap()})),
+        )
+        .unwrap();
+    let spec = &info["spec"];
+    assert_eq!(spec["cpu"]["count"], 4);
+    assert_eq!(spec["cpu"]["cores_per_socket"], 2);
+    assert_eq!(spec["disks"][0]["bus"], "nvme");
+    assert_eq!(spec["nics"][0]["network"]["mode"], "disconnected", "{spec}");
+    let asked = std::fs::read_to_string(&asked).unwrap();
+    assert!(asked.contains("preallocation=falloc"), "{asked}");
+
+    // Without allocate the disk grows as the guest fills it; NAT is the default.
+    let mut arguments = args(
+        json!({"folder": dir.path().to_str().unwrap(), "name": "Plain",
+                                    "disk-gib": 20}),
+    );
+    let made = registry.run(&mut engine, "vm.create", &arguments).unwrap();
+    let info = registry
+        .run(
+            &mut engine,
+            "vm.info",
+            &args(json!({"bundle": made["bundle"]})),
+        )
+        .unwrap();
+    assert_eq!(info["spec"]["nics"][0]["network"]["mode"], "nat");
+    assert_eq!(info["spec"]["disks"][0]["bus"], "virtio-scsi");
+
+    // Cores that don't divide the processors, an unknown network, and allocating a
+    // copied image are refused before anything is made.
+    for (extra, name) in [
+        (json!({"cpus": 3, "cores-per-socket": 2}), "Odd"),
+        (json!({"network": "no-such-network"}), "Lost"),
+        (
+            json!({"allocate": true, "disk-image": "/images/cloud.qcow2"}),
+            "Copied",
+        ),
+    ] {
+        arguments = args(json!({"folder": dir.path().to_str().unwrap(), "name": name,
+                                "disk-gib": 20}));
+        arguments.extend(args(extra.clone()));
+        assert!(
+            registry.run(&mut engine, "vm.create", &arguments).is_err(),
+            "{extra}"
+        );
+        assert!(
+            !dir.path().join(format!("{name}.vmcraft")).exists(),
+            "{extra}"
+        );
+    }
+}
+
+#[test]
 fn windows_vms_get_virtio_devices_only_with_virtio_win() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new().unwrap();

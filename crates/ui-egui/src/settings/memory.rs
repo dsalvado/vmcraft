@@ -105,10 +105,12 @@ impl MemoryGuide {
     }
 }
 
-/// `mib` in GiB when it is a whole number of them, else in MiB.
+/// `mib` in GiB from 1 GiB up (to a tenth when not a whole number of them), else in MiB.
 fn size(mib: u64) -> String {
     if mib >= 1024 && mib.is_multiple_of(1024) {
         format!("{} GiB", mib / 1024)
+    } else if mib >= 1024 {
+        format!("{}.{} GiB", mib / 1024, (mib % 1024) * 10 / 1024)
     } else {
         format!("{mib} MiB")
     }
@@ -140,6 +142,8 @@ mod tests {
         let unknown = MemoryGuide::read(&Value::Null);
         assert!(unknown.marks().is_empty() && unknown.legend().is_empty());
         assert_eq!(unknown.top(), UNKNOWN_TOP_MIB);
-        assert_eq!(size(1536), "1536 MiB");
+        assert_eq!(size(1536), "1.5 GiB");
+        assert_eq!(size(31926), "31.1 GiB");
+        assert_eq!(size(512), "512 MiB");
     }
 }

@@ -26,6 +26,7 @@ it keeps the design's origin visible.
 | [main-window.md](main-window.md) | The main window: library, tabs, home page, VM summary page, toolbar, status bar, console and full screen |
 | [menus.md](menus.md) | Every menu and submenu, the library's right-click menu, and keyboard shortcuts |
 | [vm-settings.md](vm-settings.md) | The VM settings dialog: its Hardware and Options pages, and adding hardware |
+| [new-vm-wizard.md](new-vm-wizard.md) | The New Virtual Machine wizard, page by page |
 
 ## How vmcraft stands
 

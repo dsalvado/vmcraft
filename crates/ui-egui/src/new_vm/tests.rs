@@ -45,7 +45,7 @@ fn defaults_come_from_the_host_and_the_catalog() {
     assert_eq!(form.folder, "/home/someone/vmcraft");
     assert_eq!(form.default_user, "someone");
     assert_eq!(form.catalog.len(), 4);
-    assert_eq!(form.page, Page::Kind);
+    assert_eq!(form.page, Page::Welcome);
     assert!(form.host_notes().is_empty(), "{:?}", form.host_notes());
     let fedora = form.catalog.iter().find(|os| os.id == "fedora-45").unwrap();
     assert!(fedora.cloud_image && fedora.cached);
@@ -60,31 +60,56 @@ fn defaults_come_from_the_host_and_the_catalog() {
 }
 
 #[test]
-fn typical_skips_the_hardware_page_and_custom_has_it() {
+fn typical_skips_the_hardware_pages_and_custom_has_them() {
     let mut form = form();
-    assert!(!form.pages().contains(&Page::Hardware));
+    assert_eq!(
+        form.pages(),
+        [
+            Page::Welcome,
+            Page::Install,
+            Page::System,
+            Page::Name,
+            Page::Capacity,
+            Page::Ready
+        ]
+    );
     form.mode = Mode::Custom;
     assert_eq!(
         form.pages(),
         [
-            Page::Kind,
+            Page::Welcome,
+            Page::Install,
             Page::System,
-            Page::Source,
-            Page::Account,
-            Page::Hardware,
-            Page::Summary
+            Page::Name,
+            Page::Processors,
+            Page::Memory,
+            Page::Isolation,
+            Page::Network,
+            Page::DiskType,
+            Page::Disk,
+            Page::Capacity,
+            Page::DiskFile,
+            Page::Ready
         ]
     );
+    // No disk: no disk size or file; a cloud image: no Disk page, and an Account page.
+    form.disk = DiskChoice::None;
+    assert!(!form.pages().contains(&Page::Capacity) && !form.pages().contains(&Page::DiskFile));
+    form.source = Source::CloudImage;
+    let pages = form.pages();
+    assert!(pages.contains(&Page::Account) && pages.contains(&Page::Capacity));
+    assert!(!pages.contains(&Page::Disk));
     form.go_next().unwrap();
-    assert_eq!(form.page, Page::System);
+    assert_eq!(form.page, Page::Install);
     form.back();
     form.back();
-    assert_eq!(form.page, Page::Kind, "no page before the first");
+    assert_eq!(form.page, Page::Welcome, "no page before the first");
 }
 
 #[test]
 fn a_catalog_cloud_image_is_downloaded_here_then_made() {
     let mut form = form();
+    form.source = Source::CloudImage;
     form.choose("debian-13");
     assert_eq!(
         (form.source, form.cloud_init, form.name.as_str()),
@@ -94,8 +119,8 @@ fn a_catalog_cloud_image_is_downloaded_here_then_made() {
         (form.memory_mib.as_str(), form.disk_gib.as_str()),
         ("4096", "80")
     );
-    form.page = Page::Source;
-    assert!(form.check(Page::Source).unwrap_err().contains("Download"));
+    form.page = Page::System;
+    assert!(form.check(Page::System).unwrap_err().contains("Download"));
     assert!(form.watching());
 
     // The Download button asks for it; the progress comes back from the app.
@@ -122,7 +147,7 @@ fn a_catalog_cloud_image_is_downloaded_here_then_made() {
     );
     assert!(form.chosen().unwrap().cached);
     assert!(!form.watching());
-    form.check(Page::Source).unwrap();
+    form.check(Page::System).unwrap();
 
     let sent = arguments(&form);
     assert_eq!(sent["os"], "debian-13");
@@ -141,6 +166,7 @@ fn a_catalog_cloud_image_is_downloaded_here_then_made() {
 #[test]
 fn a_failed_download_is_said() {
     let mut form = form();
+    form.source = Source::CloudImage;
     form.choose("freebsd-15");
     form.answer("catalog.download", Err("no network".into()));
     let download = form.download.clone().unwrap();
@@ -157,29 +183,32 @@ fn a_failed_download_is_said() {
 #[test]
 fn a_linux_live_iso_can_run_without_a_disk() {
     let mut form = form();
-    form.choose("debian-13");
     form.source = Source::Installer;
-    assert!(form.check(Page::Source).unwrap_err().contains("ISO"));
+    form.choose("debian-13");
+    assert!(form.check(Page::Install).unwrap_err().contains("ISO"));
     form.image = "/isos/debian-live.iso".into();
-    form.no_disk = true;
+    form.disk = DiskChoice::None;
     let sent = arguments(&form);
     assert_eq!(
         (&sent["iso"], &sent["disk-gib"]),
         (&json!("/isos/debian-live.iso"), &json!(0))
     );
     assert!(!sent.contains_key("cloud-init") || sent["cloud-init"] == false);
-    assert!(form.summary()[1].contains("no disk"));
+    assert!(form.summary().join(" ").contains("with no disk"));
+    assert!(!form.pages().contains(&Page::Capacity));
     assert!(!form.sets_up_account());
 }
 
 #[test]
 fn windows_installs_unattended_with_a_made_or_own_password() {
     let mut form = form();
+    form.source = Source::Installer;
     form.choose("windows-11");
     assert_eq!(
         (form.source, form.unattended, form.tpm),
         (Source::Installer, true, true)
     );
+    assert!(form.pages().contains(&Page::Account));
     form.image = "/isos/win11.iso".into();
     let sent = arguments(&form);
     assert_eq!(
@@ -241,9 +270,11 @@ fn another_os_starts_as_before() {
         .as_object()
         .unwrap()
     );
-    form.source = Source::DiskImage;
+    // Custom's Disk page: a copy of an existing image.
+    form.mode = Mode::Custom;
+    form.disk = DiskChoice::Existing;
     assert!(form.accept().unwrap_err().contains("disk image"));
-    form.image = "/images/debian.qcow2".into();
+    form.disk_image = "/images/debian.qcow2".into();
     form.cloud_init = true;
     let sent = arguments(&form);
     assert_eq!(
@@ -360,6 +391,11 @@ fn isolated_asks_what_this_computer_gives_and_makes_it_partially() {
 
     form.name = "Mine".into();
     form.choose("");
+    assert!(
+        !arguments(&form).contains_key("isolation"),
+        "Typical always makes a Regular VM"
+    );
+    form.mode = Mode::Custom;
     let made = arguments(&form);
     assert_eq!(made["isolation"], "isolated");
     assert_eq!(made["partial"], true);
@@ -368,6 +404,8 @@ fn isolated_asks_what_this_computer_gives_and_makes_it_partially() {
 #[test]
 fn isolated_can_t_go_on_where_nothing_can_be_given() {
     let mut form = form();
+    form.mode = Mode::Custom;
+    form.page = Page::Isolation;
     form.sharing = "isolated".into();
     form.answer(
         "host.isolation-fit",
@@ -376,4 +414,104 @@ fn isolated_can_t_go_on_where_nothing_can_be_given() {
     assert!(form.go_next().is_err());
     form.sharing = "regular".into();
     assert!(form.go_next().is_ok());
+}
+
+#[test]
+fn custom_s_processors_network_and_disk_reach_vm_create() {
+    let mut with_host = info();
+    with_host["threads"] = json!(8);
+    with_host["memory_mib"] = json!(16384);
+    let mut form = NewVmForm::new(Ok(with_host), Ok(catalog()));
+    form.mode = Mode::Custom;
+    form.name = "Mine".into();
+    form.source = Source::Installer;
+    form.image = "/isos/debian.iso".into();
+    form.choose("debian-13");
+    assert_eq!((form.sockets.as_str(), form.cores.as_str()), ("1", "4"));
+    assert_eq!(form.threads, 8);
+
+    // Two processors of three cores: six in all, sent as cores per socket.
+    form.sockets = "2".into();
+    form.cores = "3".into();
+    form.processors_changed();
+    assert_eq!(form.cpus, "6");
+    let sent = arguments(&form);
+    assert_eq!(
+        (&sent["cpus"], &sent["cores-per-socket"]),
+        (&json!(6), &json!(3))
+    );
+    assert!(!sent.contains_key("network") && !sent.contains_key("disk-bus"));
+
+    // The memory slider's marks: the OS's and this computer's.
+    let guide = form.memory_guide();
+    assert_eq!(
+        (guide.recommended, guide.host, guide.most_recommended),
+        (Some(4096), Some(16384), Some(8192))
+    );
+
+    // A bridged network needs one chosen; network.list gives them.
+    form.network_kind = "bridged".into();
+    assert!(
+        form.check(Page::Network)
+            .unwrap_err()
+            .contains("bridged network")
+    );
+    form.answer(
+        "network.list",
+        Ok(json!({"networks": [{"name": "lan", "mode": "bridged"},
+                               {"name": "lab", "mode": "host-only"}]})),
+    );
+    assert_eq!(form.networks_of_kind().len(), 1);
+    form.network = "lan".into();
+    form.check(Page::Network).unwrap();
+    assert_eq!(arguments(&form)["network"], "lan");
+    form.network_kind = "none".into();
+    assert_eq!(arguments(&form)["network"], "disconnected");
+
+    // The disk's bus, and its room taken now.
+    form.disk_bus = "nvme".into();
+    form.allocate = true;
+    let sent = arguments(&form);
+    assert_eq!(
+        (&sent["disk-bus"], &sent["allocate"]),
+        (&json!("nvme"), &json!(true))
+    );
+    let rows = form.ready_rows();
+    let row = |name: &str| {
+        rows.iter()
+            .find(|(label, _)| *label == name)
+            .map(|(_, value)| value.clone())
+            .unwrap()
+    };
+    assert_eq!(row("Hard disk"), "80 GiB, NVMe, all its room taken now");
+    assert_eq!(row("Network adapter"), "Not connected");
+    assert_eq!(row("Processors"), "6 (2 processors with 3 cores each)");
+    assert_eq!(row("Install from"), "/isos/debian.iso");
+    // Only a new, empty disk is allocated now; Typical sends none of Custom's choices.
+    form.disk = DiskChoice::Existing;
+    form.disk_image = "/images/a.qcow2".into();
+    assert!(!arguments(&form).contains_key("allocate"));
+    form.disk = DiskChoice::New;
+    form.mode = Mode::Typical;
+    let sent = arguments(&form);
+    for key in ["network", "disk-bus", "cores-per-socket"] {
+        assert!(!sent.contains_key(key), "{key}");
+    }
+    assert_eq!(
+        sent["allocate"], true,
+        "Typical's Disk Size page has it too"
+    );
+}
+
+#[test]
+fn windows_without_virtio_win_is_offered_sata() {
+    let mut bare = NewVmForm::new(Ok(json!({"qemu_img": "/q", "swtpm": "/s"})), Ok(catalog()));
+    bare.source = Source::Installer;
+    bare.choose("windows-11");
+    assert_eq!(bare.recommended_bus(), "sata");
+    assert_eq!(form().recommended_bus(), "virtio-scsi");
+    // Windows can't go without a disk.
+    bare.mode = Mode::Custom;
+    bare.disk = DiskChoice::None;
+    assert!(bare.check(Page::Disk).unwrap_err().contains("disk"));
 }

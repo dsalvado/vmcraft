@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use tempfile::TempDir;
 use ui_egui::app::Open;
 use ui_egui::backend::{Backend, PathPicker, Pick, PickFor};
-use ui_egui::new_vm::{Mode, NewVmForm, Page, Source, clean_path};
+use ui_egui::new_vm::{DiskChoice, Mode, NewVmForm, Page, Source, clean_path};
 use ui_egui::{BuildInfo, Vmcraft};
 
 struct Local(Engine, Registry);
@@ -97,22 +97,70 @@ fn a_vm_is_made_from_the_form() {
     );
     // This host has nothing installed: said on the first page.
     assert!(opened.host_notes().iter().any(|n| n.contains("swtpm")));
-    shows(&app, &["New Virtual Machine", "Typical", "Custom"]);
+    shows(
+        &app,
+        &[
+            "New Virtual Machine",
+            "Typical (recommended)",
+            "Custom (advanced)",
+        ],
+    );
 
     // Every page shows; Next moves on, and a page that isn't complete says why.
     fill(&app, |f| f.mode = Mode::Custom);
     for (page, labels) in [
         (
-            Page::System,
-            &["Search", "Debian 13", "Another operating system"][..],
+            Page::Install,
+            &[
+                "An installer disc image (ISO) on this computer",
+                "A ready-made cloud image",
+                "I'll install the operating system later",
+            ][..],
         ),
-        (Page::Source, &["An empty disk", "An installer image"][..]),
-        (Page::Account, &[][..]),
         (
-            Page::Hardware,
-            &["Memory (MiB)", "Processors", "Hard disk (GiB)"][..],
+            Page::System,
+            &["Windows", "Linux", "BSD", "Other", "Version"][..],
         ),
-        (Page::Summary, &["Name", "Folder", "Browse…"][..]),
+        (
+            Page::Name,
+            &["Virtual machine name", "Location", "Browse…"][..],
+        ),
+        (
+            Page::Processors,
+            &["Number of processors", "Cores per processor"][..],
+        ),
+        (Page::Memory, &["Memory for this VM (MiB)", "Memory"][..]),
+        (Page::Isolation, &["Regular", "Isolated"][..]),
+        (
+            Page::Network,
+            &[
+                "Bridged",
+                "NAT (recommended)",
+                "Host-only",
+                "Private",
+                "No network connection",
+            ][..],
+        ),
+        (
+            Page::DiskType,
+            &["VirtIO SCSI (recommended)", "VirtIO block", "NVMe", "SATA"][..],
+        ),
+        (
+            Page::Disk,
+            &[
+                "Create a new virtual disk",
+                "Use a copy of an existing disk image",
+                "No disk",
+            ][..],
+        ),
+        (
+            Page::Capacity,
+            &[
+                "Maximum disk size (GiB)",
+                "Allocate all of the disk's room now",
+            ][..],
+        ),
+        (Page::Ready, &["Customize Hardware…"][..]),
     ] {
         fill(&app, |f| {
             f.mode = Mode::Custom;
@@ -121,26 +169,28 @@ fn a_vm_is_made_from_the_form() {
         shows(&app, labels);
     }
 
-    // A catalog OS whose image isn't downloaded: the Source page reads the progress
-    // through the app, and Create says to download it first.
+    // The Network page asks the app for this host's networks.
+    assert!(form(&app).networks.is_some(), "network.list was read");
+
+    // A catalog OS whose image isn't downloaded: the Operating System page reads the
+    // progress through the app, and Finish says to download it first.
     fill(&app, |f| {
+        f.source = Source::CloudImage;
         f.choose("debian-13");
-        f.page = Page::Source;
+        f.page = Page::System;
     });
-    shows(
-        &app,
-        &["The ready-made cloud image (no installer)", "Download"],
-    );
+    shows(&app, &["Version", "Download"]);
     assert_eq!(form(&app).download, None, "nothing is downloading");
     app.borrow_mut().accept_dialog();
     assert!(app.borrow().notes().iter().any(|n| n.contains("Download")));
 
     // A disk image that isn't there: refused, and the form comes back as it was.
     fill(&app, |f| {
+        f.source = Source::Empty;
         f.choose("");
         f.name = "Cloud".into();
-        f.source = Source::DiskImage;
-        f.image = dir.path().join("missing.qcow2").to_string_lossy().into();
+        f.disk = DiskChoice::Existing;
+        f.disk_image = dir.path().join("missing.qcow2").to_string_lossy().into();
         f.cloud_init = true;
         f.guest_user = "tester".into();
     });
@@ -157,7 +207,7 @@ fn a_vm_is_made_from_the_form() {
         f.name = "Plain".into();
         f.source = Source::Installer;
         f.image = "/isos/live.iso".into();
-        f.no_disk = true;
+        f.disk = DiskChoice::None;
     });
     app.borrow_mut().accept_dialog();
     let notes = app.borrow().notes().to_vec();
@@ -184,10 +234,10 @@ fn next_and_back_move_through_the_pages() {
     );
     let next = fixture.by_label("Next").unwrap();
     fixture.click(&next).idle(4);
-    assert_eq!(form(&app).page, Page::System);
+    assert_eq!(form(&app).page, Page::Install);
     let back = fixture.by_label("Back").unwrap();
     fixture.click(&back).idle(4);
-    assert_eq!(form(&app).page, Page::Kind);
+    assert_eq!(form(&app).page, Page::Welcome);
 
     // An incomplete page stays, saying why: an ISO without its path.
     fill(&app, |f| {
@@ -195,16 +245,14 @@ fn next_and_back_move_through_the_pages() {
         f.source = Source::Installer;
     });
     // A second apart, so clicks on the same spot aren't a double click.
-    for _ in 0..2 {
-        fixture.advance(1.0).idle(4);
-        let next = fixture.by_label("Next").unwrap();
-        fixture.click(&next).idle(4);
-    }
-    assert_eq!(form(&app).page, Page::Source);
     fixture.advance(1.0).idle(4);
     let next = fixture.by_label("Next").unwrap();
     fixture.click(&next).idle(4);
-    assert_eq!(form(&app).page, Page::Source);
+    assert_eq!(form(&app).page, Page::Install);
+    fixture.advance(1.0).idle(4);
+    let next = fixture.by_label("Next").unwrap();
+    fixture.click(&next).idle(4);
+    assert_eq!(form(&app).page, Page::Install);
     // Said in a toast (each frame turns the window's notes into toasts).
     assert!(
         fixture
@@ -255,7 +303,7 @@ fn browse_picks_the_iso_with_the_systems_dialog() {
     ));
     app.borrow_mut().fire("vm.create");
     fill(&app, |f| {
-        f.page = Page::Source;
+        f.page = Page::Install;
         f.source = Source::Installer;
     });
     {
@@ -312,4 +360,35 @@ fn pasted_paths_are_cleaned_up() {
     ] {
         assert_eq!(clean_path(pasted), path, "{pasted:?}");
     }
+}
+
+#[test]
+fn customize_hardware_makes_the_vm_then_opens_its_settings() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.create");
+    fill(&app, |f| {
+        f.mode = Mode::Custom;
+        f.source = Source::Installer;
+        f.image = "/isos/live.iso".into();
+        f.disk = DiskChoice::None;
+        f.name = "Tuned".into();
+        f.page = Page::Ready;
+    });
+    let shown = Rc::clone(&app);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    fixture.room(Vec2::new(1200.0, 1600.0)).idle(10);
+    assert!(
+        fixture.by_label("Finish").is_some(),
+        "the last page finishes"
+    );
+    let customize = fixture.by_label("Customize Hardware…").unwrap();
+    fixture.click(&customize).idle(6);
+    let notes = app.borrow().notes().to_vec();
+    assert!(
+        matches!(app.borrow_mut().dialog(), Some(Open::Settings(_))),
+        "{notes:?}"
+    );
+    let bundle = app.borrow().context().bundle.unwrap();
+    assert!(bundle.ends_with("Tuned.vmcraft"), "{bundle}");
 }

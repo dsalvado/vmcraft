@@ -278,7 +278,11 @@ fn usb_devices(engine: &mut Engine, _params: &Params) -> Output {
 
 fn info(engine: &mut Engine, _params: &Params) -> Output {
     let host = &engine.host;
+    let facts = logging::host::Facts::read();
     Ok(json!({
+        // The New VM wizard's processor and memory pages offer up to these.
+        "threads": facts.threads,
+        "memory_mib": facts.memory.map(|bytes| bytes / (1024 * 1024)),
         "qemu_x86_64": host.qemu_x86_64,
         "qemu_aarch64": host.qemu_aarch64,
         "qemu_img": host.qemu_img,

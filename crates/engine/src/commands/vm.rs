@@ -16,7 +16,7 @@ use super::library;
 use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec, Params, always};
 use crate::Engine;
 use crate::cloud_init;
-use crate::disk::{create_disk, image_format, import_disk};
+use crate::disk::{create_disk_with, image_format, import_disk};
 use crate::launcher;
 use crate::snapshot::{Repaired, memory_blocker, repair};
 
@@ -161,6 +161,11 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         "2",
         "Number of virtual CPUs.",
     ),
+    ParamSpec::optional(
+        "cores-per-socket",
+        ParamKind::Integer { min: 1, max: 1024 },
+        "Cores in each virtual processor (socket); it must divide cpus. Without it, QEMU's own layout.",
+    ),
     ParamSpec::with_default(
         "cpu-model",
         ParamKind::Choice(CPU_MODELS),
@@ -177,6 +182,23 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         ParamKind::Integer { min: 0, max: 65536 },
         "64",
         "Size of the first disk in GiB; 0 creates the VM without a disk.",
+    ),
+    ParamSpec::optional(
+        "disk-bus",
+        ParamKind::Choice(&["virtio-scsi", "virtio-blk", "nvme", "sata"]),
+        "How the first disk connects: virtio-scsi (the default; reports SSDs), virtio-blk, nvme or sata (which every guest has drivers for; the default for Windows without virtio-win).",
+    ),
+    ParamSpec::with_default(
+        "allocate",
+        ParamKind::Bool,
+        "false",
+        "Reserve the new disk's whole size on this computer now, instead of as the guest fills it. Not with disk-image.",
+    ),
+    ParamSpec::with_default(
+        "network",
+        ParamKind::Text { max_len: 64 },
+        "nat",
+        "What the VM's network adapter connects to: nat (its own NAT, the default), disconnected (no network), or one of this host's networks by name (network.list).",
     ),
     ParamSpec::with_default(
         "firmware",
@@ -1001,6 +1023,14 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
     if let Some(image) = &disk_image {
         image_format(image).map_err(CommandError::failed)?;
     }
+    let allocate = params.flag("allocate").unwrap_or(false);
+    if allocate && disk_image.is_some() {
+        return Err(CommandError::Failed(
+            "allocate is for a new empty disk, not one copied from a disk image".into(),
+        ));
+    }
+    let network =
+        super::network::attachment(engine, params.text("network").unwrap_or("nat"), None)?;
     let id = Uuid::new_v4();
     // Windows has no virtio drivers of its own: with virtio-win on the host it goes in
     // the tools drive at start, where Setup's "Load driver" finds them; without it the
@@ -1013,10 +1043,13 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         disks.push(Disk {
             id: "disk0".into(),
             file: spec::BundlePath::new("disks/disk0.qcow2").map_err(CommandError::failed)?,
-            bus: if plain {
-                DiskBus::Sata
-            } else {
-                DiskBus::VirtioScsi
+            bus: match params.text("disk-bus") {
+                Some("virtio-blk") => DiskBus::VirtioBlk,
+                Some("nvme") => DiskBus::Nvme,
+                Some("sata") => DiskBus::Sata,
+                Some(_) => DiskBus::VirtioScsi,
+                None if plain => DiskBus::Sata,
+                None => DiskBus::VirtioScsi,
             },
             report_ssd: SsdReport::Automatic,
             discard: true,
@@ -1043,7 +1076,11 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             count: u32::try_from(integer("cpus", |os| os.cpus).unwrap_or(2))
                 .map_err(CommandError::failed)?,
             model: params.text("cpu-model").unwrap_or("host").to_owned(),
-            cores_per_socket: None,
+            cores_per_socket: params
+                .integer("cores-per-socket")
+                .map(u32::try_from)
+                .transpose()
+                .map_err(CommandError::failed)?,
             nested: None,
             perf_counters: None,
         },
@@ -1068,9 +1105,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
                 NicModel::VirtioNet
             },
             mac: new_mac(&id)?,
-            network: NetworkAttachment::Nat {
-                forwards: Vec::new(),
-            },
+            network,
             connect_at_power_on: true,
             sr_iov: false,
         }],
@@ -1110,7 +1145,12 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
                 Some(image) => {
                     import_disk(qemu_img, image, &bundle.path_of(&disk.file), disk_gib << 30)
                 }
-                None => create_disk(qemu_img, &bundle.path_of(&disk.file), disk_gib << 30),
+                None => create_disk_with(
+                    qemu_img,
+                    &bundle.path_of(&disk.file),
+                    disk_gib << 30,
+                    allocate,
+                ),
             }
             .map_err(CommandError::failed),
             None => Err(CommandError::Failed("qemu-img is not installed".into())),

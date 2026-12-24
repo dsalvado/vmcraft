@@ -108,7 +108,8 @@ choices with a dot rather than a tree with lines.*
 ## New VM wizard and network editor
 
 *vmcraft (UI.10e, 18 Dec 2026): the wizard's pages open with a white band holding the
-page's title and its step ("Step 1 of 5"), as the mockup's wizard. vmcraft's mockup has
+page's title and its step ("Step 1 of 5"), as the mockup's wizard. Since UI.12 (23 Dec
+2026) the wizard follows its own notes, [new-vm-wizard.md](new-vm-wizard.md). vmcraft's mockup has
 no network editor screen (only a note of what it holds), so the editor keeps its own
 layout, in the window's theme.*
 

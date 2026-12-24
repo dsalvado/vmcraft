@@ -26,7 +26,7 @@ use tempfile::TempDir;
 use ui_egui::app::Open;
 use ui_egui::backend::Backend;
 use ui_egui::dialogs::Outcome;
-use ui_egui::new_vm::NewVmForm;
+use ui_egui::new_vm::{Mode, NewVmForm, Page};
 use ui_egui::settings::{NetworkSettings, OPTIONS, Pane};
 use ui_egui::{BuildInfo, Vmcraft};
 
@@ -153,9 +153,14 @@ fn the_wizard_shows_both_cards_and_what_isolated_gets_here() {
     let dir = TempDir::new().unwrap();
     let app = window(&dir);
     app.borrow_mut().fire("vm.create");
+    // Custom's Resource Isolation page; Typical always makes a Regular VM.
+    wizard(&app, |form| {
+        form.mode = Mode::Custom;
+        form.page = Page::Isolation;
+    });
     let fixture = shown(&app);
     for words in [
-        "How it shares this computer",
+        "Resource Isolation",
         "Regular",
         "Isolated",
         "Gains",

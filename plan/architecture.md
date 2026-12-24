@@ -554,7 +554,8 @@ and SR-IOV (off without virtual functions; the bridged network otherwise).
   this host for a VM of that size, before it exists (`check::preview`: the rows of what
   it keeps, those dropped as off with why, the preset it ends as, and the cores its
   processors and QEMU's threads would hold of the host's).
-- `new_vm`: the first page's `sharing` (regular or isolated) as two cards; Isolated
+- `new_vm`: `sharing` (regular or isolated) as two cards (on the first page until
+  UI.12 moved them to Custom's Resource Isolation page); Isolated
   asks `host.isolation-fit` through the form's request slot again whenever the
   processors or memory change, and `vm.create` gets `isolation` with `partial`.
 - `settings::resources`: the Resource isolation pane (`Pane::ResourceIsolation`), an
@@ -572,6 +573,35 @@ and SR-IOV (off without virtual functions; the bridged network otherwise).
 cgroup, boots `VMCRAFT_TEST_CLOUD_IMAGE` isolated, and finds QEMU by its `vm-<id>`
 cgroup to read each thread's `Cpus_allowed_list`. A second `Engine` on the same runtime
 root stands in for a restarted agent. Huge pages only with `VMCRAFT_TEST_HUGE_PAGES`.
+
+## New VM wizard (UI.12)
+
+The wizard (`ui-egui::new_vm`) follows the reference wizard's pages, as
+`docs/behaviour/new-vm-wizard.md` describes them. `new_vm.rs` holds the form: its
+state, `pages()`, `check(page)`, `accept()` (the `vm.create` arguments), the Ready
+page's `ready_rows()` and `notes()`, and the answers to its requests. `new_vm/pages.rs`
+draws it: `show` (the dialog, the band, a fixed page size, Back, Next or Finish,
+Cancel), one function per page, the Welcome panel (`welcome_art`) and the isolation
+cards.
+
+- `Page`: `Welcome`, `Compatibility` (Custom, when QEMU offers older machine versions),
+  `Install`, `System`, `Account` (a cloud image or a Windows ISO), `Name`, then Custom's
+  `Processors`, `Memory`, `Isolation`, `Network`, `DiskType`, `Disk` (not with a cloud
+  image), then `Capacity` and Custom's `DiskFile` when the VM has a disk, and `Ready`.
+  `Page::heading` gives each its title and question.
+- `Source` is where the system comes from (`CloudImage`, `Installer`, `Empty`);
+  `DiskChoice` is the first disk (`New`, `Existing`, a copy of an image, or `None`).
+- Typical sends none of Custom's choices: no isolation (always Regular), network, disk
+  bus or cores per socket. Both send `allocate` from Disk Size.
+- Requests through the one slot: `host.isolation-fit` (Custom), `network.list` on the
+  Network page, `catalog.download`, `catalog.cancel-download` and `catalog.downloads`.
+- Customize Hardware sets `customize` and accepts; once `vm.create` made the VM and its
+  tab is shown, the app opens its Settings › Hardware.
+- `vm.create`'s new arguments: `network` (as `vm.nic-add`'s: `nat`, `disconnected` or a
+  network by name), `disk-bus`, `cores-per-socket` (must divide `cpus`, as the spec
+  checks) and `allocate` (`engine::disk::create_disk_with`, `preallocation=falloc`;
+  refused with `disk-image`). `host.info` adds `threads` and `memory_mib` for the
+  Processors and Memory pages.
 
 ## Networks
 

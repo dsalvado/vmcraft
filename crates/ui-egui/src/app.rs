@@ -1129,6 +1129,7 @@ impl Vmcraft {
             Some(Open::NewVm(form)) => Some(form.clone()),
             _ => None,
         };
+        let customize = new_vm.as_ref().is_some_and(|form| form.customize);
         // The move and interchange forms come back as they were when the backend
         // refuses what they asked.
         let move_form = match &self.dialog {
@@ -1188,6 +1189,10 @@ impl Vmcraft {
                     && let Some(at) = self.library.iter().position(|vm| vm.bundle == bundle)
                 {
                     self.show_vm(at);
+                    // Customize Hardware: the new VM's Settings, on its Hardware page.
+                    if customize {
+                        self.open_settings(None, crate::settings::HARDWARE);
+                    }
                 }
             }
             (Outcome::Take, Some(target)) => {

@@ -461,6 +461,17 @@ pub fn create_overlay(
 /// Creates an empty qcow2 image of `size_bytes` (rounded up to whole 512-byte sectors)
 /// at `file`, which must not exist: `qemu-img create` would overwrite it.
 pub fn create_disk(qemu_img: &Path, file: &Path, size_bytes: u64) -> Result<(), DiskError> {
+    create_disk_with(qemu_img, file, size_bytes, false)
+}
+
+/// As [`create_disk`]; with `allocate`, the file's whole size is reserved on the host
+/// now (`preallocation=falloc`), so the guest never finds the host's disk full.
+pub fn create_disk_with(
+    qemu_img: &Path,
+    file: &Path,
+    size_bytes: u64,
+    allocate: bool,
+) -> Result<(), DiskError> {
     let shown = file.display().to_string();
     // An absolute path can't be read as a protocol name such as `nbd:` by qemu-img.
     if !file.is_absolute() {
@@ -480,7 +491,11 @@ pub fn create_disk(qemu_img: &Path, file: &Path, size_bytes: u64) -> Result<(), 
             "-f",
             "qcow2",
             "-o",
-            "cluster_size=65536,lazy_refcounts=on,preallocation=metadata",
+            if allocate {
+                "cluster_size=65536,lazy_refcounts=on,preallocation=falloc"
+            } else {
+                "cluster_size=65536,lazy_refcounts=on,preallocation=metadata"
+            },
         ])
         .arg(file)
         .arg(size.to_string())
