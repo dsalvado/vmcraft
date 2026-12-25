@@ -87,8 +87,9 @@ pub enum TreeError {
     Unreadable(String),
     #[error("is larger than {MAX_TREE_FILE} bytes")]
     TooLarge,
-    #[error("is version {0}, newer than this vmcraft reads ({TREE_VERSION})")]
-    Newer(u64),
+    /// A tree in a format this version doesn't read ([`vm_core::formats`]).
+    #[error("{0}")]
+    Format(String),
     #[error("holds more than {MAX_SNAPSHOTS} snapshots")]
     TooMany,
     #[error("snapshot {0} appears twice")]
@@ -129,13 +130,14 @@ impl SnapshotTree {
         }
         let unreadable = |e: serde_json::Error| TreeError::Unreadable(e.to_string());
         let value: serde_json::Value = serde_json::from_str(text).map_err(unreadable)?;
-        let version = value
-            .get("version")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| TreeError::Unreadable("it has no version".into()))?;
-        if version > u64::from(TREE_VERSION) {
-            return Err(TreeError::Newer(version));
-        }
+        vm_core::formats::check_json(
+            "The VM's snapshot list",
+            &value,
+            "version",
+            None,
+            TREE_VERSION,
+        )
+        .map_err(TreeError::Format)?;
         let file: TreeFile = serde_json::from_value(value).map_err(unreadable)?;
         let tree = Self {
             current: file.current,
@@ -397,15 +399,19 @@ mod tests {
                 id(n)
             )
         };
-        assert!(matches!(check("[]".into()), TreeError::Unreadable(_)));
+        assert!(matches!(check("[]".into()), TreeError::Format(_)));
         assert!(matches!(
             check("{\"snapshots\": []}".into()),
+            TreeError::Format(_)
+        ));
+        assert!(matches!(
+            check("{\"snapshots\": [}".into()),
             TreeError::Unreadable(_)
         ));
-        assert_eq!(
-            check("{\"version\": 7, \"snapshots\": []}".into()),
-            TreeError::Newer(7)
-        );
+        let TreeError::Format(newer) = check("{\"version\": 7, \"snapshots\": []}".into()) else {
+            panic!("a newer tree was read");
+        };
+        assert!(newer.contains(vm_core::formats::NEWER_WORDS), "{newer}");
         assert!(matches!(
             check("{\"version\": 1, \"snapshots\": [], \"x\": 1}".into()),
             TreeError::Unreadable(_)

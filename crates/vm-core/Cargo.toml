@@ -13,5 +13,8 @@ layer = "low"
 # Shared with the web build, so `cargo xtask ci` builds it for wasm32.
 wasm = true
 
+[dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

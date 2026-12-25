@@ -68,6 +68,10 @@ const SEEN: &[(&str, &str)] = &[
         "/mnt/usb/vm/vm.json: Read-only file system (os error 30)",
         "read-only",
     ),
+    (
+        "The library was saved by a newer version of the app (format 2; this version reads up to 1). Update the app to open it; nothing was changed.",
+        "newer-file",
+    ),
     ("Too many open files (os error 24)", "open-files"),
     (
         "QEMU refused device_add: failed to open host usb device /dev/fdset/1 (GenericError)",

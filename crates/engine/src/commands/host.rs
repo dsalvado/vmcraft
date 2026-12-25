@@ -374,8 +374,9 @@ fn first_run_done(engine: &mut Engine, params: &Params) -> Output {
     use crate::guest_tools::HostSettings;
     let done = params.flag("done").unwrap_or(true);
     let path = &engine.host.settings;
-    // A damaged settings file is replaced, rather than leaving the screen stuck.
-    let mut settings = HostSettings::load(path).unwrap_or_default();
+    // A damaged settings file is replaced, rather than leaving the screen stuck; one
+    // from a newer version is kept.
+    let mut settings = HostSettings::load_to_change(path).map_err(CommandError::Failed)?;
     settings.first_run_done = done;
     settings.save(path).map_err(CommandError::Failed)?;
     Ok(json!({ "first_run_done": done }))
@@ -465,8 +466,10 @@ fn virtio_win(engine: &mut Engine, params: &Params) -> Output {
         })?;
     }
     let host = &mut engine.host;
-    // A damaged settings file is replaced, rather than leaving the choice stuck.
-    let mut settings = HostSettings::load(&host.settings).unwrap_or_default();
+    // A damaged settings file is replaced, rather than leaving the choice stuck; one
+    // from a newer version is kept.
+    let mut settings =
+        HostSettings::load_to_change(&host.settings).map_err(CommandError::Failed)?;
     settings.virtio_win = chosen;
     settings
         .save(&host.settings)

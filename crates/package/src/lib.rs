@@ -184,7 +184,7 @@ pub enum PackageError {
     },
     #[error("this isn't a move package, or it is damaged: {0}")]
     Damaged(String),
-    #[error("the package was made by a newer version of this app (package format {0})")]
+    #[error("{}", vm_core::formats::newer("The move package", u64::from(*.0), FORMAT))]
     Newer(u32),
     #[error("{} changed while it was being packed", .0.display())]
     Changed(PathBuf),
@@ -504,7 +504,10 @@ impl Reader {
         let header: Header = serde_json::from_slice(&bytes)
             .map_err(|e| damaged(format!("its header is unreadable: {e}")))?;
         if header.format != FORMAT {
-            return Err(damaged(format!("unknown package format {}", header.format)));
+            return Err(damaged(vm_core::formats::unknown(
+                "The move package",
+                u64::from(header.format),
+            )));
         }
         if header.files > MAX_FILES {
             return Err(damaged(format!("it has more than {MAX_FILES} files")));

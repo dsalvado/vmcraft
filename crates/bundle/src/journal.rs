@@ -119,14 +119,18 @@ impl Bundle {
         if text.len() as u64 > MAX_JOURNAL {
             return Err(BundleError::Journal("too large".into()));
         }
-        let file: JournalFile =
+        let value: serde_json::Value =
             serde_json::from_str(&text).map_err(|e| BundleError::Journal(e.to_string()))?;
-        if file.version != JOURNAL_VERSION {
-            return Err(BundleError::Journal(format!(
-                "version {} is not one this vmcraft reads",
-                file.version
-            )));
-        }
+        vm_core::formats::check_json(
+            "The VM's record of an unfinished change",
+            &value,
+            "version",
+            None,
+            JOURNAL_VERSION,
+        )
+        .map_err(BundleError::Format)?;
+        let file: JournalFile =
+            serde_json::from_value(value).map_err(|e| BundleError::Journal(e.to_string()))?;
         if let Journal::Undo { created, .. } = &file.operation
             && created.len() > MAX_CREATED
         {

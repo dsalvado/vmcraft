@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "networks": [
+    {
+      "name": "lab-nat",
+      "mode": "nat",
+      "subnet": "192.168.120.0/24",
+      "dhcp": true
+    },
+    {
+      "name": "office",
+      "mode": "bridged",
+      "dhcp": false,
+      "host_adapter": "eth0"
+    },
+    {
+      "name": "host",
+      "mode": "host-only",
+      "subnet": "192.168.121.0/24",
+      "dhcp": true
+    },
+    {
+      "name": "cluster",
+      "mode": "private",
+      "dhcp": false
+    }
+  ]
+}

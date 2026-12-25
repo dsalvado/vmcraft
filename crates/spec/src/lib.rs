@@ -833,6 +833,9 @@ fn is_one_display(value: &u8) -> bool {
     *value == 1
 }
 
+/// What a spec is called in a refusal ([`vm_core::formats`]).
+const SPEC_WHAT: &str = "The VM's settings file";
+
 /// Why a spec could not be read or written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SpecError {
@@ -844,13 +847,11 @@ pub enum SpecError {
         column: usize,
         message: String,
     },
-    #[error("the spec has no spec_version")]
+    #[error("{}", vm_core::formats::unnumbered(SPEC_WHAT))]
     MissingVersion,
-    #[error(
-        "the spec is version {found}, made by a newer vmcraft; this one reads up to version {supported}"
-    )]
+    #[error("{}", vm_core::formats::newer(SPEC_WHAT, *found, *supported))]
     NewerVersion { found: u64, supported: u32 },
-    #[error("spec version {found} is not one vmcraft ever wrote")]
+    #[error("{}", vm_core::formats::unknown(SPEC_WHAT, *found))]
     UnknownVersion { found: u64 },
     #[error("the spec doesn't have the expected shape: {0}")]
     Shape(String),

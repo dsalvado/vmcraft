@@ -52,6 +52,9 @@ pub enum LinkError {
     Library(String),
     #[error("{CLONES_FILE}: {0}")]
     Record(String),
+    /// A record in a format this version doesn't read ([`vm_core::formats`]).
+    #[error("{0}")]
+    Format(String),
 }
 
 /// Finds templates in the library by id, each once.
@@ -215,14 +218,18 @@ pub fn recorded_clones(template: &Bundle) -> Result<Vec<CloneRecord>, LinkError>
     if text.len() as u64 > MAX_CLONES_FILE {
         return Err(LinkError::Record("too large".into()));
     }
-    let file: ClonesFile =
+    let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| LinkError::Record(e.to_string()))?;
-    if file.version != CLONES_VERSION {
-        return Err(LinkError::Record(format!(
-            "version {} is not one this vmcraft reads",
-            file.version
-        )));
-    }
+    vm_core::formats::check_json(
+        "The template's list of linked clones",
+        &value,
+        "version",
+        None,
+        CLONES_VERSION,
+    )
+    .map_err(LinkError::Format)?;
+    let file: ClonesFile =
+        serde_json::from_value(value).map_err(|e| LinkError::Record(e.to_string()))?;
     if file.clones.len() > MAX_CLONES {
         return Err(LinkError::Record("lists too many clones".into()));
     }

@@ -57,9 +57,7 @@ pub enum LibraryError {
     TooLarge { path: PathBuf },
     #[error("{path} can't be read ({why}); it was left as it is")]
     Unreadable { path: PathBuf, why: String },
-    #[error(
-        "{path} is version {found}, newer than this vmcraft reads ({LIBRARY_VERSION}); it was left as it is"
-    )]
+    #[error("{}", vm_core::formats::newer(&format!("The library ({})", path.display()), u64::from(*found), LIBRARY_VERSION))]
     Newer { path: PathBuf, found: u32 },
     #[error("the library is full ({MAX_ENTRIES} VMs)")]
     Full,
@@ -101,6 +99,11 @@ impl Library {
             .get("version")
             .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| unreadable("it has no version".into()))?;
+        if found == 0 {
+            return Err(unreadable(
+                "it has version 0, which was never written".into(),
+            ));
+        }
         if found > u64::from(LIBRARY_VERSION) {
             return Err(LibraryError::Newer {
                 path: path.to_owned(),

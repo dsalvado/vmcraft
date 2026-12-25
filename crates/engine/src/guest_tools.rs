@@ -32,6 +32,11 @@ const MAX_LISTED: usize = 64;
 pub const SETTINGS_FILE: &str = "host.json";
 /// The largest host settings file read.
 const MAX_SETTINGS: u64 = 64 * 1024;
+/// The format of [`SETTINGS_FILE`] this version writes (M9.5); files written before
+/// it carried one are format 1.
+pub const SETTINGS_VERSION: u32 = 1;
+/// What [`SETTINGS_FILE`] is called in a refusal ([`vm_core::formats`]).
+const SETTINGS_WHAT: &str = "This computer's settings file";
 
 /// A virtio-win ISO, as read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +135,15 @@ pub fn find(chosen: Option<&Path>, dirs: &[PathBuf]) -> Result<VirtioWin, String
     })
 }
 
+/// Why [`HostSettings`] weren't read, for [`HostSettings::load_to_change`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// Damaged: it may be replaced.
+    Damaged,
+    /// From a newer version: never replaced.
+    Newer,
+}
+
 /// Settings of this host's own (not of any VM), kept in [`SETTINGS_FILE`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,30 +164,63 @@ impl HostSettings {
     /// Reads the settings at `path`; none there is the defaults. The file is hostile:
     /// bounded, and paths must be absolute.
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::read(path).map_err(|(why, _)| why)
+    }
+
+    /// Reads the settings at `path` to change and save them: a damaged file gives the
+    /// defaults, so it is replaced rather than leaving a choice stuck, but a file from
+    /// a newer version is refused, and kept.
+    pub fn load_to_change(path: &Path) -> Result<Self, String> {
+        match Self::read(path) {
+            Ok(settings) => Ok(settings),
+            Err((why, Kept::Newer)) => Err(why),
+            Err((why, Kept::Damaged)) => {
+                log::warn!("replacing this computer's settings file, which can't be read: {why}");
+                Ok(Self::default())
+            }
+        }
+    }
+
+    fn read(path: &Path) -> Result<Self, (String, Kept)> {
         use std::io::Read as _;
+        let damaged = |why: String| (why, Kept::Damaged);
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+            Err(e) => return Err(damaged(format!("{}: {e}", path.display()))),
         };
         let mut text = Vec::new();
         file.take(MAX_SETTINGS + 1)
             .read_to_end(&mut text)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| damaged(format!("{}: {e}", path.display())))?;
         if text.len() as u64 > MAX_SETTINGS {
-            return Err(format!("{}: too large", path.display()));
+            return Err(damaged(format!("{}: too large", path.display())));
         }
-        let settings: Self = serde_json::from_slice(&text)
-            .map_err(|e| format!("{} can't be read: {e}", path.display()))?;
+        let mut value: serde_json::Value = serde_json::from_slice(&text)
+            .map_err(|e| damaged(format!("{} can't be read: {e}", path.display())))?;
+        vm_core::formats::check_json(SETTINGS_WHAT, &value, "version", Some(1), SETTINGS_VERSION)
+            .map_err(|why| {
+            let kept = if why.contains(vm_core::formats::NEWER_WORDS) {
+                Kept::Newer
+            } else {
+                Kept::Damaged
+            };
+            (why, kept)
+        })?;
+        if let Some(object) = value.as_object_mut() {
+            object.remove("version");
+        }
+        let settings: Self = serde_json::from_value(value)
+            .map_err(|e| damaged(format!("{} can't be read: {e}", path.display())))?;
         for (what, chosen) in [
             ("virtio-win", &settings.virtio_win),
             ("image cache", &settings.image_cache),
         ] {
             if chosen.as_ref().is_some_and(|path| !path.is_absolute()) {
-                return Err(format!(
+                return Err(damaged(format!(
                     "{}: the {what} path isn't absolute",
                     path.display()
-                ));
+                )));
             }
         }
         Ok(settings)
@@ -184,7 +231,11 @@ impl HostSettings {
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let folder = path.parent().unwrap_or(Path::new("."));
         crate::library::create_private_folder(folder).map_err(|e| fail(&e))?;
-        let mut text = serde_json::to_vec_pretty(self).map_err(|e| fail(&e))?;
+        let mut value = serde_json::to_value(self).map_err(|e| fail(&e))?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("version".into(), SETTINGS_VERSION.into());
+        }
+        let mut text = serde_json::to_vec_pretty(&value).map_err(|e| fail(&e))?;
         text.push(b'\n');
         let mut temporary = crate::library::tempfile_in(folder).map_err(|e| fail(&e))?;
         temporary

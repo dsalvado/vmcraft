@@ -1,0 +1,52 @@
+{
+  "spec_version": 1,
+  "id": "6f1c2a4e-3b7d-4c59-9e1a-2d8f0b5c7a91",
+  "name": "Windows 11 dev box",
+  "guest": {
+    "family": "windows",
+    "variant": "windows-11"
+  },
+  "arch": "x86_64",
+  "machine": {
+    "type": "q35",
+    "version": "8.2"
+  },
+  "cpu": {
+    "count": 4,
+    "model": "x86-64-v3"
+  },
+  "memory_mib": 8192,
+  "firmware": {
+    "type": "uefi",
+    "secure_boot": true
+  },
+  "tpm": true,
+  "disks": [
+    {
+      "id": "disk0",
+      "file": "disks/disk0.qcow2",
+      "bus": "virtio-scsi",
+      "report_ssd": "automatic",
+      "discard": true,
+      "boot_order": 1
+    }
+  ],
+  "cdroms": [
+    {
+      "id": "cd0",
+      "image": "/home/user/Downloads/Win11_24H2_English_x64.iso",
+      "boot_order": 2
+    }
+  ],
+  "nics": [
+    {
+      "id": "net0",
+      "model": "e1000e",
+      "mac": "52:54:00:3a:9c:01",
+      "network": {
+        "mode": "nat"
+      }
+    }
+  ],
+  "isolation": "regular"
+}

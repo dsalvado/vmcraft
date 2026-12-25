@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "vms": [
+    {
+      "bundle": "@HERE@/vms/Windows 11 dev box.vmcraft",
+      "id": "6f1c2a4e-3b7d-4c59-9e1a-2d8f0b5c7a91",
+      "name": "Windows 11 dev box"
+    },
+    {
+      "bundle": "@HERE@/vms/Linux server.vmcraft",
+      "id": "6f1c2a4e-3b7d-4c59-9e1a-2d8f0b5c7a91",
+      "name": "Linux server",
+      "favorite": true
+    },
+    {
+      "bundle": "@HERE@/vms/Linux workstation.vmcraft",
+      "id": "0d6c8f43-1a2b-4c5d-8e9f-a0b1c2d3e4f5",
+      "name": "Linux workstation"
+    }
+  ]
+}

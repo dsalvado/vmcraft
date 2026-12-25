@@ -505,7 +505,6 @@ fn a_bad_suspend_record_is_refused() {
     fs::write(bundle.root().join("suspend/memory.state"), b"ram").unwrap();
     for text in [
         "not json",
-        "{\"version\": 2, \"saved\": 0, \"qemu\": [8, 2]}",
         "{\"version\": 1, \"saved\": 0, \"qemu\": [8, 2], \"extra\": 1}",
     ] {
         fs::write(bundle.root().join("suspend/info.json"), text).unwrap();
@@ -515,6 +514,14 @@ fn a_bad_suspend_record_is_refused() {
         );
         assert!(bundle.verify_files().is_err());
     }
+    // One from a newer version is refused before its fields are read, and says so.
+    let newer = "{\"version\": 2, \"saved\": \"later\", \"more\": []}";
+    fs::write(bundle.root().join("suspend/info.json"), newer).unwrap();
+    let Err(BundleError::Format(why)) = bundle.suspended() else {
+        panic!("a newer suspend record was read");
+    };
+    assert!(why.contains(vm_core::formats::NEWER_WORDS), "{why}");
+    assert!(bundle.verify_files().is_err());
 }
 
 #[test]

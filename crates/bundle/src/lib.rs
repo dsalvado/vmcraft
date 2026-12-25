@@ -126,6 +126,9 @@ pub enum BundleError {
     Busy,
     #[error("{JOURNAL_FILE}: {0}")]
     Journal(String),
+    /// A record in a format this version doesn't read ([`vm_core::formats`]).
+    #[error("{0}")]
+    Format(String),
     #[error("an operation on this VM was interrupted; Check Files repairs it")]
     Interrupted,
     #[error("{0}: holds more than {MAX_TPM_FILES} files")]
@@ -539,14 +542,18 @@ impl Bundle {
         if text.len() as u64 > MAX_SUSPEND_INFO {
             return Err(BundleError::SuspendInfo("too large".into()));
         }
-        let info: SuspendInfo =
+        let value: serde_json::Value =
             serde_json::from_str(&text).map_err(|e| BundleError::SuspendInfo(e.to_string()))?;
-        if info.version != SuspendInfo::VERSION {
-            return Err(BundleError::SuspendInfo(format!(
-                "version {} is not one this vmcraft reads",
-                info.version
-            )));
-        }
+        vm_core::formats::check_json(
+            "The VM's saved state record",
+            &value,
+            "version",
+            None,
+            SuspendInfo::VERSION,
+        )
+        .map_err(BundleError::Format)?;
+        let info: SuspendInfo =
+            serde_json::from_value(value).map_err(|e| BundleError::SuspendInfo(e.to_string()))?;
         Ok(Some(info))
     }
 
@@ -606,14 +613,18 @@ impl Bundle {
         if text.len() as u64 > MAX_MOVED {
             return Err(BundleError::MovedAway("too large".into()));
         }
-        let moved: MovedAway =
+        let value: serde_json::Value =
             serde_json::from_str(&text).map_err(|e| BundleError::MovedAway(e.to_string()))?;
-        if moved.version != MovedAway::VERSION {
-            return Err(BundleError::MovedAway(format!(
-                "version {} is not one this vmcraft reads",
-                moved.version
-            )));
-        }
+        vm_core::formats::check_json(
+            "The VM's moved-away record",
+            &value,
+            "version",
+            None,
+            MovedAway::VERSION,
+        )
+        .map_err(BundleError::Format)?;
+        let moved: MovedAway =
+            serde_json::from_value(value).map_err(|e| BundleError::MovedAway(e.to_string()))?;
         Ok(Some(moved))
     }
 

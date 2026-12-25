@@ -646,6 +646,25 @@ sentences; `unmapped` is a raw error no rule knows.
   locally), each is added to that file, and the run fails when it isn't empty: the
   table grows with what the real tests meet.
 
+## File formats and upgrades (M9.5)
+
+Every file the app keeps carries a format number: `spec_version` in `vm.json`,
+`version` in the bundle's records (`snapshots.json`, `journal.json`,
+`suspend/info.json`, `moved.json`, `install/*.json`, a template's `clones.json`), the
+library, `networks.json` and this computer's settings (`host.json`, numbered from
+M9.5; a file without a number is format 1), and `format` in a move package's header.
+Each loader parses the JSON, checks the number with `vm_core::formats::check_json`
+and only then reads the rest into its type, so a newer file's new fields never hide
+that it is newer. Formats 1 to the current one are read (specs upgraded step by step
+in `spec::upgrade`); 0 or a missing number is refused as damaged; a newer one is
+refused with `vm_core::formats::newer`, one sentence holding `NEWER_WORDS`, which
+`vm_core::problems` reads as `newer-file`. Nothing is written back on a refusal:
+callers that change a file pass the loader's error on, and
+`HostSettings::load_to_change` replaces only a damaged settings file, never a newer
+one. Samples of every earlier format are in `crates/engine/tests/data/formats`
+(README there), opened by `crates/engine/tests/formats.rs`; they are never edited, and
+a new format adds a sample beside the old ones (`write_todays_samples`).
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

@@ -172,14 +172,16 @@ fn set_image_cache(engine: &mut Engine, params: &Params) -> Output {
         .unwrap_or_else(|| engine.host.image_cache_default.clone());
     std::fs::create_dir_all(&to)
         .map_err(|e| CommandError::Failed(format!("{}: {e}", to.display())))?;
+    // A damaged settings file is replaced, rather than leaving the choice stuck; one
+    // from a newer version is kept, and then nothing moves.
+    let mut settings =
+        HostSettings::load_to_change(&engine.host.settings).map_err(CommandError::Failed)?;
     let from = engine.host.image_cache.clone();
     let moved = if params.flag("move").unwrap_or(true) && from != to {
         crate::image_cache::move_all(&from, &to)
     } else {
         crate::image_cache::Moved::default()
     };
-    // A damaged settings file is replaced, rather than leaving the choice stuck.
-    let mut settings = HostSettings::load(&engine.host.settings).unwrap_or_default();
     settings.image_cache = chosen;
     settings
         .save(&engine.host.settings)

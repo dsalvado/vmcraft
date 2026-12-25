@@ -12,6 +12,7 @@ publish.workspace = true
 layer = "low"
 
 [dependencies]
+vm-core.workspace = true
 spec.workspace = true
 net.workspace = true
 uuid.workspace = true

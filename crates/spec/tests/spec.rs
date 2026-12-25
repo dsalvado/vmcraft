@@ -157,7 +157,7 @@ fn newer_specs_are_refused_with_a_clear_message() {
             supported: SPEC_VERSION
         }
     );
-    assert!(error.to_string().contains("newer vmcraft"));
+    assert!(error.to_string().contains(vm_core::formats::NEWER_WORDS));
 }
 
 #[test]

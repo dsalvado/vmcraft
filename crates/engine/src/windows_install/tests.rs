@@ -195,10 +195,10 @@ fn an_install_is_recorded_without_secrets_and_its_disk_made_from_the_keyring() {
     bundle
         .write_install_state("{\"version\": 2, \"user\": \"a\"}")
         .unwrap();
-    assert!(matches!(
-        state(&bundle),
-        Err(WindowsInstallError::Record(_))
-    ));
+    let Err(WindowsInstallError::Format(why)) = state(&bundle) else {
+        panic!("a newer install record was read");
+    };
+    assert!(why.contains(vm_core::formats::NEWER_WORDS), "{why}");
     bundle.write_install_state("{").unwrap();
     assert!(matches!(
         state(&bundle),

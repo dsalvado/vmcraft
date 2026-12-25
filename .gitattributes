@@ -13,6 +13,7 @@
 *.ico binary
 *.icns binary
 *.sig binary
+*.vmcraftpkg binary
 
 # Signed test data must keep its exact bytes, or its signature no longer matches.
 crates/release-verify/tests/data/** -text

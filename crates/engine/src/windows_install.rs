@@ -32,6 +32,9 @@ pub enum WindowsInstallError {
     Bundle(#[from] bundle::BundleError),
     #[error("the install's record in the VM's folder is damaged: {0}")]
     Record(String),
+    /// A record in a format this version doesn't read ([`vm_core::formats`]).
+    #[error("{0}")]
+    Format(String),
     #[error(
         "the Windows account's password isn't in this computer's keyring, so the install can't go on here"
     )]
@@ -567,14 +570,18 @@ pub fn generalize_state(bundle: &Bundle) -> Result<Option<GeneralizeState>, Wind
     let Some(text) = bundle.generalize_state()? else {
         return Ok(None);
     };
-    let state: GeneralizeState =
+    let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| WindowsInstallError::Record(e.to_string()))?;
-    if state.version != GENERALIZE_VERSION {
-        return Err(WindowsInstallError::Record(format!(
-            "version {} isn't known",
-            state.version
-        )));
-    }
+    vm_core::formats::check_json(
+        "The VM's generalize record",
+        &value,
+        "version",
+        None,
+        GENERALIZE_VERSION,
+    )
+    .map_err(WindowsInstallError::Format)?;
+    let state: GeneralizeState =
+        serde_json::from_value(value).map_err(|e| WindowsInstallError::Record(e.to_string()))?;
     Ok(Some(state))
 }
 
@@ -814,14 +821,18 @@ pub fn state(bundle: &Bundle) -> Result<Option<InstallState>, WindowsInstallErro
     let Some(text) = bundle.install_state()? else {
         return Ok(None);
     };
-    let state: InstallState =
+    let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| WindowsInstallError::Record(e.to_string()))?;
-    if state.version != STATE_VERSION {
-        return Err(WindowsInstallError::Record(format!(
-            "version {} isn't known",
-            state.version
-        )));
-    }
+    vm_core::formats::check_json(
+        "The VM's install record",
+        &value,
+        "version",
+        None,
+        STATE_VERSION,
+    )
+    .map_err(WindowsInstallError::Format)?;
+    let state: InstallState =
+        serde_json::from_value(value).map_err(|e| WindowsInstallError::Record(e.to_string()))?;
     Ok(Some(state))
 }
 

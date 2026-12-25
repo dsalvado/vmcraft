@@ -1,0 +1,132 @@
+{
+  "spec_version": 3,
+  "id": "0d6c8f43-1a2b-4c5d-8e9f-a0b1c2d3e4f5",
+  "name": "Linux workstation",
+  "guest": {
+    "family": "linux",
+    "variant": "debian-12"
+  },
+  "arch": "x86_64",
+  "machine": {
+    "type": "q35",
+    "version": "8.2"
+  },
+  "cpu": {
+    "count": 4,
+    "model": "x86-64-v3"
+  },
+  "memory_mib": 8192,
+  "firmware": {
+    "type": "uefi",
+    "secure_boot": false
+  },
+  "tpm": false,
+  "disks": [
+    {
+      "id": "disk0",
+      "file": "disks/disk0.qcow2",
+      "bus": "virtio-scsi",
+      "report_ssd": "automatic",
+      "discard": true,
+      "boot_order": 1
+    }
+  ],
+  "cdroms": [],
+  "nics": [
+    {
+      "id": "net0",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:01",
+      "network": {
+        "mode": "nat",
+        "forwards": [
+          {
+            "protocol": "tcp",
+            "host_port": 2222,
+            "guest_port": 22
+          },
+          {
+            "protocol": "tcp",
+            "host_address": "0.0.0.0",
+            "host_port": 8080,
+            "guest_port": 80
+          }
+        ]
+      }
+    },
+    {
+      "id": "net1",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:02",
+      "network": {
+        "mode": "nat-network",
+        "network": "lab-nat"
+      }
+    },
+    {
+      "id": "net2",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:03",
+      "network": {
+        "mode": "bridged",
+        "network": "office"
+      }
+    },
+    {
+      "id": "net3",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:04",
+      "network": {
+        "mode": "host-only",
+        "network": "host"
+      }
+    },
+    {
+      "id": "net4",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:05",
+      "network": {
+        "mode": "private",
+        "network": "cluster"
+      }
+    },
+    {
+      "id": "net5",
+      "model": "e1000e",
+      "mac": "52:54:00:3a:9c:06",
+      "network": {
+        "mode": "disconnected"
+      }
+    }
+  ],
+  "isolation": "regular",
+  "autostart": {
+    "order": 2,
+    "delay_secs": 30,
+    "wait_for_agent": true
+  },
+  "shared_folders": [
+    {
+      "name": "projects",
+      "host_path": "/home/someone/projects"
+    },
+    {
+      "name": "Media_RO",
+      "host_path": "/srv/media",
+      "read_only": true
+    }
+  ],
+  "usb": [
+    {
+      "vendor": "046d",
+      "product": "c52b",
+      "label": "Logitech receiver",
+      "auto_connect": true
+    },
+    {
+      "vendor": "0781",
+      "product": "5581",
+      "serial": "4C530001231020115142"
+    }
+  ]
+}

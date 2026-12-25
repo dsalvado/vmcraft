@@ -280,10 +280,10 @@ fn a_bad_tree_file_is_refused() {
         Err(BundleError::Snapshots(TreeError::Unreadable(_)))
     ));
     fs::write(&path, b"{\"version\": 2, \"snapshots\": []}").unwrap();
-    assert_eq!(
-        bundle.snapshots(),
-        Err(BundleError::Snapshots(TreeError::Newer(2)))
-    );
+    let Err(BundleError::Snapshots(TreeError::Format(why))) = bundle.snapshots() else {
+        panic!("a newer tree was read");
+    };
+    assert!(why.contains(vm_core::formats::NEWER_WORDS), "{why}");
 }
 
 #[cfg(unix)]

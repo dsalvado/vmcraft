@@ -189,7 +189,13 @@ fn host_settings_are_private_and_read_as_hostile() {
     assert_eq!(mode(&path), 0o600);
     assert_eq!(mode(path.parent().unwrap()), 0o700);
     HostSettings::default().save(&path).unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{\n  \"version\": 1\n}\n"
+    );
+    // Written before it carried a number: format 1.
+    std::fs::write(&path, r#"{"first_run_done": true}"#).unwrap();
+    assert!(HostSettings::load(&path).unwrap().first_run_done);
 
     for bad in [
         r#"{"virtio_win": "relative.iso"}"#,

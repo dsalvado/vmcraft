@@ -86,6 +86,17 @@ const fn problem(
 /// The rules, most particular first: the first that matches wins.
 const RULES: &[Rule] = &[
     rule(
+        &[crate::formats::NEWER_WORDS],
+        &[],
+        problem(
+            "newer-file",
+            "A file comes from a newer version of this app.",
+            "A newer version saved it in a format this one can't read, so it was left as it is.",
+            "Update this app through the launcher, or open the file on the computer that saved it.",
+            None,
+        ),
+    ),
+    rule(
         &[],
         &[
             "kvm kernel module: no such",
