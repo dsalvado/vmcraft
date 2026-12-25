@@ -265,7 +265,10 @@ impl Registry {
                 | CommandError::BadArguments(_)
                 | CommandError::Disabled(_)),
             ) => log::info!("{call}: refused: {error}"),
-            Err(error) => log::warn!("{call}: failed after {took} ms: {error}"),
+            Err(error) => {
+                log::warn!("{call}: failed after {took} ms: {error}");
+                crate::problems::note(id, &error.to_string());
+            }
         }
         // The VM's own log has the commands run on it while it runs (not the polled
         // reads), so its story is in one place.

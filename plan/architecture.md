@@ -624,6 +624,28 @@ required is missing, and by Help › Check This Computer. Its buttons answer wit
 afresh, `CheckAgain` reads again, `CreateVm` and `Later` mark it seen, and `CreateVm`
 opens the New VM wizard. Tests and scripts build the window without it.
 
+## Plain error messages (M9.4)
+
+Errors travel as text, from QEMU, QMP, the system, the helper or a download, to every
+front end. `vm_core::problems` (no dependencies, so the web build has it too) holds one
+table of rules: words a message must hold, and the problem they mean (a stable code,
+what happened, why, what to do, and a Fix: a command id, the engine's or the window's,
+that fixes it or opens where it is fixed). The first rule that matches wins, so the
+particular ones come first. `looks_raw` tells a raw error from the product's own
+sentences; `unmapped` is a raw error no rule knows.
+
+- The window (`ui-egui::problem`) reads each note as it posts it: a known error is a
+  card (title, why, what to do, Fix, Details…); Details opens `ProblemView`, with the
+  error's own text behind a toggle and Copy Details. Fix runs through `fire`.
+- The CLI prints the words under the error, for commands and for failed jobs.
+- The agent's error replies (`error.problem`) and failed jobs' state (`problem`) carry
+  the same fields as JSON (`engine::problems::explained`).
+- `engine::problems::note` runs on every failed command and job: an unmapped error is
+  logged (`unmapped error from <command>`) and counted in the process only, read by
+  `log.unmapped-errors`. With `VMCRAFT_TEST_UNMAPPED` set (the real tests, in CI and
+  locally), each is added to that file, and the run fails when it isn't empty: the
+  table grows with what the real tests meet.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder
@@ -1369,7 +1391,9 @@ this for bases outside the bundle. Node names come from the disk's place (`d0`, 
 when `qemu-img` could open a file that way at host detection (`host::has_io_uring`),
 else with QEMU's thread pool, always through the host's page cache (direct I/O was
 measured slower and is not used); each virtio-blk disk has an I/O thread of its own
-(`io-d0`, ...) and the SCSI controller one for its disks and drives (`io-scsi0`); the
+(`io-d0`, ...) and the SCSI controller one for its disks and drives (`io-scsi0`) on QEMU 9.0 and
+later only (`cmdline::scsi_iothread`: on 8.2 a CD/DVD medium swapped behind it could
+hang QEMU for good while other guests kept the disks busy, found in M9.4); the
 VM's own image gets a 128 MiB L2 cache (`cmdline::L2_CACHE_BYTES`, which QEMU trims to
 what the image needs); a snapshot's overlay, added while the VM runs, gets the same
 options (`RunningVm::disk_io`). New empty disks are made with metadata preallocation.

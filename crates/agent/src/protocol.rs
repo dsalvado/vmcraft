@@ -134,7 +134,10 @@ pub fn error_to_json(error: &CommandError) -> Value {
         CommandError::BadArguments(problems) => {
             json!({"code": code::BAD_ARGUMENTS, "message": message, "problems": problems})
         }
-        CommandError::Failed(reason) => json!({"code": code::FAILED, "message": reason}),
+        CommandError::Failed(reason) => match engine::problems::explained(reason) {
+            Some(problem) => json!({"code": code::FAILED, "message": reason, "problem": problem}),
+            None => json!({"code": code::FAILED, "message": reason}),
+        },
     }
 }
 

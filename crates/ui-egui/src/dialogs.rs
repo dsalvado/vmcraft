@@ -65,6 +65,7 @@ pub enum Outcome {
     CloseWindow(crate::closing::CloseHow),
     /// From Set Up This Computer: what to do next.
     FirstRun(crate::first_run::Next),
+    Problem(crate::problem::Next),
     /// Closed without doing anything.
     Closed,
 }

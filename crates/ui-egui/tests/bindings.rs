@@ -28,6 +28,22 @@ fn every_control_runs_a_known_command() {
     );
 }
 
+/// M9.4: a problem's Fix runs a command the window knows.
+#[test]
+fn every_problem_fix_runs_a_known_command() {
+    let engine = engine_ids();
+    let local: HashSet<&str> = UI_COMMANDS.iter().map(|(id, ..)| *id).collect();
+    let unknown: Vec<&str> = vm_core::problems::known()
+        .filter_map(|problem| problem.fix)
+        .map(|fix| fix.command)
+        .filter(|id| !local.contains(id) && !engine.contains(*id))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "fixes run unknown commands: {unknown:?}"
+    );
+}
+
 #[test]
 fn interface_and_engine_ids_never_collide() {
     let engine = engine_ids();

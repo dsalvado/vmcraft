@@ -164,8 +164,19 @@ mod app {
             }
             Err(error) => {
                 eprintln!("{PROGRAM}: {error}");
+                explain(&error);
                 exit_code(&error)
             }
+        }
+    }
+
+    /// The plain words for a known error, under the error itself (M9.4).
+    fn explain(error: &CommandError) {
+        if let Some(problem) = vm_core::problems::explain(&error.to_string()) {
+            eprintln!(
+                "\n{}\n{}\nWhat to do: {}",
+                problem.what, problem.why, problem.todo
+            );
         }
     }
 
@@ -194,6 +205,7 @@ mod app {
             }
             Err(error) => {
                 eprintln!("{PROGRAM}: {error}");
+                explain(&error);
                 exit_code(&error)
             }
         }
@@ -230,6 +242,7 @@ mod app {
                 }
                 State::Failed(why) => {
                     eprintln!("{PROGRAM}: {why}");
+                    explain(&CommandError::Failed(why));
                     return ExitCode::from(FAILED);
                 }
                 State::Cancelled => {
@@ -311,6 +324,7 @@ mod app {
             Err(CommandError::Disabled(_)) if engine.running_count() == 0 => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{PROGRAM}: {error}");
+                explain(&error);
                 exit_code(&error)
             }
         }

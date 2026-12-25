@@ -27,7 +27,7 @@ use craft::ui::runtime::commands::{
 };
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
-use craft::ui::runtime::toast::{self, Toast};
+use craft::ui::runtime::toast::{self, Toast, ToastEnd, ToastId};
 use craft::ui::sections::Section;
 use craft::ui::shell::{AppShell, Slot, SlotSize, ViewportWindow, ViewportWindowKind};
 use craft::ui::style::TypeRole;
@@ -69,6 +69,12 @@ use crate::settings::NetworkSettings;
 /// How often the Network panel looks again while an adapter waits for an address, in
 /// seconds.
 const NETWORK_REFRESH: f64 = 5.0;
+/// The note a copy leaves; notes starting so are never read as errors.
+const COPIED_PREFIX: &str = "Copied ";
+/// The note a long copy leaves.
+const COPIED: &str = "Copied to the clipboard.";
+/// Most problem cards followed at once.
+const MAX_PROBLEM_CARDS: usize = 16;
 
 /// How often the console asks again whether the guest has spice-vdagent, in seconds.
 const CLIPBOARD_AGENT_REFRESH: f64 = 5.0;
@@ -264,6 +270,8 @@ pub struct Vmcraft {
     selected: usize,
     /// Messages for the user, shown as toasts on the next pass.
     notes: Vec<String>,
+    /// The cards of known errors on screen, with the error's own text (M9.4).
+    problem_cards: Vec<(ToastId, &'static vm_core::problems::Problem, String)>,
     /// Why the backend's command list couldn't be read, if it couldn't.
     backend_error: Option<String>,
     about: About,
@@ -374,6 +382,7 @@ pub enum Open {
     ImportOvf(Box<crate::moves::ImportOvf>),
     Export(Box<crate::moves::ExportOva>),
     FirstRun(Box<crate::first_run::FirstRun>),
+    Problem(Box<crate::problem::ProblemView>),
 }
 
 impl Vmcraft {
@@ -407,6 +416,7 @@ impl Vmcraft {
             tabs: Vec::new(),
             selected: 0,
             notes: Vec::new(),
+            problem_cards: Vec::new(),
             backend_error,
             about: About::new(build),
             about_open: false,
@@ -866,7 +876,8 @@ impl Vmcraft {
                 | Open::Settings(_)
                 | Open::Editor(_)
                 | Open::Devices(_)
-                | Open::FirstRun(_),
+                | Open::FirstRun(_)
+                | Open::Problem(_),
             )
             | None => return,
         };
@@ -1259,6 +1270,7 @@ impl Vmcraft {
                 }
             }
             (Outcome::FirstRun(next), _) => self.first_run_next(next),
+            (Outcome::Problem(next), _) => self.problem_next(next, None),
             (Outcome::Take, Some(target)) => {
                 self.back_to_manager = true;
                 self.dialog = Some(Open::Take(TakeSnapshot::new(target)));
@@ -1380,6 +1392,13 @@ impl Vmcraft {
                 let answer = dialog.show(ui);
                 if let Some(command) = dialog.take_copy() {
                     self.to_copy.push(command);
+                }
+                answer
+            }
+            Some(Open::Problem(dialog)) => {
+                let answer = dialog.show(ui);
+                if let Some(details) = dialog.take_copy() {
+                    self.to_copy.push(details);
                 }
                 answer
             }
@@ -2140,6 +2159,67 @@ impl Vmcraft {
         self.refresh_status();
     }
 
+    /// Posts the notes as toasts: a known error as a card with what happened, why,
+    /// what to do, Fix and Details (M9.4); anything else as it is. Then acts on the
+    /// cards' actions taken since.
+    fn post_notes(&mut self, ctx: &egui::Context) {
+        for note in std::mem::take(&mut self.notes) {
+            let problem = if note.starts_with(COPIED_PREFIX) {
+                None
+            } else {
+                vm_core::problems::explain(&note)
+            };
+            match problem {
+                Some(problem) => {
+                    let id = toast::post(ctx, &WindowKey::main(), crate::problem::toast(problem));
+                    self.problem_cards.push((id, problem, note));
+                    if self.problem_cards.len() > MAX_PROBLEM_CARDS {
+                        self.problem_cards.remove(0);
+                    }
+                }
+                None => {
+                    toast::post(ctx, &WindowKey::main(), Toast::new(note));
+                }
+            }
+        }
+        let mut taken = Vec::new();
+        self.problem_cards
+            .retain(|(id, problem, detail)| match toast::end(ctx, *id) {
+                None => true,
+                Some(ToastEnd::Action(index)) => {
+                    taken.push((
+                        crate::problem::card_action(problem, index),
+                        *problem,
+                        detail.clone(),
+                    ));
+                    false
+                }
+                Some(_) => false,
+            });
+        for (next, problem, detail) in taken {
+            self.problem_next(next, Some((problem, detail)));
+        }
+    }
+
+    /// Acts on a problem's card or dialog: runs the fix, or opens the details.
+    fn problem_next(
+        &mut self,
+        next: crate::problem::Next,
+        card: Option<(&'static vm_core::problems::Problem, String)>,
+    ) {
+        match next {
+            crate::problem::Next::Fix(command) => self.fire(command),
+            crate::problem::Next::Details => {
+                if let Some((problem, detail)) = card {
+                    self.dialog = Some(Open::Problem(Box::new(crate::problem::ProblemView::new(
+                        problem, &detail,
+                    ))));
+                }
+            }
+            crate::problem::Next::Close => {}
+        }
+    }
+
     /// Shows the window.
     pub fn ui(&mut self, ui: &mut Ui) {
         self.sync_menu_tabs();
@@ -2154,7 +2234,12 @@ impl Vmcraft {
             let clipboard = ClipboardHandle::of(ui.ctx());
             match clipboard.offer(&[ClipItem::Text(text.as_str().into())]) {
                 Ok(_) => {
-                    self.notes.push(format!("Copied {text}"));
+                    // A long copy (a problem's details) is named, not quoted.
+                    self.notes.push(if text.len() > 80 || text.contains('\n') {
+                        COPIED.to_owned()
+                    } else {
+                        format!("Copied {text}")
+                    });
                     self.last_copied = Some(text);
                 }
                 Err(error) => self.notes.push(format!("Couldn't copy: {error}")),
@@ -2163,9 +2248,7 @@ impl Vmcraft {
         self.copy_password(ui.ctx());
         self.poll_copies(ui.ctx());
         self.poll_jobs(ui.ctx());
-        for note in std::mem::take(&mut self.notes) {
-            toast::post(ui.ctx(), &WindowKey::main(), Toast::new(note));
-        }
+        self.post_notes(ui.ctx());
         if !(self.full_screen && self.full_screen_ui(ui)) {
             self.full_screen = false;
             // UI.10a: the window, and every menu and dialog opened from it, in the

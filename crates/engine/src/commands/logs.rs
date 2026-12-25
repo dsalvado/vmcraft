@@ -118,6 +118,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(read_vm),
         },
         Command {
+            id: "log.unmapped-errors",
+            label: "Unmapped Errors",
+            description: "Gives the raw errors (from QEMU, QMP or the system) this process met that have no plain explanation yet: the total and each message's count. Counted on this computer only, never sent anywhere.",
+            shortcut: None,
+            params: &[],
+            enabled: always,
+            implementation: Implementation::Ready(unmapped_errors),
+        },
+        Command {
             id: "vm.log-folder",
             label: "Open VM Log Folder",
             description: "Gives the folder in the VM's bundle holding its logs.",
@@ -127,6 +136,15 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(vm_folder),
         },
     ]
+}
+
+fn unmapped_errors(_engine: &mut Engine, _params: &Params) -> Output {
+    let (total, list) = crate::problems::counts();
+    let errors: Vec<Value> = list
+        .into_iter()
+        .map(|(message, count)| json!({"message": message, "count": count}))
+        .collect();
+    Ok(json!({"total": total, "errors": errors}))
 }
 
 fn app_folder(engine: &mut Engine, _params: &Params) -> Output {

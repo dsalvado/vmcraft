@@ -28,6 +28,7 @@ Check which ones actually ran.
 | `VMCRAFT_TEST_WINDOWS_EVALUATION` | Set (any value) for Microsoft's evaluation media, which take no product key |
 | `VMCRAFT_TEST_WINFSP` | A WinFsp MSI the Windows shared-folder test copies into the guest |
 | `VMCRAFT_TEST_KEEP` | Set to keep a failed Windows run's folder (disks, logs) to look at |
+| `VMCRAFT_TEST_UNMAPPED` | A file the engine adds each raw error with no plain words to (M9.4). Set it for every real-test run and check it's empty afterwards (CI fails otherwise); an entry means a rule is missing in `vm-core`'s `problems` table, or the test's expected failure needs one |
 
 ## The usual run
 

@@ -92,7 +92,20 @@ jobs:
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # M9.4: every raw error the real tests meet must have plain words; the engine
+      # adds the ones that don't to this file, and the run fails when it isn't empty.
       - run: cargo test --workspace --locked -- --ignored
+        env:
+          VMCRAFT_TEST_UNMAPPED: ${{ runner.temp }}/unmapped.txt
+      - name: No unmapped errors
+        if: always()
+        run: |
+          file="$RUNNER_TEMP/unmapped.txt"
+          if [ -s "$file" ]; then
+            echo "Raw errors with no plain words (add rules to vm-core's problems table):"
+            sort "$file" | uniq -c
+            exit 1
+          fi
       # The bridged-network test needs the real root: a macvtap's device belongs to it.
       # It makes its own network namespace and a veth pair, never touching the runner's
       # network.

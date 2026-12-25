@@ -357,6 +357,18 @@ pub fn iothread_id(node: &str) -> String {
     format!("io-{node}")
 }
 
+/// The oldest QEMU whose SCSI controller gets an I/O thread (M9.4). On QEMU 8.2 a
+/// medium swapped or ejected on a SCSI CD/DVD drive behind an I/O thread could hang
+/// QEMU for good while other guests kept the disks busy: `blockdev-change-medium`
+/// went unanswered for 3 minutes and `quit` after it. virtio-blk disks keep theirs.
+pub const SCSI_IOTHREAD_QEMU: (u32, u32) = (9, 0);
+
+/// Whether the SCSI controller gets an I/O thread on QEMU `version` (an unknown
+/// version is taken as new enough).
+pub fn scsi_iothread(version: Option<(u32, u32)>) -> bool {
+    version.is_none_or(|v| v >= SCSI_IOTHREAD_QEMU)
+}
+
 pub fn disk_node(index: usize) -> String {
     format!("d{index}")
 }
@@ -957,12 +969,14 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
     // drive of Linux and BSD guests.
     let needs_scsi = spec.disks.iter().any(|d| d.bus == DiskBus::VirtioScsi) || tools_on_scsi(spec);
     if needs_scsi {
-        let iothread = iothread_id("scsi0");
-        args.json("-object", &json!({"qom-type": "iothread", "id": iothread}));
-        args.json(
-            "-device",
-            &json!({"driver": "virtio-scsi-pci", "id": "scsi0", "iothread": iothread}),
-        );
+        let controller = if scsi_iothread(launch.qemu_version) {
+            let iothread = iothread_id("scsi0");
+            args.json("-object", &json!({"qom-type": "iothread", "id": iothread}));
+            json!({"driver": "virtio-scsi-pci", "id": "scsi0", "iothread": iothread})
+        } else {
+            json!({"driver": "virtio-scsi-pci", "id": "scsi0"})
+        };
+        args.json("-device", &controller);
     }
     let mut sata_port = 0_usize;
     let mut next_sata = |what: &str| {
@@ -2246,9 +2260,22 @@ mod tests {
         let file = blockdevs.iter().find(|b| b["node-name"] == "d0f").unwrap();
         assert!(file.get("aio").is_none() && file.get("cache").is_none());
 
-        // SCSI disks share their controller's I/O thread.
+        // SCSI disks share their controller's I/O thread, from QEMU 9.0.
         let scsi = spec_with(|v| v["disks"][0]["bus"] = json!("virtio-scsi"));
-        let args = strings(&launch_for(&scsi, &fw));
+        let old = strings(&launch_for(&scsi, &fw));
+        let controller = json_values(&old, "-device")
+            .into_iter()
+            .find(|d| d["driver"] == "virtio-scsi-pci")
+            .unwrap();
+        assert!(controller.get("iothread").is_none(), "{controller}");
+        assert!(
+            !json_values(&old, "-object")
+                .iter()
+                .any(|o| o["id"] == "io-scsi0")
+        );
+        let mut newer = launch_for(&scsi, &fw);
+        newer.qemu_version = Some((9, 0));
+        let args = strings(&newer);
         let devices = json_values(&args, "-device");
         let controller = devices
             .iter()

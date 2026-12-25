@@ -156,7 +156,10 @@ impl Job {
         if *state != State::Cancelled {
             match &next {
                 State::Done(_) => log::info!("job {} done: {}", self.id, self.label),
-                State::Failed(why) => log::warn!("job {} failed: {}: {why}", self.id, self.label),
+                State::Failed(why) => {
+                    log::warn!("job {} failed: {}: {why}", self.id, self.label);
+                    crate::problems::note(&self.label, why);
+                }
                 _ => {}
             }
             *state = next;
@@ -176,7 +179,10 @@ impl Job {
             }),
             State::Finishing => json!({"state": "running", "phase": "Finishing"}),
             State::Done(result) => json!({"state": "done", "result": result}),
-            State::Failed(why) => json!({"state": "failed", "why": why}),
+            State::Failed(why) => match crate::problems::explained(&why) {
+                Some(problem) => json!({"state": "failed", "why": why, "problem": problem}),
+                None => json!({"state": "failed", "why": why}),
+            },
             State::Cancelled => json!({"state": "cancelled"}),
         };
         if let (Some(report), Some(fields)) = (report.as_object_mut(), fields.as_object()) {
