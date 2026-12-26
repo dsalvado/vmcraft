@@ -1,0 +1,103 @@
+{
+  "spec_version": 2,
+  "id": "6f1c2a4e-3b7d-4c59-9e1a-2d8f0b5c7a91",
+  "name": "Linux server",
+  "guest": {
+    "family": "linux",
+    "variant": "debian-12"
+  },
+  "arch": "x86_64",
+  "machine": {
+    "type": "q35",
+    "version": "8.2"
+  },
+  "cpu": {
+    "count": 4,
+    "model": "x86-64-v3"
+  },
+  "memory_mib": 8192,
+  "firmware": {
+    "type": "uefi",
+    "secure_boot": false
+  },
+  "tpm": false,
+  "disks": [
+    {
+      "id": "disk0",
+      "file": "/etc/shadow",
+      "bus": "virtio-scsi",
+      "report_ssd": "automatic",
+      "discard": true,
+      "boot_order": 1
+    }
+  ],
+  "cdroms": [],
+  "nics": [
+    {
+      "id": "net0",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:01",
+      "network": {
+        "mode": "nat",
+        "forwards": [
+          {
+            "protocol": "tcp",
+            "host_port": 2222,
+            "guest_port": 22
+          },
+          {
+            "protocol": "tcp",
+            "host_address": "0.0.0.0",
+            "host_port": 8080,
+            "guest_port": 80
+          }
+        ]
+      }
+    },
+    {
+      "id": "net1",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:02",
+      "network": {
+        "mode": "nat-network",
+        "network": "lab-nat"
+      }
+    },
+    {
+      "id": "net2",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:03",
+      "network": {
+        "mode": "bridged",
+        "network": "office"
+      }
+    },
+    {
+      "id": "net3",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:04",
+      "network": {
+        "mode": "host-only",
+        "network": "host"
+      }
+    },
+    {
+      "id": "net4",
+      "model": "virtio-net",
+      "mac": "52:54:00:3a:9c:05",
+      "network": {
+        "mode": "private",
+        "network": "cluster"
+      }
+    },
+    {
+      "id": "net5",
+      "model": "e1000e",
+      "mac": "52:54:00:3a:9c:06",
+      "network": {
+        "mode": "disconnected"
+      }
+    }
+  ],
+  "isolation": "regular"
+}

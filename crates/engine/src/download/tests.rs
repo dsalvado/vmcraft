@@ -591,3 +591,31 @@ mod signed {
         );
     }
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1500))]
+
+    // M9.6: a publisher's checksum file is read only from its own host, but is still
+    // outside input: any text gives a checksum of the right length or a reason.
+    #[test]
+    fn any_checksum_file_is_read_or_refused(
+        text in "\\PC{0,300}",
+        lines in proptest::collection::vec(
+            ("(SHA256|SHA512|sha256|)", "[ *()=]{0,3}", "[ -~]{0,20}", "[0-9a-fA-F]{0,130}"),
+            0..6),
+        file in "[a-z0-9.-]{0,12}",
+    ) {
+        let shaped: String = lines
+            .iter()
+            .map(|(kind, sep, name, sum)| format!("{kind}{sep}{name}{sep}{sum}\n{sum}  {name}\n"))
+            .collect();
+        for checksum in [Checksum::Sha256, Checksum::Sha512] {
+            let want = if matches!(checksum, Checksum::Sha256) { 32 } else { 64 };
+            for input in [&text, &shaped] {
+                if let Ok(sum) = find_checksum(input, &file, checksum) {
+                    proptest::prop_assert_eq!(sum.len(), want);
+                }
+            }
+        }
+    }
+}

@@ -494,4 +494,43 @@ mod tests {
         fs::write(&path, vec![b' '; MAX_LEASE_FILE as usize + 10]).unwrap();
         assert!(load_leases(&path).is_empty());
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1500))]
+
+        // M9.6: every byte from a guest is hostile: the length prefix, the frame, an
+        // ARP or DHCP message in it, and a lease file left by an earlier run.
+        #[test]
+        fn any_guest_bytes_are_framed_answered_or_dropped(
+            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..600),
+            arp in proptest::prelude::any::<bool>(),
+        ) {
+            let mut reader = bytes.as_slice();
+            for _ in 0..16 {
+                match read_frame(&mut reader) {
+                    Ok(frame) => proptest::prop_assert!((MIN_FRAME..=MAX_FRAME).contains(&frame.len())),
+                    Err(_) => break,
+                }
+            }
+            let mut frame = bytes.clone();
+            if arp && frame.len() >= 14 {
+                frame[12..14].copy_from_slice(&ARP.to_be_bytes());
+            }
+            let server = Ipv4Addr::new(10, 1, 0, 1);
+            if let Some(reply) = arp_reply(&frame, server) {
+                proptest::prop_assert_eq!(&reply[22..28], &SERVER_MAC);
+            }
+            let config = dhcp::Config::new(Ipv4Addr::new(10, 1, 0, 0), 24, server, None, vec![], 60).unwrap();
+            let mut host = DhcpHost::new(Dhcp { config, leases: None });
+            let _ = host.answer(&frame);
+        }
+
+        #[test]
+        fn any_lease_file_is_read_or_ignored(text in "\\PC{0,400}") {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("leases.json");
+            std::fs::write(&path, &text).unwrap();
+            let _ = load_leases(&path);
+        }
+    }
 }

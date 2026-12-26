@@ -665,6 +665,25 @@ one. Samples of every earlier format are in `crates/engine/tests/data/formats`
 (README there), opened by `crates/engine/tests/formats.rs`; they are never edited, and
 a new format adds a sample beside the old ones (`write_todays_samples`).
 
+## Hardening (M9.6)
+
+Every parser of outside input has property tests, written with `proptest` (a
+dev-dependency only, default features off) beside the crate's own tests, so the gate
+runs them: `tests/hardening.rs` in `dhcp`, `qmp`, `agent`, `netd` and `spec`, and
+`proptest!` blocks in the unit tests of `iso`, `package`, `ovf`, `rfb`, `usb`,
+`switch`, `bundle` (qcow2), `openpgp-verify`, `release-verify` and `engine` (publishers'
+checksum files). They feed any bytes and edited good samples, check the result
+(nothing outside the folder chosen, leases in their network, a refusal running
+nothing) and never use the network, the host's devices or the user's files: the
+helper's test runs a recording runner on a fake sysfs, the agent's a fresh engine
+whose commands only read. A failing case is shrunk by proptest and should become a
+fixed test beside it. `crates/engine/tests/malformed.rs` gives the hostile files in
+`crates/engine/tests/data/malformed` (README there, remade by
+`write_malformed_samples`) to the import commands, and arbitrary OVF numbers to
+`vm.ovf-info` and `vm.import-ovf`. Numbers from outside are formatted or multiplied in
+`u128` or with checked arithmetic. `deny.toml`'s ignored advisories are reviewed when
+the craft-libs pin or zbus moves.
+
 ## Networks
 
 The host's networks live in `networks.json` in the user's config folder

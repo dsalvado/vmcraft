@@ -272,4 +272,24 @@ mod tests {
             let _ = parse_header(&bytes);
         }
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2000))]
+
+        // M9.6: a real header with fields changed, cut short, or followed by anything.
+        #[test]
+        fn changed_headers_are_read_or_refused(
+            changes in proptest::collection::vec((0_usize..112, proptest::prelude::any::<u8>()), 1..8),
+            cut in proptest::prelude::any::<proptest::sample::Index>(),
+        ) {
+            let mut bytes = PLAIN_V3.to_vec();
+            for (at, value) in changes {
+                if let Some(byte) = bytes.get_mut(at) {
+                    *byte = value;
+                }
+            }
+            let _ = parse_header(&bytes);
+            let _ = parse_header(&bytes[..cut.index(bytes.len())]);
+        }
+    }
 }

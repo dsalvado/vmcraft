@@ -326,3 +326,55 @@ fn the_kernels_uevents_can_be_listened_to() {
     let listener = uevent::Listener::open().unwrap();
     let _ = listener.next(std::time::Duration::from_millis(50)).unwrap();
 }
+
+// Property tests (M9.6): a device's strings come from the device, uevents from the
+// kernel's socket; neither is trusted.
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(400))]
+
+    #[test]
+    fn any_device_files_are_cleaned_or_refused(
+        values in proptest::collection::vec(proptest::collection::vec(proptest::prelude::any::<u8>(), 0..40), 9),
+        port in proptest::prop_oneof!["[0-9]{1,3}-[0-9]{1,3}(\\.[0-9]{1,2}){0,3}", "\\PC{1,10}"],
+    ) {
+        proptest::prop_assume!(!port.contains('/') && port != "." && port != "..");
+        let sysfs = Sysfs::new();
+        let names = ["busnum", "devnum", "idVendor", "idProduct", "bDeviceClass", "speed",
+            "manufacturer", "product", "serial"];
+        let files: Vec<(&str, &[u8])> =
+            names.iter().zip(values.iter()).map(|(n, v)| (*n, v.as_slice())).collect();
+        sysfs.device(&port, &files, &["03"]);
+        for device in list(sysfs.root()) {
+            let shown = device.display_name();
+            proptest::prop_assert!(!shown.chars().any(char::is_control), "{:?}", shown);
+            proptest::prop_assert!(device.node().starts_with("/dev/bus/usb"));
+            let _ = device.speed_name();
+        }
+        let _ = at(sysfs.root(), &port);
+        let _ = device_numbers(sysfs.root(), &port);
+    }
+
+    #[test]
+    fn any_uevent_is_read_or_ignored(
+        bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..400),
+        fields in proptest::collection::vec(
+            proptest::prop_oneof![
+                "(ACTION|DEVPATH|SUBSYSTEM|DEVTYPE|BUSNUM|DEVNUM)=[ -~]{0,30}",
+                proptest::strategy::Just("SUBSYSTEM=usb".to_owned()),
+                proptest::strategy::Just("DEVTYPE=usb_device".to_owned()),
+                proptest::strategy::Just("ACTION=add".to_owned()),
+                "\\PC{0,20}",
+            ],
+            0..10),
+        path in "(/[a-z0-9:.-]{1,10}){0,4}",
+    ) {
+        let _ = uevent::parse(&bytes);
+        let mut all = vec![format!("add@{path}"), format!("DEVPATH={path}")];
+        all.extend(fields);
+        let refs: Vec<&str> = all.iter().map(String::as_str).collect();
+        if let Some(event) = uevent::parse(&uevent(&refs)) {
+            proptest::prop_assert!(is_device_name(&event.port), "{}", event.port);
+        }
+    }
+}

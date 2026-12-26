@@ -194,4 +194,31 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("disk.vmdk"), &link).unwrap();
         assert!(check(&link).is_err());
     }
+
+    use proptest::strategy::Strategy as _;
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(800))]
+
+        // M9.6: a sparse header with any fields changed, and any descriptor text.
+        #[test]
+        fn any_sparse_header_is_checked_or_refused(
+            changes in proptest::collection::vec((0_usize..80, proptest::prelude::any::<u8>()), 0..12),
+            descriptor in proptest::prop_oneof![
+                proptest::strategy::Just(STREAM.to_owned()),
+                "\\PC{0,200}",
+                "[ -~\n]{0,200}".prop_map(|extra| format!("{STREAM}{extra}")),
+            ],
+            capacity in proptest::prelude::any::<u64>(),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut bytes = sparse(capacity, &descriptor);
+            for (at, value) in changes {
+                bytes[at] = value;
+            }
+            if let Ok(found) = check(&write(dir.path(), &bytes)) {
+                proptest::prop_assert!(found.capacity_bytes > 0);
+            }
+        }
+    }
 }

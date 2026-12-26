@@ -34,6 +34,7 @@ version = "0.1.0"
 dependencies = [
  "engine",
  "httparse",
+ "proptest",
  "rustix 1.1.6",
  "serde_json",
  "tempfile",
@@ -507,6 +508,7 @@ name = "bundle"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "proptest",
  "serde",
  "serde_json",
  "spec",
@@ -2138,6 +2140,7 @@ dependencies = [
 name = "dhcp"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -2535,6 +2538,7 @@ dependencies = [
  "openpgp-verify",
  "ovf",
  "package",
+ "proptest",
  "qmp",
  "release-verify",
  "rfb",
@@ -3784,6 +3788,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 name = "iso"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "seed",
  "thiserror 2.0.21",
 ]
@@ -4347,6 +4352,7 @@ name = "netd"
 version = "0.1.0"
 dependencies = [
  "nix",
+ "proptest",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -5018,6 +5024,7 @@ name = "openpgp-verify"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "proptest",
  "ring",
  "thiserror 2.0.21",
 ]
@@ -5078,6 +5085,7 @@ name = "ovf"
 version = "0.1.0"
 dependencies = [
  "package",
+ "proptest",
  "ring",
  "roxmltree",
  "tempfile",
@@ -5089,6 +5097,7 @@ name = "package"
 version = "0.1.0"
 dependencies = [
  "net",
+ "proptest",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -5436,6 +5445,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bitflags 2.13.2",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "rand",
+ "rand_xorshift",
+ "regex-syntax",
+ "unarray",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5523,6 +5548,7 @@ dependencies = [
 name = "qmp"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "qapi",
  "rustix 1.1.6",
  "serde",
@@ -5601,6 +5627,15 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core 0.10.1",
+]
 
 [[package]]
 name = "range-alloc"
@@ -5751,6 +5786,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek 3.0.0",
+ "proptest",
  "sha2 0.11.3",
  "thiserror 2.0.21",
 ]
@@ -5781,6 +5817,7 @@ name = "rfb"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "proptest",
  "thiserror 2.0.21",
 ]
 
@@ -6384,6 +6421,7 @@ dependencies = [
 name = "spec"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -6493,6 +6531,7 @@ name = "switch"
 version = "0.1.0"
 dependencies = [
  "dhcp",
+ "proptest",
  "serde_json",
  "tempfile",
  "tun-rs",
@@ -6929,6 +6968,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
 name = "unattend"
 version = "0.1.0"
 dependencies = [
@@ -7053,6 +7098,7 @@ dependencies = [
 name = "usb"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rustix 1.1.6",
  "serde",
  "serde_json",

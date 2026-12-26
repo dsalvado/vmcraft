@@ -21,6 +21,7 @@ thiserror.workspace = true
 rustix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
+proptest.workspace = true
 rustix = { workspace = true, features = ["net"] }
 tempfile.workspace = true
 

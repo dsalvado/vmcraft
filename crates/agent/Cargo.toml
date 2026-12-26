@@ -23,6 +23,7 @@ httparse.workspace = true
 rustix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

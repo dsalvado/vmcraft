@@ -15,6 +15,7 @@ layer = "low"
 thiserror.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 seed.workspace = true
 
 [lints]

@@ -14,6 +14,8 @@
 *.icns binary
 *.sig binary
 *.vmcraftpkg binary
+*.ova binary
+*.ovf text eol=lf
 
 # Signed test data must keep its exact bytes, or its signature no longer matches.
 crates/release-verify/tests/data/** -text

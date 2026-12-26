@@ -19,6 +19,7 @@ serde.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true
 

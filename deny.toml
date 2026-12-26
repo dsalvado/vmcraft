@@ -31,13 +31,16 @@ unused-allowed-license = "allow"
 
 [advisories]
 yanked = "deny"
-# "Unmaintained" notices (not vulnerabilities) for crates craft-libs brings in, which vmcraft can
-# only move by moving its craft-libs pin. Review this list whenever the pin moves.
+# "Unmaintained" notices (not vulnerabilities). chrono comes through craft-libs; zbus's
+# crates come through craft-platform and vmcraft's own zbus use (polkit, the keyring, the
+# console's D-Bus display), which has no maintained replacement yet. Reviewed 25 Dec 2026
+# (M9.6) against an advisory database of 24 Dec 2026: no vulnerability affects vmcraft's
+# crates. Review this list whenever the craft-libs pin or zbus moves.
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono, through craft-i18n" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names, through zbus in craft-platform" },
-    { id = "RUSTSEC-2026-0370", reason = "zvariant, through zbus in craft-platform" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, through zbus in craft-platform" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, through zbus (craft-platform and vmcraft)" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant, through zbus (craft-platform and vmcraft)" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, through zbus (craft-platform and vmcraft)" },
 ]
 
 [bans]

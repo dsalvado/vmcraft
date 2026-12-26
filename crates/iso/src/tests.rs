@@ -262,30 +262,58 @@ fn damaged_images_are_refused() {
     assert!(read_bytes(&bytes).is_err());
 }
 
-#[test]
-fn random_damage_never_panics() {
+/// A good image with up to eight bytes changed: mostly in the descriptors and folders,
+/// sometimes anywhere.
+fn damaged() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+    use proptest::prelude::*;
     let good = image("virtio-win-0.1.1", &[b"A", b"B/"], Some(&["a", "b/"]));
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-    let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
-    for _ in 0..3000 {
+    let len = good.len();
+    proptest::collection::vec(
+        (
+            prop_oneof![3 => 16 * SECTOR..22 * SECTOR, 1 => 0..len],
+            any::<u8>(),
+        ),
+        1..8,
+    )
+    .prop_map(move |changes| {
         let mut bytes = good.clone();
-        for _ in 0..1 + next() % 8 {
-            // Mostly the descriptors and folders, sometimes anywhere.
-            let at = if next() % 4 == 0 {
-                next() as usize % bytes.len()
-            } else {
-                16 * SECTOR + next() as usize % (6 * SECTOR)
-            };
-            bytes[at] = next() as u8;
+        for (at, value) in changes {
+            if let Some(byte) = bytes.get_mut(at) {
+                *byte = value;
+            }
+        }
+        bytes
+    })
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1500))]
+
+    #[test]
+    fn random_damage_never_panics(bytes in damaged(), cut in 0..TOTAL * SECTOR + 1) {
+        let _ = read_bytes(&bytes);
+        let _ = read_bytes(&bytes[..cut.min(bytes.len())]);
+    }
+
+}
+
+proptest::proptest! {
+    // Big inputs, so fewer cases; a volume descriptor's magic is put in half of them so
+    // the reader goes past its first check.
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn random_bytes_never_panic(
+        mut bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..24 * SECTOR),
+        magic in proptest::prelude::any::<bool>(),
+    ) {
+        if magic {
+            for (n, at) in (16..22).map(|s| s * SECTOR).enumerate() {
+                if let Some(slot) = bytes.get_mut(at..at + 6) {
+                    slot.copy_from_slice(&[[1_u8, 2, 255][n % 3], b'C', b'D', b'0', b'0', b'1']);
+                }
+            }
         }
         let _ = read_bytes(&bytes);
-    }
-    for end in (0..good.len()).step_by(512) {
-        let _ = read_bytes(&good[..end]);
     }
 }

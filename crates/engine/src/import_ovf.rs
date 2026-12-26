@@ -231,7 +231,8 @@ pub(crate) fn model_name(model: NicModel) -> &'static str {
 /// A size in GiB (or MiB below 1 GiB), for rows.
 pub(crate) fn size_text(bytes: u64) -> String {
     if bytes >= 1 << 30 {
-        let tenths = (bytes * 10).div_ceil(1 << 30);
+        // In u128: a hostile OVF may give any capacity up to u64::MAX (M9.6).
+        let tenths = (u128::from(bytes) * 10).div_ceil(1 << 30);
         if tenths.is_multiple_of(10) {
             format!("{} GiB", tenths / 10)
         } else {

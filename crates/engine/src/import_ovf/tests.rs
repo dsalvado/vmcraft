@@ -347,3 +347,12 @@ fn an_ovf_beside_its_files_is_described_without_reading_them() {
     std::os::unix::fs::symlink(&path, &link).unwrap();
     assert!(describe(&link, &Choices::default()).is_err());
 }
+
+#[test]
+fn any_capacity_has_a_size_text() {
+    // M9.6: a hostile OVF gave u64::MAX bytes, which overflowed here.
+    assert_eq!(size_text(u64::MAX), "17179869184 GiB");
+    assert_eq!(size_text(1 << 30), "1 GiB");
+    assert_eq!(size_text(3 << 29), "1.5 GiB");
+    assert_eq!(size_text(0), "0 MiB");
+}

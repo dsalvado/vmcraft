@@ -136,3 +136,76 @@ fn unpacking_stops_when_cancelled() {
     let err = unpack(&ova, &out, &mut |done| done < 2 * CHUNK as u64).unwrap_err();
     assert!(matches!(err, OvfError::Cancelled));
 }
+
+// Property tests (M9.6).
+
+/// Whatever was written in `dir`: only plain files directly in it, never a folder or link.
+fn only_plain_files(dir: &Path) -> usize {
+    let mut count = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let kind = entry.unwrap().file_type().unwrap();
+        assert!(kind.is_file(), "only files are written: {kind:?}");
+        count += 1;
+    }
+    count
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(400))]
+
+    #[test]
+    fn any_names_stay_in_the_folder_or_are_refused(
+        names in proptest::collection::vec(
+            proptest::prop_oneof![
+                "[a-zA-Z0-9._-]{1,20}",
+                "(\\.\\./|/|\\./|[a-z]{1,4}/){1,3}[a-z.]{0,8}",
+                "\\PC{1,12}",
+            ],
+            0..4),
+        gnu in proptest::prelude::any::<bool>(),
+    ) {
+        let mut files: Vec<(&str, &[u8])> = vec![("vm.ovf", b"<Envelope/>")];
+        files.extend(names.iter().filter(|n| ustar::encode(n, 1).is_ok()).map(|n| (n.as_str(), b"x".as_slice())));
+        let dir = tempfile::tempdir().unwrap();
+        let ova = write(dir.path(), &tar(&files, gnu));
+        let _ = read_descriptor(&ova);
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let result = unpack(&ova, &out, &mut |_| true);
+        let written = only_plain_files(&out);
+        if let Ok(unpacked) = result {
+            proptest::prop_assert_eq!(written, unpacked.entries.len());
+            for entry in &unpacked.entries {
+                proptest::prop_assert!(crate::plain_name(&entry.name), "{}", entry.name);
+            }
+        }
+        // Nothing beside the folder.
+        proptest::prop_assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn damaged_ovas_are_read_or_refused(
+        changes in proptest::collection::vec(
+            (proptest::prelude::any::<proptest::sample::Index>(), proptest::prelude::any::<u8>()), 1..6),
+        cut in proptest::prelude::any::<Option<proptest::sample::Index>>(),
+    ) {
+        let mut bytes = tar(
+            &[("vm.ovf", b"<Envelope/>"), ("vm.mf", b"SHA256(vm.ovf)= x"), ("disk.vmdk", &[7u8; 1500])],
+            false,
+        );
+        for (at, value) in changes {
+            let at = at.index(bytes.len());
+            bytes[at] = value;
+        }
+        if let Some(cut) = cut {
+            bytes.truncate(cut.index(bytes.len()));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ova = write(dir.path(), &bytes);
+        let _ = read_descriptor(&ova);
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let _ = unpack(&ova, &out, &mut |_| true);
+        only_plain_files(&out);
+    }
+}

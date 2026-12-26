@@ -440,3 +440,89 @@ fn random_bytes_never_panic() {
         let _ = client.feed(&data);
     }
 }
+
+// Property tests (M9.6), beside the fixed-sequence ones above.
+
+fn any_rect() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+    use proptest::prelude::*;
+    (
+        prop_oneof![
+            Just(RAW),
+            Just(COPY_RECT),
+            Just(HEXTILE),
+            Just(ZRLE),
+            Just(CURSOR),
+            Just(DESKTOP_SIZE),
+            any::<i32>(),
+        ],
+        // Mostly on screen, sometimes anywhere, including past the edges.
+        prop_oneof![3 => (0_u16..40, 0_u16..40, 0_u16..40, 0_u16..40), 1 => any::<(u16, u16, u16, u16)>()],
+        proptest::collection::vec(any::<u8>(), 0..300),
+        any::<bool>(),
+    )
+        .prop_map(|(encoding, (x, y, w, h), body, packed)| {
+            let mut rect = header(x, y, w, h, encoding);
+            if encoding == ZRLE && packed {
+                let mut compress = Compress::new(Compression::fast(), true);
+                let mut out = Vec::with_capacity(body.len() + 64);
+                if compress
+                    .compress_vec(&body, &mut out, FlushCompress::Sync)
+                    .is_ok()
+                {
+                    rect.extend_from_slice(&(out.len() as u32).to_be_bytes());
+                    rect.extend_from_slice(&out);
+                }
+            } else {
+                rect.extend_from_slice(&body);
+            }
+            rect
+        })
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1500))]
+
+    #[test]
+    fn any_updates_are_drawn_or_refused(
+        rects in proptest::collection::vec(any_rect(), 0..5),
+        tail in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64),
+        chunk in 1_usize..80,
+    ) {
+        let mut client = ready(32, 32);
+        let mut data = update(&rects);
+        data.extend_from_slice(&tail);
+        for piece in data.chunks(chunk) {
+            if client.feed(piece).is_err() {
+                break;
+            }
+        }
+        client.take_events();
+        let (width, height) = client.size();
+        proptest::prop_assert_eq!(
+            client.framebuffer().len() as u64,
+            u64::from(width) * u64::from(height) * 4
+        );
+        let _ = client.pointer(7, u32::MAX, u32::MAX);
+        let _ = client.key(u32::MAX, true);
+    }
+
+    #[test]
+    fn any_handshake_bytes_are_read_or_refused(
+        version in proptest::prop_oneof![
+            proptest::strategy::Just(b"RFB 003.008\n".to_vec()),
+            proptest::strategy::Just(b"RFB 003.003\n".to_vec()),
+            proptest::collection::vec(proptest::prelude::any::<u8>(), 12),
+        ],
+        rest in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..200),
+        chunk in 1_usize..40,
+    ) {
+        let mut client = Client::new();
+        for piece in version.iter().chain(rest.iter()).copied().collect::<Vec<_>>().chunks(chunk) {
+            if client.feed(piece).is_err() {
+                break;
+            }
+        }
+        let _ = client.take_output();
+        let _ = client.take_events();
+    }
+}

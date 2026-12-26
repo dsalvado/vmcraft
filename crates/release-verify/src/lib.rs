@@ -419,4 +419,35 @@ mod tests {
         let published = base64::engine::general_purpose::STANDARD.encode(&der[12..]);
         assert_eq!(published, RELEASE_PUBLIC_KEY);
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1000))]
+
+        // M9.6: any key text, sums and signature bytes are refused or read, never a
+        // panic; sums changed after signing never verify.
+        #[test]
+        fn any_inputs_are_refused_or_read(
+            text in "\\PC{0,80}",
+            sums in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..300),
+            signature in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..100),
+        ) {
+            let _ = parse_public_key(&text);
+            let public = key().verifying_key();
+            proptest::prop_assert!(verify_sums(&sums, &signature, &public).is_err());
+        }
+
+        #[test]
+        fn changed_sums_never_verify(
+            at in proptest::prelude::any::<proptest::sample::Index>(),
+            value in proptest::prelude::any::<u8>(),
+        ) {
+            let sums = sums_for("vmcraft.AppImage", HELLO);
+            let signature = key().sign(&sums).to_bytes();
+            let mut changed = sums.clone();
+            let at = at.index(changed.len());
+            proptest::prop_assume!(changed[at] != value);
+            changed[at] = value;
+            proptest::prop_assert!(verify_sums(&changed, &signature, &key().verifying_key()).is_err());
+        }
+    }
 }

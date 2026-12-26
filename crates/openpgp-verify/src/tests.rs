@@ -252,3 +252,50 @@ fn text_is_canonicalised() {
     assert_eq!(canonical_text(b"a\nb\r\nc"), b"a\r\nb\r\nc");
     assert_eq!(crc24(b""), 0x00B7_04CE);
 }
+
+// Property tests (M9.6): several changes at once, and bytes that were never a key or a
+// signature. A changed signed text or signature never verifies.
+
+fn changed(bytes: &[u8]) -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+    use proptest::prelude::*;
+    let bytes = bytes.to_vec();
+    proptest::collection::vec((any::<proptest::sample::Index>(), any::<u8>()), 1..6).prop_map(
+        move |changes| {
+            let mut out = bytes.clone();
+            for (at, value) in changes {
+                let at = at.index(out.len());
+                out[at] = value;
+            }
+            out
+        },
+    )
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(600))]
+
+    #[test]
+    fn changed_keys_are_read_or_refused(key in changed(ALMA_10_KEY)) {
+        let _ = read_keys(&key);
+    }
+
+    #[test]
+    fn changed_signatures_never_verify_a_changed_text(
+        sums in changed(ALMA_SUMS),
+        signature in proptest::prop_oneof![
+            proptest::strategy::Just(ALMA_SIG.to_vec()),
+            changed(ALMA_SIG),
+        ],
+    ) {
+        proptest::prop_assume!(sums != ALMA_SUMS);
+        proptest::prop_assert!(verify_detached(&sums, &signature, &keys(ALMA_10_KEY), NOW).is_err());
+    }
+
+    #[test]
+    fn any_bytes_are_refused(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..600)) {
+        let alma = keys(ALMA_10_KEY);
+        let _ = read_keys(&bytes);
+        proptest::prop_assert!(verify_detached(ALMA_SUMS, &bytes, &alma, NOW).is_err());
+        proptest::prop_assert!(verify_cleartext(&bytes, &alma, NOW).is_err());
+    }
+}

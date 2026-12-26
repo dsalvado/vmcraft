@@ -71,3 +71,5 @@ nix.workspace = true
 zbus = { workspace = true, features = ["p2p"] }
 # The VNC test reads QEMU's VNC server as the console's fallback will.
 rfb.workspace = true
+# Property tests of hostile files (M9.6).
+proptest.workspace = true

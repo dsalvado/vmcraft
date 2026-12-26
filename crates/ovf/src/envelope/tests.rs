@@ -215,3 +215,80 @@ fn hostile_or_odd_descriptors_are_refused() {
     let no_type = VBOX_STYLE.replace("<rasd:ResourceType>35</rasd:ResourceType>", "");
     assert!(matches!(parse(&no_type), Err(OvfError::Damaged(_))));
 }
+
+// Property tests (M9.6).
+
+/// Edits of a sound descriptor: a range cut out, text put in, or a range doubled.
+fn edited(source: &'static str) -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::prelude::*;
+    let edit = (
+        any::<proptest::sample::Index>(),
+        0_usize..64,
+        prop_oneof![
+            Just(String::new()),
+            Just("<".to_owned()),
+            Just("&amp;".to_owned()),
+            Just("&#0;".to_owned()),
+            Just("\"".to_owned()),
+            Just("18446744073709551616".to_owned()),
+            Just("-1".to_owned()),
+            Just("<Item/>".to_owned()),
+            Just("<Disk ovf:diskId=\"vmdisk1\"/>".to_owned()),
+            Just("<File ovf:id=\"file1\" ovf:href=\"../x\"/>".to_owned()),
+            "\\PC{0,8}",
+        ],
+        any::<bool>(),
+    );
+    proptest::collection::vec(edit, 1..5).prop_map(move |edits| {
+        let mut text: Vec<char> = source.chars().collect();
+        for (at, length, insert, double) in edits {
+            let at = at.index(text.len() + 1);
+            let end = (at + length).min(text.len());
+            let cut: Vec<char> = text.drain(at..end).collect();
+            let mut put: Vec<char> = insert.chars().collect();
+            if double {
+                put.extend(cut.iter().chain(cut.iter()));
+            }
+            text.splice(at..at, put);
+        }
+        text.into_iter().collect()
+    })
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1500))]
+
+    #[test]
+    fn edited_descriptors_are_read_or_refused(
+        source in proptest::prop_oneof![edited(VBOX_STYLE), edited(VMWARE_STYLE)],
+    ) {
+        if let Ok(envelope) = parse(&source) {
+            // Whatever is read stays usable: the lookups and sizes never panic.
+            let _ = (envelope.cpus(), envelope.memory_mib());
+        }
+    }
+
+    #[test]
+    fn any_text_is_read_or_refused(source in "\\PC{0,400}") {
+        let _ = parse(&source);
+        let _ = parse(&format!("<Envelope>{source}</Envelope>"));
+    }
+
+    #[test]
+    fn any_units_are_read_or_refused(units in "\\PC{0,24}", default in proptest::prelude::any::<u64>()) {
+        let _ = unit_bytes(Some(&units), default);
+        let _ = unit_bytes(Some(&format!("byte * 2^{units}")), default);
+    }
+}
+
+#[test]
+fn deep_nesting_is_refused_or_read_without_overflowing() {
+    for depth in [1_000, 20_000] {
+        let nested = format!(
+            "<Envelope>{}{}</Envelope>",
+            "<a>".repeat(depth),
+            "</a>".repeat(depth)
+        );
+        let _ = parse(&nested);
+    }
+}

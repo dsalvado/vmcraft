@@ -634,3 +634,146 @@ fn a_header_without_spec_or_origin_still_reads() {
     assert_eq!(header.spec, None);
     assert_eq!(header.origin, None);
 }
+
+// Property tests (M9.6).
+
+/// Every file under `dir`, as paths relative to it; links are reported as such.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(folder) = todo.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            assert!(!kind.is_symlink(), "a link was made: {:?}", entry.path());
+            if kind.is_dir() {
+                todo.push(entry.path());
+            } else {
+                out.push(entry.path().strip_prefix(dir).unwrap().to_path_buf());
+            }
+        }
+    }
+    out
+}
+
+/// Names a hostile package might carry: pieces that climb, are absolute, empty, odd
+/// characters or reserved Windows names, joined with slashes and backslashes.
+fn hostile_name() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::prelude::*;
+    let piece = prop_oneof![
+        Just("vm".to_owned()),
+        Just("template".to_owned()),
+        Just("disks".to_owned()),
+        Just("..".to_owned()),
+        Just(".".to_owned()),
+        Just(String::new()),
+        Just("C:".to_owned()),
+        Just("con.txt".to_owned()),
+        Just("a\\..\\..".to_owned()),
+        "[a-z0-9._ -]{1,12}",
+        "\\PC{1,6}",
+    ];
+    (
+        prop_oneof![Just(""), Just("/"), Just("vm/"), Just("template/")],
+        proptest::collection::vec(piece, 1..6),
+    )
+        .prop_map(|(start, pieces)| format!("{start}{}", pieces.join("/")))
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(300))]
+
+    #[test]
+    fn any_names_unpack_inside_the_staging_folder_or_are_refused(
+        names in proptest::collection::vec(hostile_name(), 1..4),
+    ) {
+        let files: Vec<(&str, &[u8])> = names
+            .iter()
+            .filter(|name| ustar::encode(name, 1).is_ok())
+            .map(|name| (name.as_str(), b"x".as_slice()))
+            .collect();
+        proptest::prop_assume!(!files.is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("p");
+        fs::write(&package, Raw::valid(true, &files).bytes()).unwrap();
+        let staging = dir.path().join("inside").join("staging");
+        fs::create_dir(dir.path().join("inside")).unwrap();
+        match extract(&package, &staging, &mut yes()) {
+            Ok(unpacked) => {
+                let found = walk(&staging);
+                proptest::prop_assert_eq!(found.len(), unpacked.files.len());
+                for name in &found {
+                    proptest::prop_assert!(
+                        name.components().all(|c| matches!(c, std::path::Component::Normal(_))),
+                        "{:?}", name
+                    );
+                }
+            }
+            Err(_) => proptest::prop_assert!(!staging.exists()),
+        }
+        // Nothing lands beside the staging folder or the package, whatever happened.
+        proptest::prop_assert_eq!(fs::read_dir(dir.path().join("inside")).unwrap().count(),
+            usize::from(staging.exists()));
+        proptest::prop_assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn damaged_packages_are_refused_without_leftovers(
+        changes in proptest::collection::vec(
+            (proptest::prelude::any::<proptest::sample::Index>(), proptest::prelude::any::<u8>()),
+            1..6),
+        cut in proptest::prelude::any::<Option<proptest::sample::Index>>(),
+    ) {
+        let mut bytes = Raw::valid(true, &[DISK, ("template/disk", b"t")]).bytes();
+        for (at, value) in changes {
+            let at = at.index(bytes.len());
+            bytes[at] = value;
+        }
+        if let Some(cut) = cut {
+            bytes.truncate(cut.index(bytes.len()));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("p");
+        fs::write(&package, &bytes).unwrap();
+        let _ = peek(&package);
+        let staging = dir.path().join("staging");
+        match extract(&package, &staging, &mut yes()) {
+            // A change in padding or a name's unused bytes can still leave a sound package.
+            Ok(unpacked) => proptest::prop_assert_eq!(walk(&staging).len(), unpacked.files.len()),
+            Err(_) => proptest::prop_assert!(!staging.exists()),
+        }
+    }
+
+    #[test]
+    fn any_header_block_is_read_or_refused(
+        mut block in proptest::collection::vec(proptest::prelude::any::<u8>(), BLOCK),
+        sealed in proptest::prelude::any::<bool>(),
+        magic in 0_u8..3,
+    ) {
+        match magic {
+            0 => block[257..265].copy_from_slice(b"ustar\x0000"),
+            1 => block[257..265].copy_from_slice(b"ustar  \0"),
+            _ => {}
+        }
+        if sealed {
+            reseal(&mut block);
+        }
+        let block: [u8; BLOCK] = block.try_into().unwrap();
+        if let Ok(Some(entry)) = ustar::decode_any(&block) {
+            proptest::prop_assert!(!entry.name.is_empty());
+        }
+        let _ = ustar::decode(&block);
+    }
+
+    #[test]
+    fn names_and_sizes_survive_a_header_block(
+        name in "[a-z0-9._-]{1,40}(/[a-z0-9._-]{1,40}){0,4}",
+        size in proptest::prelude::any::<u64>(),
+    ) {
+        if let Ok(block) = ustar::encode(&name, size) {
+            let entry = ustar::decode(&block).unwrap().unwrap();
+            proptest::prop_assert_eq!(entry.name, name);
+            proptest::prop_assert_eq!(entry.size, size);
+        }
+    }
+}

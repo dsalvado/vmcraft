@@ -208,4 +208,29 @@ mod tests {
         }
         assert!(Manifest::parse("").unwrap().entries.is_empty());
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1500))]
+
+        // M9.6: any text, and lines shaped like entries with hostile names and sums.
+        #[test]
+        fn any_manifest_is_read_or_refused(
+            text in "\\PC{0,300}",
+            lines in proptest::collection::vec(
+                ("(SHA1|SHA256|SHA512|sha256|MD5|)", "[ -~]{0,20}", "[0-9a-fA-F ]{0,130}"), 0..6),
+        ) {
+            let _ = Manifest::parse(&text);
+            let shaped: String = lines
+                .iter()
+                .map(|(kind, name, sum)| format!("{kind}({name})= {sum}\n"))
+                .collect();
+            if let Ok(manifest) = Manifest::parse(&shaped) {
+                let sums = Hashes::of(b"x");
+                for (_, name, _) in &lines {
+                    let _ = manifest.check(name, &sums);
+                }
+                let _ = manifest.strongest();
+            }
+        }
+    }
 }
