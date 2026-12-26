@@ -163,17 +163,50 @@ pub fn choose(report: &Value, only: Option<&str>, guest_port: u16) -> Choice {
     Choice::Waiting { hint }
 }
 
-/// Whether something answers on `address`: for SSH, an SSH server's banner.
-pub fn answers(address: SocketAddr, ssh: bool) -> bool {
+/// What a guest's server must answer with to count as up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    /// An SSH server's banner (`SSH-`).
+    Ssh,
+    /// A Remote Desktop server's X.224 Connection Confirm to a Connection Request.
+    Rdp,
+}
+
+/// RDP's first message, from the published protocol ([MS-RDPBCGR] 2.2.1.1): a TPKT
+/// header (version 3, 19 bytes), an X.224 Connection Request, and an RDP negotiation
+/// request asking for TLS or CredSSP. It carries nothing of the user's.
+const RDP_CONNECTION_REQUEST: [u8; 19] = [
+    0x03, 0x00, 0x00, 0x13, // TPKT
+    0x0e, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, // X.224 Connection Request
+    0x01, 0x00, 0x08, 0x00, 0x03, 0x00, 0x00, 0x00, // RDP_NEG_REQ
+];
+
+/// Whether a server answers on `address` as `probe` says. A TCP connection alone isn't
+/// enough: on the VM's own NAT, QEMU accepts it on the host even while nothing in the
+/// guest listens, then closes it.
+pub fn answers(address: SocketAddr, probe: Probe) -> bool {
     let Ok(mut stream) = TcpStream::connect_timeout(&address, ANSWER_WAIT) else {
         return false;
     };
-    if !ssh {
-        return true;
-    }
     let _ = stream.set_read_timeout(Some(ANSWER_WAIT));
-    let mut banner = [0_u8; 4];
-    stream.read_exact(&mut banner).is_ok() && &banner == b"SSH-"
+    let _ = stream.set_write_timeout(Some(ANSWER_WAIT));
+    match probe {
+        Probe::Ssh => {
+            let mut banner = [0_u8; 4];
+            stream.read_exact(&mut banner).is_ok() && &banner == b"SSH-"
+        }
+        Probe::Rdp => {
+            if stream.write_all(&RDP_CONNECTION_REQUEST).is_err() {
+                return false;
+            }
+            // A TPKT header, then the X.224 header's length and the Connection
+            // Confirm code (0xd0 in the high half).
+            let mut reply = [0_u8; 6];
+            stream.read_exact(&mut reply).is_ok()
+                && reply[..2] == [0x03, 0x00]
+                && reply[5] & 0xf0 == 0xd0
+        }
+    }
 }
 
 /// A free TCP port on 127.0.0.1, for a forward made on demand.
@@ -603,10 +636,40 @@ mod tests {
                 stream.write_all(banner).unwrap();
             }
         });
-        assert!(answers(address, true));
-        assert!(!answers(address, true));
+        assert!(answers(address, Probe::Ssh));
+        assert!(!answers(address, Probe::Ssh));
         server.join().unwrap();
         // Nothing listening any more.
-        assert!(!answers(address, false));
+        assert!(!answers(address, Probe::Rdp));
+    }
+
+    #[test]
+    fn remote_desktop_answers_only_with_a_connection_confirm() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            // An RDP server's Connection Confirm with a negotiation response (TLS).
+            let confirm: &[u8] = &[
+                0x03, 0x00, 0x00, 0x13, 0x0e, 0xd0, 0x00, 0x00, 0x12, 0x34, 0x00, 0x02, 0x1f, 0x08,
+                0x00, 0x01, 0x00, 0x00, 0x00,
+            ];
+            let mut asked = Vec::new();
+            for reply in [confirm, &b"SSH-2.0-test\r\n"[..], b""] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 19];
+                stream.read_exact(&mut request).unwrap();
+                asked.push(request);
+                // The last one accepts and closes, as QEMU's NAT does with nothing
+                // listening in the guest.
+                stream.write_all(reply).unwrap();
+            }
+            asked
+        });
+        assert!(answers(address, Probe::Rdp));
+        assert!(!answers(address, Probe::Rdp), "another protocol");
+        assert!(!answers(address, Probe::Rdp), "accepted, then closed");
+        for request in server.join().unwrap() {
+            assert_eq!(request, RDP_CONNECTION_REQUEST);
+        }
     }
 }

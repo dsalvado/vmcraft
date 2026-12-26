@@ -1,12 +1,18 @@
 //! vmcraft's speed checks (PERF.6).
 //!
-//! - `bench run --image <cloud image> --out <folder> [--repeat <n>] [--host-only]`: each
-//!   of n throwaway VMs (5 by default), made and started as vmcraft makes them, runs
-//!   the guest script (`guest.py`): CPU, disk
-//!   (direct I/O), network to the host over the VM's own NAT (and a host-only network
-//!   with `--host-only`), with QEMU's start time and its CPU use while the guest idles.
-//!   The medians, with each measurement's range, go to `<folder>/run-<time>.json`,
-//!   with what they were made with.
+//! - `bench run --image <cloud image> --out <folder> [--repeat <n>] [--host-only]
+//!   [--trace]`: each of n throwaway VMs (5 by default), made and started as vmcraft
+//!   makes them, runs the guest script (`guest.py`): CPU, disk (direct I/O), network to
+//!   the host over the VM's own NAT (and a host-only network with `--host-only`), with
+//!   QEMU's start time, the boot's parts (firmware, boot loader, to a login prompt),
+//!   its CPU use while the guest idles and how long a key typed in the console takes to
+//!   show (M9.7). The medians, with each measurement's range, go to
+//!   `<folder>/run-<time>.json`, with what they were made with and the raw errors met
+//!   that have no plain message. `--trace` also keeps each boot's serial output, timed.
+//! - `bench windows --iso <Windows ISO> --os <catalog id> --out <folder> [--edition
+//!   <name>] [--evaluation] [--virtio-win <ISO>]`: the polish bar's Windows checks
+//!   (M9.7): an unattended install to a desktop with the guest tools, then a cold boot
+//!   to a desktop, in a throwaway VM; to `<folder>/windows-<time>.json`.
 //! - `bench compare <before.json> <after.json> [--again <run.json>] [--threshold 3]`: a
 //!   Markdown report of every measurement, marking drops (median worse by more than the
 //!   threshold, ranges apart, above a floor for small values). With `--again`, a second
@@ -19,6 +25,8 @@
 mod compare;
 mod run;
 mod serve;
+mod typing;
+mod windows;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -34,7 +42,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: bench run --image <cloud image> --out <folder> [--repeat <n>] [--host-only]\n       bench compare <before.json> <after.json> [--again <run.json>] [--threshold <percent>]\n       bench serve [<address:port>]\n       bench script";
+const USAGE: &str = "usage: bench run --image <cloud image> --out <folder> [--repeat <n>] [--host-only] [--trace]\n       bench windows --iso <Windows ISO> --os <catalog id> --out <folder> [--edition <name>] [--evaluation] [--virtio-win <ISO>]\n       bench compare <before.json> <after.json> [--again <run.json>] [--threshold <percent>]\n       bench serve [<address:port>]\n       bench script";
 
 fn go(args: &[String]) -> Result<(), String> {
     let (command, rest) = args.split_first().ok_or(USAGE)?;
@@ -43,6 +51,7 @@ fn go(args: &[String]) -> Result<(), String> {
             let mut image = None;
             let mut out = None;
             let mut host_only = false;
+            let mut trace = false;
             let mut repeat = 5;
             let mut words = rest.iter();
             while let Some(word) = words.next() {
@@ -50,6 +59,7 @@ fn go(args: &[String]) -> Result<(), String> {
                     "--image" => image = words.next().map(PathBuf::from),
                     "--out" => out = words.next().map(PathBuf::from),
                     "--host-only" => host_only = true,
+                    "--trace" => trace = true,
                     "--repeat" => {
                         repeat = words
                             .next()
@@ -65,8 +75,41 @@ fn go(args: &[String]) -> Result<(), String> {
                 out: out.ok_or(USAGE)?,
                 host_only,
                 repeat,
+                trace,
             };
             let file = run::run(&options)?;
+            println!("{}", file.display());
+            Ok(())
+        }
+        "windows" => {
+            let mut options = windows::Options {
+                iso: PathBuf::new(),
+                os: String::new(),
+                edition: None,
+                evaluation: false,
+                virtio_win: None,
+                out: PathBuf::new(),
+            };
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                let mut value = || words.next().cloned().ok_or(USAGE);
+                match word.as_str() {
+                    "--iso" => options.iso = value()?.into(),
+                    "--os" => options.os = value()?,
+                    "--edition" => options.edition = Some(value()?),
+                    "--evaluation" => options.evaluation = true,
+                    "--virtio-win" => options.virtio_win = Some(value()?.into()),
+                    "--out" => options.out = value()?.into(),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            if options.iso.as_os_str().is_empty()
+                || options.os.is_empty()
+                || options.out.as_os_str().is_empty()
+            {
+                return Err(USAGE.into());
+            }
+            let file = windows::run(&options)?;
             println!("{}", file.display());
             Ok(())
         }

@@ -374,6 +374,7 @@ name = "bench"
 version = "0.1.0"
 dependencies = [
  "bundle",
+ "console",
  "engine",
  "logging",
  "seed",

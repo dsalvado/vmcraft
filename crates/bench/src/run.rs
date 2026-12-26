@@ -1,7 +1,9 @@
 //! One run: a throwaway VM made and started by the engine, as vmcraft makes VMs, in a
-//! temporary library, with the guest script on a disc. It logs in on the serial console,
-//! waits for cloud-init, measures QEMU's CPU use while the guest is idle, runs the
-//! script, and writes every number to one JSON file.
+//! temporary library, with the guest script on a disc. It times the boot from the
+//! serial port (the firmware, the boot loader, the kernel and services), logs in there,
+//! waits for cloud-init, measures QEMU's CPU use while the guest is idle and how long a
+//! key typed in the console takes to show, runs the script, and writes every number to
+//! one JSON file.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -26,6 +28,11 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(1200);
 const IDLE: Duration = Duration::from_secs(30);
 /// Linux's clock ticks per second in `/proc` (`USER_HZ`), fixed for user space.
 const USER_HZ: f64 = 100.0;
+/// What the boot loader prints on the serial port first (GRUB's menu, or its
+/// "Welcome" line): the firmware is done.
+const LOADER_MARKS: [&str; 3] = ["GNU GRUB", "Welcome to GRUB", "Booting `"];
+/// The kernel's first line: the boot loader is done.
+const KERNEL_MARK: &str = "Linux version";
 
 /// What one run measures with.
 #[derive(Debug, Clone)]
@@ -39,6 +46,9 @@ pub struct Options {
     /// How many times to measure, each on a fresh VM: the results are the medians, and
     /// each measurement's lowest and highest are kept beside them.
     pub repeat: usize,
+    /// Also write each boot's serial output, with the time each part came, beside the
+    /// results (`serial-<time>-<repeat>.txt`), to see where the boot's time goes.
+    pub trace: bool,
 }
 
 /// The median of each measurement over `runs`, and its lowest and highest.
@@ -80,18 +90,9 @@ pub fn run(options: &Options) -> Result<PathBuf, String> {
         .map_err(|e| format!("{}: {e}", options.image.display()))?;
     fs::create_dir_all(&options.out).map_err(|e| format!("{}: {e}", options.out.display()))?;
     let dir = tempfile::TempDir::new().map_err(|e| e.to_string())?;
-    let mut host = Host::detect();
-    host.runtime_root = dir.path().join("run");
-    host.library = dir.path().join("library.json");
-    host.networks = dir.path().join("networks.json");
-    host.logs = dir.path().join("logs");
-    host.secrets = Secrets::Folder(dir.path().join("secrets"));
-    host.vm_folder = dir.path().join("vms");
+    let host = lab_host(dir.path());
     let made_with = made_with(&host, &image);
-    let mut lab = Lab {
-        registry: Registry::default(),
-        engine: Engine::new(host),
-    };
+    let mut lab = Lab::new(host);
 
     let disc = dir.path().join("bench.iso");
     let iso = seed::iso::image(LABEL, &[("GUEST.PY", GUEST_SCRIPT.as_bytes())])
@@ -139,15 +140,26 @@ pub fn run(options: &Options) -> Result<PathBuf, String> {
             json!({"bundle": vm, "image": disc, "bus": "virtio-blk"}),
         )?;
         let mut results = Map::new();
-        let booted = lab.boot(&vm, &mut results);
+        let trace = options
+            .trace
+            .then(|| options.out.join(format!("serial-{}-{repeat}.txt", now())));
+        let booted = lab.boot(&vm, &mut results, trace.as_deref());
         let measured = booted.and_then(|mut serial| {
             lab.idle(&vm, &mut serial, &mut results)?;
+            lab.typing(&vm, &mut serial, &mut results)?;
             let command = format!(
                 "sudo mount -o ro LABEL={LABEL} /mnt; python3 /mnt/guest.py all 10.0.2.2 {}",
                 server.port()
             );
             guest_numbers(&mut serial, &command, &mut results)
         });
+        let cold_trace = options.trace.then(|| {
+            options
+                .out
+                .join(format!("serial-{}-{repeat}-cold.txt", now()))
+        });
+        let measured =
+            measured.and_then(|()| lab.cold_boot(&vm, &mut results, cold_trace.as_deref()));
         let _ = lab.run("vm.power-off", json!({"bundle": vm}));
         measured?;
         if let Some(address) = &host_only {
@@ -157,25 +169,51 @@ pub fn run(options: &Options) -> Result<PathBuf, String> {
         runs.push(results);
     }
     let (results, ranges) = summarize(&runs);
+    // Raw errors met on the way with no plain message yet (the polish bar's "every
+    // error has a mapped message"): counted by the engine in this process.
+    let unmapped = lab.run("log.unmapped-errors", json!({}))?;
 
-    let when = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let when = now();
     let mut report = made_with;
     report.insert("version".into(), json!(1));
     report.insert("when".into(), json!(when));
     report.insert("repeats".into(), json!(runs.len()));
     report.insert("results".into(), Value::Object(results));
     report.insert("ranges".into(), Value::Object(ranges));
+    report.insert("unmapped_errors".into(), unmapped);
     let file = options.out.join(format!("run-{when}.json"));
     let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
     fs::write(&file, text + "\n").map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(file)
 }
 
+/// This computer's programs, with every file (library, networks, logs, secrets, VMs,
+/// downloads) in the temporary folder `dir`: nothing of the user's is touched.
+pub(crate) fn lab_host(dir: &Path) -> Host {
+    let mut host = Host::detect();
+    host.runtime_root = dir.join("run");
+    host.library = dir.join("library.json");
+    host.networks = dir.join("networks.json");
+    host.settings = dir.join("settings.json");
+    host.logs = dir.join("logs");
+    host.secrets = Secrets::Folder(dir.join("secrets"));
+    host.vm_folder = dir.join("vms");
+    host.image_cache = dir.join("images");
+    host.image_cache_default = dir.join("images");
+    host.image_cache_chosen = false;
+    host
+}
+
+/// Seconds since 1970, naming a run's files.
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// What the run is made with, for the report.
-fn made_with(host: &Host, image: &Path) -> Map<String, Value> {
+pub(crate) fn made_with(host: &Host, image: &Path) -> Map<String, Value> {
     let commit = std::process::Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()
@@ -204,21 +242,34 @@ fn made_with(host: &Host, image: &Path) -> Map<String, Value> {
     made
 }
 
-struct Lab {
+pub(crate) struct Lab {
     registry: Registry,
-    engine: Engine,
+    pub(crate) engine: Engine,
 }
 
 impl Lab {
-    fn run(&mut self, id: &str, arguments: Value) -> Result<Value, String> {
+    pub(crate) fn new(host: Host) -> Self {
+        Lab {
+            registry: Registry::default(),
+            engine: Engine::new(host),
+        }
+    }
+
+    pub(crate) fn run(&mut self, id: &str, arguments: Value) -> Result<Value, String> {
         let arguments = arguments.as_object().cloned().unwrap_or_default();
         self.registry
             .run(&mut self.engine, id, &arguments)
             .map_err(|e| format!("{id}: {e}"))
     }
 
-    /// Starts the VM, measuring the start, and logs in on its serial console.
-    fn boot(&mut self, vm: &Path, results: &mut Map<String, Value>) -> Result<UnixStream, String> {
+    /// Starts the VM, measuring the start and the boot's parts, and logs in on its
+    /// serial console.
+    fn boot(
+        &mut self,
+        vm: &Path,
+        results: &mut Map<String, Value>,
+        trace: Option<&Path>,
+    ) -> Result<UnixStream, String> {
         let password = self
             .run("vm.password", json!({"bundle": vm}))?
             .get("password")
@@ -232,12 +283,89 @@ impl Lab {
         serial
             .set_read_timeout(Some(Duration::from_secs(5)))
             .map_err(|e| e.to_string())?;
-        login(&mut serial, &password)?;
+        let mut boot = Boot::new(started, trace.is_some());
+        let logged_in = login(&mut serial, &password, &mut boot);
+        if let Some(file) = trace {
+            fs::write(file, &boot.trace).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+        logged_in?;
         results.insert(
             "boot_to_login_s".into(),
             json!(round1(started.elapsed().as_secs_f64())),
         );
+        for (name, at) in [("firmware_s", boot.loader), ("to_kernel_s", boot.kernel)] {
+            if let Some(at) = at {
+                results.insert(name.into(), json!(round1(at.as_secs_f64())));
+            }
+        }
         Ok(serial)
+    }
+
+    /// A cold boot of the set-up guest: shut down from inside, started again and timed
+    /// to its login prompt, as the polish bar's cold boot to a desktop (the first boot
+    /// also ran cloud-init's one-time setup).
+    fn cold_boot(
+        &mut self,
+        vm: &Path,
+        results: &mut Map<String, Value>,
+        trace: Option<&Path>,
+    ) -> Result<(), String> {
+        self.run("vm.shut-down", json!({"bundle": vm}))?;
+        let end = Instant::now() + Duration::from_secs(120);
+        while self
+            .run("vm.status", json!({"bundle": vm}))?
+            .get("running")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            if Instant::now() > end {
+                return Err("the guest didn't shut down".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let mut again = Map::new();
+        self.boot(vm, &mut again, trace)?;
+        for (from, to) in [
+            ("boot_to_login_s", "cold_boot_to_login_s"),
+            ("firmware_s", "cold_firmware_s"),
+            ("to_kernel_s", "cold_to_kernel_s"),
+        ] {
+            if let Some(value) = again.remove(from) {
+                results.insert(to.into(), value);
+            }
+        }
+        Ok(())
+    }
+
+    /// How long a key typed in the console takes to show, on the D-Bus display (as the
+    /// window shows it) and on the VNC server (the fallback), at the text console's
+    /// login prompt, with the cursor's blinking off.
+    fn typing(
+        &mut self,
+        vm: &Path,
+        serial: &mut UnixStream,
+        results: &mut Map<String, Value>,
+    ) -> Result<(), String> {
+        command(
+            serial,
+            "echo 0 | sudo tee /sys/class/graphics/fbcon/cursor_blink >/dev/null",
+            Duration::from_secs(30),
+        )?;
+        if self.engine.host.dbus_display {
+            let stream = self.engine.open_display(vm).map_err(|e| e.to_string())?;
+            let (notify, changes) = crate::typing::notifier();
+            let console = console::Console::connect(stream, notify)
+                .map_err(|e| format!("the console: {e}"))?;
+            let ms = crate::typing::key_to_frame(&console, &changes)?;
+            results.insert("key_to_frame_ms".into(), json!(ms));
+        }
+        let stream = self.engine.open_vnc(vm).map_err(|e| e.to_string())?;
+        let (notify, changes) = crate::typing::notifier();
+        let console = console::Console::connect_vnc(stream, notify)
+            .map_err(|e| format!("the VNC console: {e}"))?;
+        let ms = crate::typing::key_to_frame(&console, &changes)?;
+        results.insert("key_to_frame_vnc_ms".into(), json!(ms));
+        Ok(())
     }
 
     /// QEMU's CPU use while the guest does nothing, once cloud-init is through.
@@ -278,7 +406,7 @@ impl Lab {
     ) -> Result<(), String> {
         self.run("vm.network", json!({"bundle": vm, "network": "bench"}))?;
         let mut ignored = Map::new();
-        let booted = self.boot(vm, &mut ignored);
+        let booted = self.boot(vm, &mut ignored, None);
         // The bridge, and so its address, exists once the VM has started.
         let measured = booted.and_then(|mut serial| {
             let server = crate::serve::start(
@@ -298,11 +426,11 @@ impl Lab {
     }
 }
 
-fn millis(elapsed: Duration) -> u64 {
+pub(crate) fn millis(elapsed: Duration) -> u64 {
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
-fn round1(value: f64) -> f64 {
+pub(crate) fn round1(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
 
@@ -320,6 +448,51 @@ fn cpu_ticks(pid: u32) -> Result<u64, String> {
     }
 }
 
+/// When the boot's parts showed on the serial port, from the start.
+struct Boot {
+    started: Instant,
+    /// The boot loader's first words, and the kernel's.
+    loader: Option<Duration>,
+    kernel: Option<Duration>,
+    /// What the port printed, each piece after the time it came (`--trace`).
+    tracing: bool,
+    trace: String,
+}
+
+impl Boot {
+    fn new(started: Instant, tracing: bool) -> Self {
+        Boot {
+            started,
+            loader: None,
+            kernel: None,
+            tracing,
+            trace: String::new(),
+        }
+    }
+
+    /// Notes `piece`, just read, with all read so far in `seen`.
+    fn heard(&mut self, piece: &[u8], seen: &[u8]) {
+        let at = self.started.elapsed();
+        if self.tracing {
+            let text: String = String::from_utf8_lossy(piece).escape_debug().collect();
+            self.trace
+                .push_str(&format!("+{:.3}s {text}\n", at.as_secs_f64()));
+        }
+        if self.loader.is_some() && self.kernel.is_some() {
+            return;
+        }
+        let text = String::from_utf8_lossy(seen);
+        if self.loader.is_none() && LOADER_MARKS.iter().any(|m| text.contains(m)) {
+            self.loader = Some(at);
+        }
+        if self.kernel.is_none() && text.contains(KERNEL_MARK) {
+            self.kernel = Some(at);
+            // A boot loader that printed none of its marks: its time is in the kernel's.
+            self.loader.get_or_insert(at);
+        }
+    }
+}
+
 /// Reads the serial port until one of `want` shows after `from`, pressing Enter when it
 /// is quiet if `enter`. Returns which one, or `None` at `deadline` or the port's end.
 fn wait_for(
@@ -330,11 +503,30 @@ fn wait_for(
     enter: bool,
     deadline: Instant,
 ) -> Option<usize> {
+    wait_noting(serial, seen, from, want, enter, deadline, None)
+}
+
+/// [`wait_for`], telling `boot` what is read.
+fn wait_noting(
+    serial: &mut UnixStream,
+    seen: &mut Vec<u8>,
+    from: usize,
+    want: &[&str],
+    enter: bool,
+    deadline: Instant,
+    mut boot: Option<&mut Boot>,
+) -> Option<usize> {
     let mut buffer = [0u8; 4096];
     loop {
         match serial.read(&mut buffer) {
             Ok(0) => return None,
-            Ok(n) => seen.extend_from_slice(buffer.get(..n).unwrap_or_default()),
+            Ok(n) => {
+                let piece = buffer.get(..n).unwrap_or_default();
+                seen.extend_from_slice(piece);
+                if let Some(boot) = boot.as_deref_mut() {
+                    boot.heard(piece, seen);
+                }
+            }
             Err(_) if enter => {
                 let _ = serial.write_all(b"\r");
             }
@@ -350,11 +542,22 @@ fn wait_for(
     }
 }
 
-/// Logs in as the cloud-init account, trying again while cloud-init makes it.
-fn login(serial: &mut UnixStream, password: &str) -> Result<(), String> {
+/// Logs in as the cloud-init account, trying again while cloud-init makes it; `boot`
+/// hears the port until the first login prompt.
+fn login(serial: &mut UnixStream, password: &str, boot: &mut Boot) -> Result<(), String> {
     let deadline = Instant::now() + BOOT_TIMEOUT;
     let mut seen = Vec::new();
-    if wait_for(serial, &mut seen, 0, &["login:"], true, deadline).is_none() {
+    if wait_noting(
+        serial,
+        &mut seen,
+        0,
+        &["login:"],
+        true,
+        deadline,
+        Some(boot),
+    )
+    .is_none()
+    {
         return Err("no login prompt on the serial console".into());
     }
     for _ in 0..10 {

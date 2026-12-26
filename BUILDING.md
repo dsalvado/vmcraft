@@ -89,6 +89,15 @@ it needs no network setup. It measures:
 
 - QEMU's start time (`start_ms`), the time to a login prompt (`boot_to_login_s`), and
   QEMU's CPU use while the guest idles for 30 seconds (`idle_qemu_cpu_pct`);
+- the boot's parts, read from the serial port: the firmware until the boot loader
+  speaks (`firmware_s`) and until the kernel's first line (`to_kernel_s`); and a cold
+  boot of the set-up guest, shut down from inside and started again
+  (`cold_boot_to_login_s`, `cold_firmware_s`, `cold_to_kernel_s`), since the first boot
+  also runs cloud-init's one-time setup;
+- console input to frame: a key typed at the text console's login prompt until the
+  console's picture changes, the median of 20 keys, on QEMU's D-Bus display as the
+  window shows it (`key_to_frame_ms`) and on the VNC fallback (`key_to_frame_vnc_ms`),
+  with the guest's cursor blinking off;
 - CPU: SHA-256 throughput and a Python integer loop;
 - disk: 1 GiB sequential write and read and 4 KiB random reads and writes, all with
   direct I/O in the guest, on the VM's own disk;
@@ -108,6 +117,24 @@ cargo build -p bench --release
 ./target/release/bench compare speed-results/run-<before>.json speed-results/run-<after>.json
 ```
 
+Each results file also lists the raw errors the run met that have no plain message
+yet (`unmapped_errors`), which the polish bar wants at zero. `--trace` keeps each boot's
+serial output with the time each piece came (`serial-<time>-<n>.txt`, and `-cold` for
+the cold boot), to see where a boot's time goes.
+
+`bench windows` runs the polish bar's Windows checks in a throwaway VM made as the New
+VM wizard makes it: an unattended install from the user's own ISO until Remote Desktop
+answers with the guest tools in (`windows_install_min`,
+`windows_install_to_desktop_min`), then a shutdown from inside and a cold boot until
+Remote Desktop answers (`windows_boot_to_desktop_s`). The ISO is only read. Until a
+Windows 11 ISO is at hand, the target is timed on Microsoft's Server 2019 evaluation
+media:
+
+```sh
+./target/release/bench windows --iso windows_server_2019.iso --os windows-server-2022 \
+  --edition "Windows Server 2019 SERVERSTANDARD" --evaluation --out speed-results
+```
+
 `bench compare` prints a Markdown table of medians and ranges and marks a drop only
 when the median is more than 3% worse (`--threshold` changes it), the two runs' ranges
 don't overlap (the new run's best is still worse than the old run's worst), and the
@@ -125,7 +152,10 @@ To compare with other VM software on the same computer, run the same script by h
 a Linux guest there, with the same processors and memory: `bench script > guest.py`,
 copy it in, start `bench serve` on the host, and run
 `python3 guest.py all <host address> 5201` in the guest. Record the numbers it prints;
-never commit or ship that software or anything from it.
+never commit or ship that software or anything from it. The polish bar's other
+comparisons are manual runs on the same computer too: the boot and Windows install
+times with a stopwatch from Start, window resizing, clipboard, drag and drop, the
+pointer and the desktop's frame rate by eye or with the guest's own tools.
 
 ## Build information
 

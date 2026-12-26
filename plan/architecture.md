@@ -1282,6 +1282,21 @@ show count, since runs on the same commit differ by more than one run's VMs.
 is `true`, measures again on a drop, and opens an issue labelled `performance` when
 the drop shows twice, with the commits since the last run.
 
+The polish-bar checks (M9.7) join it. `bench run` reads the serial port's text with
+the time each piece came: the firmware is done when the boot loader speaks (GRUB's
+menu or "Welcome"), the boot loader when the kernel's first line ("Linux version")
+shows; `--trace` writes that timed text beside the results. After the script it shuts
+the guest down from inside (`vm.shut-down`) and times a second, cold boot the same
+way. Console input to frame (`typing.rs`) opens the console as the window does
+(`console::Console::connect` on `Engine::open_display`, then `connect_vnc` on
+`Engine::open_vnc`), turns off the guest's cursor blinking through the serial shell,
+and types `a` and Backspace at the text console's login prompt in turn, 20 keys,
+timing each to the next wake-up whose screen has a changed part (the console also
+wakes for input sent and partial reads). `bench windows` (`windows.rs`) makes a VM as
+the wizard does from the user's ISO, follows `vm.install-status` and `vm.tools`, and
+counts a desktop when `vm.connect` is ready; it lets six busy answers in a row pass
+while polling. Both files carry `unmapped_errors` from `log.unmapped-errors`.
+
 Import opens each source file with `O_NOFOLLOW` and re-checks it is a regular file, so
 a file swapped for a link after `verify_files` can't redirect the copy. (Windows hosts
 will need `FILE_FLAG_OPEN_REPARSE_POINT` in v1.1.) At launch, QEMU opens the disks

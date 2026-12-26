@@ -13,6 +13,7 @@ layer = "tool"
 
 [dependencies]
 bundle.workspace = true
+console.workspace = true
 engine.workspace = true
 logging.workspace = true
 seed.workspace = true

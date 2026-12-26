@@ -275,3 +275,35 @@ fn an_older_machine_version_runs_and_upgrades_to_the_newest() {
     assert_eq!(state(&registry, &mut engine, &on), "running");
     registry.run(&mut engine, "vm.power-off", &on).unwrap();
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn status_says_stopped_while_qemu_is_on_its_way_out() {
+    // A guest that shuts itself down: QEMU closes QMP a moment before its process ends.
+    // vm.status asked in between said "the QMP connection is no longer usable" (found by
+    // M9.7's cold boot); it must say the VM stopped. SIGTERM ends QEMU the same way.
+    let dir = TempDir::new().unwrap();
+    let (registry, mut engine) = engine(&dir);
+    let on = vm(&registry, &mut engine, &dir, "bios");
+    registry.run(&mut engine, "vm.power-on", &on).unwrap();
+    let id = Bundle::open(Path::new(on["bundle"].as_str().unwrap()))
+        .unwrap()
+        .spec()
+        .id;
+    let pid = engine.qemu_pid(&id).unwrap();
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let said = registry.run(&mut engine, "vm.status", &on).unwrap();
+        if said["running"] == false {
+            assert_eq!(said["state"], "stopped", "{said}");
+            break;
+        }
+        assert!(Instant::now() < end, "still running: {said}");
+    }
+    assert_eq!(engine.running_count(), 0);
+}

@@ -1305,6 +1305,21 @@ impl RunningVm {
         !matches!(self.qemu.try_wait(), Ok(None))
     }
 
+    /// Whether QEMU ends within `limit`, checked every 20 ms: after its QMP connection
+    /// closed, the process may still be on its way out.
+    pub fn exits_within(&mut self, limit: Duration) -> bool {
+        let end = Instant::now() + limit;
+        loop {
+            if self.has_exited() {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn runtime_dir(&self) -> &Path {
         &self.runtime_dir
     }

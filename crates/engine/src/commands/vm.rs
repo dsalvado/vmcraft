@@ -1909,7 +1909,8 @@ fn connect(engine: &mut Engine, params: &Params) -> Output {
             object.insert(key.into(), value);
         }
     };
-    if !c::answers(std::net::SocketAddr::new(host, port), !rdp) {
+    let probe = if rdp { c::Probe::Rdp } else { c::Probe::Ssh };
+    if !c::answers(std::net::SocketAddr::new(host, port), probe) {
         let hint = if rdp {
             "Waiting for Remote Desktop: the guest doesn't answer on its port yet. It may still be starting; Remote Desktop must be turned on in Windows' settings."
         } else {
@@ -2286,12 +2287,21 @@ fn install_status(engine: &mut Engine, params: &Params) -> Output {
     } else if let Some(vm) = engine.running_mut(&id) {
         match &state.outcome {
             Some(_) => w::progress_when_off(&state),
-            None if !vm.agent_connected().map_err(CommandError::failed)? => Progress::Setup,
-            None => match vm.guest_agent(AGENT_WAIT) {
-                Ok(mut agent) => w::read_progress(&mut agent),
-                // Its port can look open while the firmware or Setup runs: the agent
-                // only starts once the first logon has installed the tools.
-                Err(_) => Progress::Setup,
+            None => match vm.agent_connected() {
+                Ok(false) => Progress::Setup,
+                // Setup's heaviest disk work can hold QEMU past the usual wait on a
+                // slow disk (seen copying Windows' files, M9.7): the install goes on,
+                // and the next question gets the answer.
+                Err(launcher::LaunchError::Qmp(qmp::QmpError::Timeout)) => Progress::Unknown(
+                    "QEMU is busy with the VM's disks; the install goes on.".into(),
+                ),
+                Err(e) => return Err(CommandError::failed(e)),
+                Ok(true) => match vm.guest_agent(AGENT_WAIT) {
+                    Ok(mut agent) => w::read_progress(&mut agent),
+                    // Its port can look open while the firmware or Setup runs: the agent
+                    // only starts once the first logon has installed the tools.
+                    Err(_) => Progress::Setup,
+                },
             },
         }
     } else {
@@ -2673,6 +2683,22 @@ fn cancel_transfer(engine: &mut Engine, params: &Params) -> Output {
     }
 }
 
+/// How long `vm.status` waits for QEMU to end after a question it didn't answer.
+const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a QEMU that closed its QMP connection (it does only as it ends) gets to
+/// end: on a busy host it can take more than [`EXIT_GRACE`] to flush and go.
+const CLOSED_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long to wait for QEMU to end after `error`.
+fn exit_grace(error: &launcher::LaunchError) -> std::time::Duration {
+    match error {
+        launcher::LaunchError::Qmp(qmp::QmpError::Closed | qmp::QmpError::Broken(_)) => {
+            CLOSED_GRACE
+        }
+        _ => EXIT_GRACE,
+    }
+}
+
 fn status(engine: &mut Engine, params: &Params) -> Output {
     let bundle = open(params)?;
     let id = bundle.spec().id;
@@ -2686,18 +2712,36 @@ fn status(engine: &mut Engine, params: &Params) -> Output {
                          "moved": moved.moved}),
         );
     }
-    match engine.running_mut(&id) {
-        None if bundle.suspended().map_err(CommandError::failed)?.is_some() => {
+    // A guest that shut itself down: QEMU closes QMP a moment before its process
+    // ends, so a failed question is "stopped" when the process ends right after.
+    // The same holds for each of the three questions, asked one after another.
+    let asked = engine.running_mut(&id).map(|vm| {
+        let answers = vm.status().and_then(|status| {
+            let agent = vm.agent_connected()?;
+            Ok((status, agent, vm.clipboard_agent_connected()?))
+        });
+        match answers {
+            Err(error) if vm.exits_within(exit_grace(&error)) => None,
+            answers => Some(answers),
+        }
+    });
+    let status = match asked {
+        Some(None) => {
+            engine.reap_exited();
+            None
+        }
+        Some(Some(answer)) => Some(answer.map_err(CommandError::failed)?),
+        None => None,
+    };
+    match (engine.running_mut(&id), status) {
+        (None, _) | (Some(_), None)
+            if bundle.suspended().map_err(CommandError::failed)?.is_some() =>
+        {
             Ok(json!({"state": "suspended", "running": false}))
         }
-        None => Ok(json!({"state": "stopped", "running": false})),
-        Some(vm) => {
-            let status = vm.status().map_err(CommandError::failed)?;
+        (None, _) | (Some(_), None) => Ok(json!({"state": "stopped", "running": false})),
+        (Some(vm), Some((status, agent, clipboard))) => {
             let state = serde_json::to_value(status.status).map_err(CommandError::failed)?;
-            let agent = vm.agent_connected().map_err(CommandError::failed)?;
-            let clipboard = vm
-                .clipboard_agent_connected()
-                .map_err(CommandError::failed)?;
             if !agent {
                 vm.set_tools_seen(None);
             }
