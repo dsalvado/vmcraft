@@ -154,9 +154,9 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     (
         "help.contents",
         "vmcraft Help",
-        "Opens vmcraft's documentation.",
+        "Opens vmcraft's user guide in the web browser: getting started, the OS catalog, networks, shared folders and USB, moves and OVA, isolation, and troubleshooting.",
         Some("F1"),
-        Some("M9.11"),
+        None,
     ),
     (
         "help.check-computer",

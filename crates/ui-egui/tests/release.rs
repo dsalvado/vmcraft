@@ -135,5 +135,5 @@ fn done_marks_are_read_from_the_plan() {
     assert!(!done("| X | Done soon. |"));
     let plan = plan();
     assert!(done(row(&plan, "M9.6").unwrap()));
-    assert!(!done(row(&plan, "M9.11").unwrap()));
+    assert!(!done(row(&plan, "M9.12").unwrap()));
 }

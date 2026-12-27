@@ -69,7 +69,8 @@ pub fn note(from: &str, message: &str) -> bool {
 }
 
 /// The plain explanation of `message` as JSON, for the API's error replies and
-/// failed jobs: `{code, what, why, todo, fix: {command, label}}`.
+/// failed jobs: `{code, what, why, todo, fix: {command, label}, help}`, where `help` is
+/// the user guide's section on it.
 pub fn explained(message: &str) -> Option<serde_json::Value> {
     problems::explain(message).map(|p| {
         serde_json::json!({
@@ -78,6 +79,7 @@ pub fn explained(message: &str) -> Option<serde_json::Value> {
             "why": p.why,
             "todo": p.todo,
             "fix": p.fix.map(|f| serde_json::json!({"command": f.command, "label": f.label})),
+            "help": p.help(),
         })
     })
 }

@@ -5,7 +5,7 @@
 //! The words come from `vm_core::problems`, shared with the CLI and the agent's API.
 //! A failed command's message reaches the window as a note; [`toast`] turns a known
 //! one into a card with Fix and Details, and [`ProblemView`] is the dialog Details
-//! opens.
+//! opens. Its Help opens the user guide's section on the problem (M9.11).
 
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
@@ -73,6 +73,7 @@ pub struct ProblemView {
     show_detail: bool,
     open: bool,
     to_copy: Option<String>,
+    to_help: Option<String>,
 }
 
 impl ProblemView {
@@ -83,12 +84,18 @@ impl ProblemView {
             show_detail: false,
             open: true,
             to_copy: None,
+            to_help: None,
         }
     }
 
     /// The text Copy Details asked for, once.
     pub fn take_copy(&mut self) -> Option<String> {
         self.to_copy.take()
+    }
+
+    /// The guide's page Help asked for, once.
+    pub fn take_help(&mut self) -> Option<String> {
+        self.to_help.take()
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Option<Result<Outcome, String>> {
@@ -98,6 +105,7 @@ impl ProblemView {
         if let Some(fix) = problem.fix {
             buttons.push(FooterButton::new(fix.label, DialogRole::Accept));
         }
+        buttons.push(FooterButton::new("Help", DialogRole::Other));
         buttons.push(FooterButton::new("Copy Details", DialogRole::Other));
         buttons.push(FooterButton::new("Close", DialogRole::Cancel));
         let mut toggle = false;
@@ -132,10 +140,18 @@ impl ProblemView {
         }
         self.open = open;
         let fix = problem.fix.map(|fix| fix.command);
+        // Help and Copy Details come after Fix, when there is one.
+        let first = usize::from(fix.is_some());
         let picked = shown.output.picked.map(|index| match (fix, index) {
             (Some(command), 0) => Some(Next::Fix(command)),
-            (Some(_), 1) | (None, 0) => {
-                // A footer button closes the dialog; copying keeps it open.
+            _ if index == first => {
+                // A footer button closes the dialog; Help keeps it open.
+                self.to_help = Some(problem.help());
+                self.open = true;
+                None
+            }
+            _ if index == first + 1 => {
+                // Copying keeps it open too.
                 self.to_copy = Some(self.copied());
                 self.open = true;
                 None

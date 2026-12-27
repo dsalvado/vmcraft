@@ -13,6 +13,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use craft::ui::runtime::open::OpenRequest;
 use craft::ui::testing::Fixture;
 use egui::Vec2;
 use engine::Engine;
@@ -94,6 +95,18 @@ fn shows(fixture: &Fixture, words: &str) -> bool {
     fixture.texts().iter().any(|t| t.text.contains(words))
 }
 
+/// The web pages the window asked the browser for.
+fn opened(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .opened()
+        .iter()
+        .filter_map(|request| match request {
+            OpenRequest::Url { url, .. } => Some(url.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn press(fixture: &mut Fixture, label: &str) {
     let target = fixture
         .by_label(label)
@@ -130,6 +143,18 @@ fn a_known_error_is_told_plainly_with_its_fix_and_details() {
     press(&mut fixture, "Show Details");
     fixture.idle(2);
     assert!(shows(&fixture, "os error 28"));
+
+    // Help opens the guide's section on the problem, and stays open.
+    press(&mut fixture, "Help");
+    fixture.idle(2);
+    assert!(
+        opened(&fixture)
+            .iter()
+            .any(|url| url.ends_with("/docs/guide/troubleshooting.md#disk-full")),
+        "the guide's section opens: {:?}",
+        opened(&fixture)
+    );
+    assert!(matches!(app.borrow_mut().dialog(), Some(Open::Problem(_))));
 
     // Copy Details takes the words and the detail, and stays open.
     press(&mut fixture, "Copy Details");
@@ -173,4 +198,22 @@ fn an_unknown_message_stays_as_it_is() {
     fixture.idle(5);
     assert!(shows(&fixture, "The library is being moved"));
     assert!(fixture.by_label("Details…").is_none());
+}
+
+#[test]
+fn help_opens_the_user_guide() {
+    let dir = TempDir::new().unwrap();
+    let (app, _) = launch(&dir, FULL);
+    let mut fixture = fixture(&app);
+    press(&mut fixture, "Later");
+    fixture.idle(3);
+    app.borrow_mut().fire("help.contents");
+    fixture.idle(2);
+    assert!(
+        opened(&fixture)
+            .iter()
+            .any(|url| url.ends_with("/docs/guide/README.md")),
+        "the guide's contents open: {:?}",
+        opened(&fixture)
+    );
 }

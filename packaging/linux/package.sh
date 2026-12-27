@@ -135,6 +135,7 @@ expected="$(
   for f in README.md LICENSE-MIT LICENSE-APACHE ATTRIBUTION.md SECURITY.md; do
     [[ -f "$ROOT/$f" ]] && echo "./usr/share/doc/$NAME/$f"
   done
+  for f in "$ROOT"/docs/guide/*.md; do echo "./usr/share/doc/$NAME/guide/${f##*/}"; done
 )"
 found="$(cd "$STAGE" && find . -type f -o -type l | LC_ALL=C sort)"
 if [[ "$found" != "$(LC_ALL=C sort <<<"$expected")" ]]; then

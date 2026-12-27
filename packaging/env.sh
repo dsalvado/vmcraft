@@ -52,11 +52,14 @@ fetch_pinned() {
   printf '%s  %s\n' "$sha256" "$path" | sha256sum -c --quiet -
 }
 
-# Copies the licences and readme into a package's documentation folder.
+# Copies the licences, readme and user guide into a package's documentation folder.
 copy_docs() {
   local dest="$1" f
   mkdir -p "$dest"
   for f in README.md LICENSE-MIT LICENSE-APACHE ATTRIBUTION.md SECURITY.md; do
     if [[ -f "$ROOT/$f" ]]; then install -m644 "$ROOT/$f" "$dest/"; fi
   done
+  # The user guide, which Help opens on the web; a copy for reading offline.
+  mkdir -p "$dest/guide"
+  for f in "$ROOT"/docs/guide/*.md; do install -m644 "$f" "$dest/guide/"; done
 }

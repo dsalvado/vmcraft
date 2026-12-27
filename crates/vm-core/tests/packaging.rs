@@ -49,6 +49,10 @@ fn the_desktop_entry_and_appstream_file_carry_the_app_id() {
         "<launchable type=\"desktop-id\">{APP_ID}.desktop</launchable>"
     )));
     assert!(metainfo.contains(&format!("<url type=\"homepage\">{REPOSITORY}</url>")));
+    assert!(metainfo.contains(&format!(
+        "<url type=\"help\">{}</url>",
+        vm_core::guide::contents()
+    )));
 }
 
 #[test]

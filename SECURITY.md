@@ -6,8 +6,9 @@ Thank you for reporting them responsibly.
 
 ## Supported versions
 
-vmcraft has no releases yet. Once it does, only the latest release will receive security
-fixes; please update through craft-launcher before reporting.
+vmcraft has no releases yet; the first will be the 0.9.0 beta. Once there are releases,
+only the latest will receive security fixes; please update through craft-launcher
+before reporting.
 
 | Version | Supported |
 |---|---|
@@ -43,8 +44,9 @@ Of particular interest:
   request needs.
 - **The host agent**: anything that lets a user, a VM or a remote client make it do
   privileged work without the polkit permission that work requires.
-- **Remote access**: bypassing login or roles in the web build, session or API token
-  theft, or the agent listening beyond localhost without remote access being turned on.
+- **Remote access**: the agent listening beyond your own account. In v1.0 its API is
+  local only, a Unix socket in your private runtime folder. Later, with remote access:
+  bypassing login or roles in the web build, or session or API token theft.
 - **Credentials**: saved SSH/RDP passwords, host agent tokens or remote access keys
   leaving the OS keyring, or appearing in logs, VM bundles, exports or crash reports.
 - **Connections**: SSH host keys or TLS certificates not being verified, or a fallback

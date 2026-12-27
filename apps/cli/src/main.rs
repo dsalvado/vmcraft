@@ -185,8 +185,11 @@ mod app {
     fn explain(error: &CommandError) {
         if let Some(problem) = vm_core::problems::explain(&error.to_string()) {
             eprintln!(
-                "\n{}\n{}\nWhat to do: {}",
-                problem.what, problem.why, problem.todo
+                "\n{}\n{}\nWhat to do: {}\nHelp: {}",
+                problem.what,
+                problem.why,
+                problem.todo,
+                problem.help()
             );
         }
     }

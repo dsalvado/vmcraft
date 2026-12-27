@@ -51,6 +51,13 @@ const TOOLS: Option<Fix> = Some(Fix {
     label: "Install Guest Tools",
 });
 
+impl Problem {
+    /// The troubleshooting section of the user guide for this problem.
+    pub fn help(&self) -> String {
+        crate::guide::problem(self.code)
+    }
+}
+
 /// One rule: it matches when the message holds every word of `all` and, when `any`
 /// isn't empty, at least one of `any` (both lowercase).
 struct Rule {

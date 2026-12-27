@@ -84,6 +84,9 @@ contents:
   - dst: /usr/share/doc/vmcraft
     type: dir
     file_info: { mode: 0755 }
+  - dst: /usr/share/doc/vmcraft/guide
+    type: dir
+    file_info: { mode: 0755 }
   - src: /opt/vmcraft/bin/vmcraft
     dst: /usr/bin/vmcraft
     type: symlink

@@ -27,6 +27,7 @@
   <icon type="stock">io.github.dsalvado.vmcraft</icon>
   <url type="homepage">https://github.com/dsalvado/vmcraft</url>
   <url type="bugtracker">https://github.com/dsalvado/vmcraft/issues</url>
+  <url type="help">https://github.com/dsalvado/vmcraft/blob/main/docs/guide/README.md</url>
   <categories>
     <category>System</category>
     <category>Emulator</category>

@@ -288,6 +288,8 @@ pub struct Vmcraft {
     import_source: Option<String>,
     /// A folder to show in the file manager at the next frame.
     to_reveal: Option<String>,
+    /// A page of the user guide to open in the browser at the next frame.
+    to_open: Option<String>,
     /// The summary page's description as typed, for the VM in front.
     description: Option<DescriptionDraft>,
     /// The last screen of VMs whose console closed, newest last: the summary page shows
@@ -447,6 +449,7 @@ impl Vmcraft {
             bar_drive: None,
             import_source: None,
             to_reveal: None,
+            to_open: None,
             description: None,
             last_screens: Vec::new(),
             dialog: None,
@@ -1522,6 +1525,9 @@ impl Vmcraft {
                 if let Some(details) = dialog.take_copy() {
                     self.to_copy.push(details);
                 }
+                if let Some(page) = dialog.take_help() {
+                    self.to_open = Some(page);
+                }
                 answer
             }
             Some(Open::MoveOut(dialog)) => {
@@ -1741,6 +1747,7 @@ impl Vmcraft {
             }
             "file.close-tab" => self.close_tab(self.selected),
             "help.about" => self.about_open = true,
+            "help.contents" => self.to_open = Some(vm_core::guide::contents()),
             "log.read" => self.open_log(crate::log_view::Source::App {
                 program: "desktop".into(),
             }),
@@ -2400,6 +2407,12 @@ impl Vmcraft {
             craft::ui::runtime::open::request_open(
                 ui.ctx(),
                 craft::ui::runtime::open::OpenRequest::Reveal(folder.into()),
+            );
+        }
+        if let Some(page) = self.to_open.take() {
+            craft::ui::runtime::open::request_open(
+                ui.ctx(),
+                craft::ui::runtime::open::OpenRequest::url(page, true),
             );
         }
         for text in std::mem::take(&mut self.to_copy) {

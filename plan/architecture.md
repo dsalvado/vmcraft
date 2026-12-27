@@ -650,6 +650,26 @@ sentences; `unmapped` is a raw error no rule knows.
   locally), each is added to that file, and the run fails when it isn't empty: the
   table grows with what the real tests meet.
 
+## User guide (M9.11)
+
+The guide lives in `docs/guide/` as Markdown, one page per subject, read on GitHub and
+installed by the packages under `/usr/share/doc/vmcraft/guide` (`copy_docs` in
+`packaging/env.sh`). `vm_core::guide` lists the pages and builds their web addresses
+from `branding::REPOSITORY` (`blob/main/docs/guide/<page>`); `Problem::help` is the
+troubleshooting section for a problem, `troubleshooting.md#<code>`, whose heading is the
+code itself, so the link never depends on wording.
+
+- **Window:** `help.contents` (Help › vmcraft Help, F1) and the problem dialog's Help set
+  `Vmcraft::to_open`, which the next frame hands to craft's `request_open` as a URL;
+  craft's shell opens it with the platform's opener (only `http`, `https` and `mailto`).
+- **Command line and API:** the CLI prints `Help: <link>` under an error's plain words;
+  `engine::problems::explained` adds `help` to the API's `problem`.
+- **Checks:** `vm-core/tests/guide.rs`: every page in `guide::PAGES` is in the folder and
+  the contents (and nothing else is), every problem code has one section that starts with
+  the card's `what`, and every relative link reaches a page and, with `#`, a heading by
+  GitHub's anchor rule. A new problem in `vm_core::problems` fails the gate until its
+  section is written.
+
 ## File formats and upgrades (M9.5)
 
 Every file the app keeps carries a format number: `spec_version` in `vm.json`,
