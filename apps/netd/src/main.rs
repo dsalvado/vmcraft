@@ -258,16 +258,25 @@ mod app {
         Ok(())
     }
 
-    /// polkit, over the system bus.
-    pub(crate) struct Polkit {
-        bus: zbus::blocking::Connection,
-    }
+    /// polkit, over the system bus, on a connection of its own for each question.
+    ///
+    /// zbus before 6.9 stops reading a connection at a message whose header has a field
+    /// it doesn't know (RUSTSEC-2026-0724), and on the system bus any local user can send
+    /// one. A connection kept open would then fail every later check, so the helper would
+    /// refuse every request until it restarted; a connection per check lasts one question.
+    /// Checks are rare (connecting a VM, changing a network), so the cost doesn't show.
+    pub(crate) struct Polkit;
 
     impl Polkit {
+        /// Checks once that the system bus is there, so the helper fails at its start
+        /// rather than at its first request.
         pub(crate) fn connect() -> Result<Self, String> {
-            let bus = zbus::blocking::Connection::system()
-                .map_err(|e| format!("can't reach the system bus for polkit: {e}"))?;
-            Ok(Self { bus })
+            Self::bus().map(|_| Self)
+        }
+
+        fn bus() -> Result<zbus::blocking::Connection, String> {
+            zbus::blocking::Connection::system()
+                .map_err(|e| format!("can't reach the system bus for polkit: {e}"))
         }
     }
 
@@ -283,8 +292,7 @@ mod app {
                 ("uid", Value::I32(uid)),
             ]);
             let details: HashMap<&str, &str> = HashMap::new();
-            let reply = self
-                .bus
+            let reply = Self::bus()?
                 .call_method(
                     Some("org.freedesktop.PolicyKit1"),
                     "/org/freedesktop/PolicyKit1/Authority",
