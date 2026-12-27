@@ -32,8 +32,12 @@ it over the REST API later.
 - A control is enabled only when its command is implemented and can run now. Otherwise its
   tooltip says why: "Not yet implemented (planned for M1)", "Select a VM first", or, for a
   command that needs a form the app doesn't have yet, "use `vmcraft-cli …`".
-- Release builds hide commands planned after v1.0 (M10 and later). Development builds with
-  `VMCRAFT_PREVIEW=1` show everything and add a sample VM to the library.
+- Release builds hide commands planned after v1.0 (M10 and later, `v1.1`, "after v1.0":
+  `commands::in_this_release`). Development builds with `VMCRAFT_PREVIEW=1` show
+  everything and add a sample VM to the library. `ui-egui/tests/release.rs` (M9.8) reads
+  `plan/execution-plan.md`: an unbuilt item a release build still shows must name a task
+  of this release whose row isn't marked done, so a task finished with its item unbuilt
+  fails CI instead of reaching a release as "Not yet implemented".
 - `ui-egui/tests/bindings.rs` checks that every menu, toolbar and page control is bound to a
   known command id, and that interface ids never collide with engine ids.
 - Dialogs (`ui-egui::dialogs`: Take Snapshot, the Snapshot Manager, Clone, Make Template,
@@ -664,6 +668,34 @@ callers that change a file pass the loader's error on, and
 one. Samples of every earlier format are in `crates/engine/tests/data/formats`
 (README there), opened by `crates/engine/tests/formats.rs`; they are never edited, and
 a new format adds a sample beside the old ones (`write_todays_samples`).
+
+## Release-build cleanup (M9.8)
+
+The last unbuilt items of v1.0 were built or moved. Add a Host (`host.add`) is planned
+"after v1.0" (the API stays local), so release builds leave it out of File and Home.
+Power On and Connect (`vm.power-on-connect`) powers on as `vm.power-on` does and adds
+`connect` (`ssh` or `rdp`) to the answer; it returns at once, since a job would refuse
+changes to the VM while it boots. Front ends then ask `vm.connect` until it is ready:
+the window keeps a list of VMs to connect to (`app::ConnectAfter`), asks every
+`CONNECT_EVERY` (2 s) without opening anything, connects with `terminal` once ready,
+and gives up with a note after `CONNECT_WAIT` (5 minutes) or an error; the command line
+waits the same way and prints the command, Ctrl+C stopping the wait only.
+
+Edit › Preferences (`ui-egui::preferences`) holds this computer's settings, over
+commands that were only on the command line: OS Images (`catalog.images`,
+`catalog.set-image-cache`, `catalog.archive-image`, `catalog.restore-image`,
+`catalog.remove-image`), Guest Tools (`host.info`'s `virtio_win`, `host.virtio-win`)
+and Isolation (`host.isolation`'s helper fields, `host.allow-huge-pages`,
+`host.keep-host-off-cores`). Each action is one `Outcome::Run`; the window opens it
+again on the same page, read afresh. File › Configure Auto Start VMs
+(`ui-egui::start_order`) reads `host.autostart` and `library.list` and answers with
+`Outcome::ApplyAll`: a `vm.autostart` for each VM whose place, delay or wait changed,
+orders kept while they still rise down the list and renumbered ten apart otherwise.
+
+The switcher review read the behaviour notes against the menus and shortcuts. The VM
+menu now has Power ▸, Snapshot ▸ and Manage ▸ submenus, as the reference product: an
+item written `Submenu/id` in `menus::MENUS` goes in that submenu (`menus::split`), with
+separators kept per level. Every shortcut already matched; no two clash.
 
 ## Hardening (M9.6)
 

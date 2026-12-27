@@ -28,9 +28,11 @@ pub mod menus;
 pub mod moves;
 pub mod network;
 pub mod new_vm;
+pub mod preferences;
 pub mod problem;
 pub mod serial_view;
 pub mod settings;
+pub mod start_order;
 pub mod terminal;
 pub mod tools;
 

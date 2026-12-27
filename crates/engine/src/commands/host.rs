@@ -199,7 +199,7 @@ pub fn commands() -> Vec<Command> {
             shortcut: None,
             params: &[],
             enabled: always,
-            implementation: Implementation::Planned("M7"),
+            implementation: Implementation::Planned("after v1.0"),
         },
     ]
 }

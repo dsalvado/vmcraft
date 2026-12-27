@@ -463,12 +463,15 @@ pub fn commands() -> Vec<Command> {
             enabled: when_running,
             implementation: Implementation::Ready(restart),
         },
-        planned(
-            "vm.power-on-connect",
-            "Power On and Connect",
-            "Starts the VM and connects over SSH or RDP once it has an address.",
-            "M2",
-        ),
+        Command {
+            id: "vm.power-on-connect",
+            label: "Power On and Connect",
+            description: "Starts the VM (or resumes it), then connects over SSH or Remote Desktop as Connect Now does once the guest answers. It returns as soon as the VM starts; the window waits for the guest and opens the terminal or Remote Desktop client, and the command line waits and prints the command. Other callers run vm.connect until it says ready.",
+            shortcut: None,
+            params: &[BUNDLE],
+            enabled: when_startable,
+            implementation: Implementation::Ready(power_on_connect),
+        },
         Command {
             id: "vm.suspend",
             label: "Suspend",
@@ -641,23 +644,6 @@ pub fn commands() -> Vec<Command> {
             implementation: Implementation::Ready(use_virtio_devices),
         },
     ]
-}
-
-pub(super) fn planned(
-    id: &'static str,
-    label: &'static str,
-    description: &'static str,
-    milestone: &'static str,
-) -> Command {
-    Command {
-        id,
-        label,
-        description,
-        shortcut: None,
-        params: &[BUNDLE],
-        enabled: always,
-        implementation: Implementation::Planned(milestone),
-    }
 }
 
 /// The VM id named by the `bundle` argument, if it names a readable bundle.
@@ -1536,6 +1522,17 @@ fn verify(engine: &mut Engine, params: &Params) -> Output {
 
 fn power_on(engine: &mut Engine, params: &Params) -> Output {
     power_on_with(engine, params, launcher::Boot::Normal)
+}
+
+/// Power On, saying what connects once the guest answers: `connect` names the
+/// protocol, and callers ask `vm.connect` until it is ready.
+fn power_on_connect(engine: &mut Engine, params: &Params) -> Output {
+    let windows = open(params)?.spec().guest.family == GuestFamily::Windows;
+    let mut result = power_on_with(engine, params, launcher::Boot::Normal)?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("connect".into(), json!(if windows { "rdp" } else { "ssh" }));
+    }
+    Ok(result)
 }
 
 fn power_on_firmware(engine: &mut Engine, params: &Params) -> Output {

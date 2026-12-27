@@ -161,10 +161,10 @@ fn commands_run_in_the_engine_both_channels_share() {
         (status, error["error"]["code"].as_str()),
         (409, Some("disabled"))
     );
-    let (status, error) = post(&agent.api, "/v1/commands/vm.power-on-connect", &bundle);
+    let (status, error) = post(&agent.api, "/v1/commands/host.add", &json!({}));
     assert_eq!(
         (status, error["error"]["planned"].as_str()),
-        (501, Some("M2"))
+        (501, Some("after v1.0"))
     );
     let (status, error) = post(
         &agent.api,

@@ -307,3 +307,28 @@ fn status_says_stopped_while_qemu_is_on_its_way_out() {
     }
     assert_eq!(engine.running_count(), 0);
 }
+
+#[test]
+#[ignore = "needs QEMU; run with --ignored"]
+fn power_on_and_connect_starts_the_vm_and_names_the_protocol() {
+    // M9.8: it starts the VM as Power On does and says how callers then connect;
+    // vm.connect answers (not ready yet: the guest has no OS) without failing.
+    let dir = TempDir::new().unwrap();
+    let (registry, mut engine) = engine(&dir);
+    let on = vm(&registry, &mut engine, &dir, "bios");
+    let started = registry
+        .run(&mut engine, "vm.power-on-connect", &on)
+        .unwrap();
+    assert_eq!(started["connect"], "ssh");
+    assert_eq!(state(&registry, &mut engine, &on), "running");
+    let asked = registry.run(&mut engine, "vm.connect", &on).unwrap();
+    assert_eq!(asked["ready"], false, "{asked}");
+    assert_eq!(asked["protocol"], "ssh");
+    assert!(
+        registry
+            .run(&mut engine, "vm.power-on-connect", &on)
+            .is_err(),
+        "a running VM isn't started twice"
+    );
+    registry.run(&mut engine, "vm.power-off", &on).unwrap();
+}

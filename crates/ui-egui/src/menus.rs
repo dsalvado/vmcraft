@@ -13,8 +13,10 @@ pub const TITLES: [&str; 6] = ["File", "Edit", "View", "VM", "Tabs", "Help"];
 /// A separator in [`MENUS`].
 const SEPARATOR: &str = "-";
 
-/// Each menu's items, top to bottom; [`SEPARATOR`] separates groups. The layout adds Quit
-/// to File and moves About and Preferences where the platform keeps them.
+/// Each menu's items, top to bottom; [`SEPARATOR`] separates groups. An item written
+/// `Submenu/id` goes in that submenu, where it first appears (`Submenu/-` separates
+/// groups inside it). The layout adds Quit to File and moves About and Preferences where
+/// the platform keeps them.
 pub const MENUS: &[(&str, &[&str])] = &[
     (
         "File",
@@ -63,50 +65,57 @@ pub const MENUS: &[(&str, &[&str])] = &[
     (
         "VM",
         &[
-            "vm.power-on",
-            "vm.power-on-connect",
-            "vm.power-on-firmware",
-            "vm.suspend",
-            "vm.resume",
+            // As the reference product (docs/behaviour/menus.md): Power, Snapshot and
+            // Manage are submenus; the guest's power items come before the hardware's.
+            "Power/vm.power-on",
+            "Power/vm.power-on-connect",
+            "Power/vm.shut-down",
+            "Power/vm.suspend",
+            "Power/vm.restart",
+            "Power/-",
+            "Power/vm.power-off",
+            "Power/vm.reset",
+            "Power/vm.power-on-firmware",
+            "Power/-",
+            "Power/vm.resume",
+            "Power/vm.discard-state",
+            "vm.removable-devices",
             "vm.pause",
-            "vm.shut-down",
-            "vm.power-off",
-            "vm.restart",
-            "vm.reset",
-            "vm.discard-state",
+            SEPARATOR,
+            "vm.send-ctrl-alt-del",
+            "vm.grab-input",
             SEPARATOR,
             "vm.connect",
             "edit.copy-ip",
             "vm.console",
             "vm.serial-console",
-            "vm.send-ctrl-alt-del",
-            "vm.grab-input",
+            SEPARATOR,
+            "Snapshot/vm.snapshot",
+            "Snapshot/vm.revert-current",
+            "Snapshot/vm.snapshot-manager",
             "vm.screenshot",
             SEPARATOR,
-            "vm.snapshot",
-            "vm.revert-current",
-            "vm.snapshot-manager",
-            SEPARATOR,
-            "vm.rename",
-            "vm.clone",
-            "vm.make-template",
-            "vm.generalize",
-            "template.to-vm",
-            "vm.move",
-            "vm.move-back",
-            "vm.upgrade-machine",
+            "Manage/vm.upgrade-machine",
+            "Manage/vm.clone",
+            "Manage/vm.make-template",
+            "Manage/vm.generalize",
+            "Manage/template.to-vm",
+            "Manage/vm.rename",
+            "Manage/-",
+            "Manage/vm.move",
+            "Manage/vm.move-back",
+            "Manage/-",
+            "Manage/vm.verify",
+            "Manage/vm.log",
+            "Manage/vm.log-folder",
+            "Manage/vm.open-folder",
+            "Manage/-",
+            "Manage/library.favorite",
+            "Manage/library.remove",
+            "Manage/vm.delete",
             "vm.install-tools",
             SEPARATOR,
-            "vm.removable-devices",
             "vm.settings",
-            "vm.verify",
-            "vm.open-folder",
-            "vm.log",
-            "vm.log-folder",
-            SEPARATOR,
-            "library.favorite",
-            "library.remove",
-            "vm.delete",
         ],
     ),
     (
@@ -238,6 +247,7 @@ pub fn bound_ids() -> impl Iterator<Item = &'static str> {
     let menus = MENUS
         .iter()
         .flat_map(|(_, items)| items.iter().copied())
+        .map(|item| split(item).1)
         .filter(|id| *id != SEPARATOR);
     let toolbar = TOOLBAR
         .iter()
@@ -255,6 +265,14 @@ pub fn bound_ids() -> impl Iterator<Item = &'static str> {
         .chain(FULL_SCREEN.iter().copied())
         .chain(SERIAL.iter().copied())
         .chain(LIBRARY_MENU.iter().flat_map(|group| group.iter().copied()))
+}
+
+/// A menu item's submenu, if it has one, and its command id (or [`SEPARATOR`]).
+pub fn split(item: &str) -> (Option<&str>, &str) {
+    match item.split_once('/') {
+        Some((submenu, id)) => (Some(submenu), id),
+        None => (None, item),
+    }
 }
 
 /// Whether a build of this kind shows `id`: release builds leave out commands planned for a
@@ -276,26 +294,34 @@ pub fn menu_bar(commands: &Commands, preview: bool) -> MenuBar {
 pub fn menu_bar_with_tabs(commands: &Commands, preview: bool, tabs: &[String]) -> MenuBar {
     let mut rows = Vec::new();
     for (title, items) in MENUS {
-        let mut separate = false;
-        let mut any = false;
-        for id in *items {
-            if *id == SEPARATOR {
-                separate = any;
+        // For the menu (None) and each submenu: a separator is owed, and anything shown.
+        let mut levels: Vec<(Option<&str>, bool, bool)> = Vec::new();
+        for item in *items {
+            let (submenu, id) = split(item);
+            let at = match levels.iter().position(|(level, ..)| *level == submenu) {
+                Some(at) => at,
+                None => {
+                    levels.push((submenu, false, false));
+                    levels.len() - 1
+                }
+            };
+            let path: Vec<&str> = std::iter::once(*title).chain(submenu).collect();
+            let Some((_, separate, any)) = levels.get_mut(at) else {
+                continue;
+            };
+            if id == SEPARATOR {
+                *separate = *any;
                 continue;
             }
             let Some(info) = commands.get(id).filter(|_| shown(commands, id, preview)) else {
                 continue;
             };
-            if separate {
-                rows.push(Row::separator(&[title]));
-                separate = false;
+            if *separate {
+                rows.push(Row::separator(&path));
+                *separate = false;
             }
-            rows.push(Row::new(
-                &[title],
-                CommandRef::new(*id),
-                info.label.as_str(),
-            ));
-            any = true;
+            rows.push(Row::new(&path, CommandRef::new(id), info.label.as_str()));
+            *any = true;
         }
         if *title == "Tabs" && !tabs.is_empty() {
             rows.push(Row::separator(&[title]));
@@ -370,6 +396,82 @@ mod tests {
                 .iter()
                 .any(|item| item.command.id.starts_with("tabs.show-"))
         );
+    }
+
+    #[test]
+    fn the_vm_menu_has_power_snapshot_and_manage_submenus() {
+        use craft::menu::Node;
+        let info = |id: &str| CommandInfo {
+            id: id.into(),
+            label: id.into(),
+            description: String::new(),
+            shortcut: None,
+            planned: None,
+            required: Vec::new(),
+            local: false,
+        };
+        let ids = [
+            "vm.power-on",
+            "vm.shut-down",
+            "vm.power-off",
+            "vm.snapshot",
+            "vm.clone",
+            "vm.delete",
+            "vm.pause",
+            "vm.settings",
+        ];
+        let commands = Commands::new(ids.iter().map(|id| info(id)).collect());
+        let bar = menu_bar(&commands, false);
+        let vm = bar.menus.iter().find(|menu| menu.title == "VM").unwrap();
+        let submenu = |name: &str| -> Vec<String> {
+            vm.children
+                .iter()
+                .find_map(|node| match node {
+                    Node::Submenu {
+                        label, children, ..
+                    } if label == name => Some(children),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no {name} submenu"))
+                .iter()
+                .map(|node| match node {
+                    Node::Item(item) => item.command.id.clone(),
+                    Node::Separator => "-".into(),
+                    Node::Submenu { label, .. } => label.clone(),
+                    _ => String::new(),
+                })
+                .collect()
+        };
+        // The guest's power items, then the hardware's; Resume is the window's own.
+        assert_eq!(
+            submenu("Power"),
+            [
+                "vm.power-on",
+                "vm.shut-down",
+                "-",
+                "vm.power-off",
+                "-",
+                "vm.resume"
+            ]
+        );
+        assert_eq!(submenu("Snapshot"), ["vm.snapshot", "vm.snapshot-manager"]);
+        assert_eq!(submenu("Manage"), ["vm.clone", "-", "vm.delete"]);
+        let top: Vec<String> = vm
+            .children
+            .iter()
+            .filter_map(|node| match node {
+                Node::Item(item) => Some(item.command.id.clone()),
+                _ => None,
+            })
+            .collect();
+        let at = |id: &str| top.iter().position(|t| t == id);
+        assert!(at("vm.pause") < at("vm.settings"), "{top:?}");
+        assert!(
+            at("vm.pause").is_some() && at("vm.power-on").is_none(),
+            "{top:?}"
+        );
+        assert!(bound_ids().any(|id| id == "vm.reset"));
+        assert!(!bound_ids().any(|id| id.contains('/')));
     }
 
     #[test]

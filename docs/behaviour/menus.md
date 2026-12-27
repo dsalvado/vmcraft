@@ -11,10 +11,10 @@ right. Most items have an icon on the left and a shortcut on the right.
 | New Window | | Done (UI.6): starts vmcraft again, a window of its own on the same library |
 | Open… | Ctrl+O | Done (Ctrl+O) |
 | Scan for Virtual Machines… (find VMs in a folder and add them) | | Done (UI.7): a folder, then a list of what was found with the new ones ticked, and Add to Library |
-| Configure Auto Start VMs (which VMs start with the computer, in what order) | | The commands are done (`vm.autostart`, `host.autostart`); the window for the order waits for Preferences (M9) |
+| Configure Auto Start VMs (which VMs start with the computer, in what order) | | Done (M9.8): the VMs that start, in order, each with its delay and whether the next waits for its guest agent; Add, Move Up and Down, and Don't Start |
 | Close Tab | Ctrl+W | Done (Ctrl+W) |
-| Connect to Server… | Ctrl+L | Waits on a decision (`host.add`; the API stays local for now) |
-| Export to OVF… | | Planned (M7.6) |
+| Connect to Server… | Ctrl+L | Left out of v1.0 (`host.add`, planned after v1.0: the API stays local), so release builds hide it |
+| Export to OVF… | | Done (M7.6) as Export to OVA |
 | Exit (with VMs running, asks what happens to them first) | | Done (Quit, the same as closing the window; see "Closing the window" in main-window.md) |
 
 vmcraft also has Import VM Folder and Import OVA or OVF (M7.5) in File.
@@ -22,7 +22,9 @@ vmcraft also has Import VM Folder and Import OVA or OVF (M7.5) in File.
 ## Edit
 
 Cut, Copy, Paste, Virtual Network Editor and Preferences. *vmcraft: Copy IP Address,
-Virtual Network Editor (done) and Preferences (planned, M9).*
+Virtual Network Editor and Preferences (done, M9.8: OS Images, Guest Tools and Isolation
+pages, the settings of this computer rather than of one VM). Text fields have their own
+Cut, Copy and Paste.*
 
 ## View
 
@@ -40,15 +42,15 @@ Virtual Network Editor (done) and Preferences (planned, M9).*
 
 | Item | Shortcut | vmcraft |
 | --- | --- | --- |
-| Power ▸ | | See "Power" below |
+| Power ▸ | | Done as a submenu (M9.8); see "Power" below |
 | Removable Devices ▸ (each CD/DVD, USB device, network adapter, sound card: connect, disconnect, settings) | | Done (Removable Devices, and the console's device bar) |
 | Pause (freeze the VM in memory, without saving it to disk) | Ctrl+Shift+P | Done (UI.3, Ctrl+Shift+P): a check mark while paused; again lets it run on |
 | Send Ctrl+Alt+Del | | Done |
 | Grab Input (send the keyboard and mouse to the guest) | Ctrl+G | Done (UI.4), Ctrl+G; a click on the screen also does it |
 | SSH ▸ (connect to the guest by SSH) | | Done as Connect now (SSH or RDP) |
-| Snapshot ▸ Take Snapshot…, Revert to Snapshot, Snapshot Manager | Snapshot Manager: Ctrl+M | Done: Take Snapshot, Revert to Snapshot (the current one, in one step) and Snapshot Manager (Ctrl+M since UI.11) |
+| Snapshot ▸ Take Snapshot…, Revert to Snapshot, Snapshot Manager | Snapshot Manager: Ctrl+M | Done as a submenu (M9.8): Take Snapshot, Revert to Snapshot (the current one, in one step) and Snapshot Manager (Ctrl+M since UI.11) |
 | Capture Screen (save a picture of the guest's screen) | Ctrl+Alt+PrtScn | Done (UI.4), no shortcut: Ctrl+Alt belongs to the console's release keys |
-| Manage ▸ | | See "Manage" below |
+| Manage ▸ | | Done as a submenu (M9.8); see "Manage" below |
 | Install (guest tools)… | | Done (Install Guest Tools) |
 | Settings… | Ctrl+D | Done (Ctrl+D) |
 
@@ -70,7 +72,9 @@ hardware.
 | Reset (a hard reset, without asking the guest) | | Done (UI.3) |
 | Power On to Firmware (start in the UEFI or BIOS setup screen) | | Done (UI.3): UEFI VMs open OVMF's setup screen; BIOS VMs show SeaBIOS's boot menu prompt for a minute (SeaBIOS has no setup screen) |
 
-vmcraft also has Power On and Connect, Resume and Discard Saved State.
+vmcraft also has Power On and Connect (done, M9.8: starts the VM, then connects as
+Connect Now does once the guest answers, giving up after five minutes), Resume and
+Discard Saved State, at the end of the submenu.
 
 ### Manage
 
@@ -96,7 +100,8 @@ through Home), then the open tabs by name (the first nine), with no dot.*
 ## Help
 
 Help Topics (F1), Support ▸, Hints ▸, Software Updates, and About. *vmcraft: View vmcraft
-Log, Open Log Folder and About are done; Help Contents (F1) is planned (M9). Software Updates
+Log, Open Log Folder and About are done; Help Contents (F1) is planned (M9.11, the user
+guide), greyed out until then. Software Updates
 is left out: craft-launcher does all updates.*
 
 ## The library's right-click menu

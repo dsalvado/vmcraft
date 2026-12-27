@@ -55,8 +55,9 @@ Remote Server. A decorative graphic sits in one corner.
 product's name and version centred over a thin rule, then four large grey tiles, each a
 picture of vmcraft's own above a two-line label: Create a New Virtual Machine, Open a
 Virtual Machine, Virtual Network Editor, and Connect to Another Host. That last one is
-`host.add`, greyed out with the reason as its tooltip, since it waits on a decision ("keep
-API local for now"). No decorative graphic. Below the tiles, Running now (a vmcraft
+`host.add`, planned after v1.0 ("keep API local for now"), so release builds leave the
+tile out (M9.8) and development builds with the preview show it greyed out. No
+decorative graphic. Below the tiles, Running now (a vmcraft
 extra) lists the running VMs, each name opening its tab, with Connect Now. The app's log
 moved off Home; it stays in the Help menu.*
 

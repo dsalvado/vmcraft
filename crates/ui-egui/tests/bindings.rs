@@ -75,11 +75,14 @@ fn every_engine_command_reaches_the_keymap() {
 }
 
 #[test]
-fn every_menu_item_shows_in_a_release_build() {
-    // Planned items show disabled with their milestone; none of v1.0's menus is hidden.
+fn only_add_a_host_hides_from_a_release_build() {
+    // Planned items of v1.0 show disabled with their task; Add a Host, planned after
+    // v1.0 (M9.8), is the only control a release build hides.
     let commands = Commands::new(CommandInfo::from_describe(&Registry::default().describe()));
-    let hidden: Vec<&str> = menus::bound_ids()
+    let mut hidden: Vec<&str> = menus::bound_ids()
         .filter(|id| !menus::shown(&commands, id, false))
         .collect();
-    assert!(hidden.is_empty(), "planned after v1.0: {hidden:?}");
+    hidden.sort_unstable();
+    hidden.dedup();
+    assert_eq!(hidden, ["host.add"], "hidden from a release build");
 }

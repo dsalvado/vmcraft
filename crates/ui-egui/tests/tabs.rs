@@ -221,12 +221,13 @@ fn home_shows_its_tiles_and_what_runs() {
         "Create a New Virtual Machine",
         "Open a Virtual Machine",
         "Virtual Network Editor",
-        "Connect to Another Host",
         "Running now",
         "No VM is running.",
     ] {
         assert!(setup.fixture.by_label(label).is_some(), "{label} is shown");
     }
+    // Planned after v1.0, so a release build leaves it out (M9.8).
+    assert!(setup.fixture.by_label("Connect to Another Host").is_none());
 }
 
 #[test]

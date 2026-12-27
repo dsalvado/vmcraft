@@ -344,6 +344,8 @@ pub struct Vmcraft {
     seen_running: std::collections::HashSet<String>,
     /// Files dropped on a console, on their way into the guest.
     copies: crate::copies::Copies,
+    /// VMs started with Power On and Connect, waiting for their guest to answer.
+    connect_after: Vec<ConnectAfter>,
     /// Long commands running in the background, for the status bar.
     jobs: crate::jobs::Jobs,
     /// The thumbnail bar shows along the bottom.
@@ -360,6 +362,22 @@ pub struct Vmcraft {
     /// The VMs whose guest tools banner was put off with Remind Me Later, until the
     /// window closes.
     tools_later: std::collections::HashSet<String>,
+}
+
+/// How often Power On and Connect asks whether the guest answers, in seconds.
+pub const CONNECT_EVERY: f64 = 2.0;
+/// How long it waits for the guest, in seconds.
+pub const CONNECT_WAIT: f64 = 300.0;
+
+/// A VM started with Power On and Connect, waiting for its guest.
+#[derive(Debug, Clone)]
+struct ConnectAfter {
+    bundle: String,
+    name: String,
+    /// When the window started waiting (its clock), set at the first look.
+    since: Option<f64>,
+    /// When it last asked.
+    asked: Option<f64>,
 }
 
 /// A dialog open over the window ([`crate::dialogs`]).
@@ -383,6 +401,8 @@ pub enum Open {
     Export(Box<crate::moves::ExportOva>),
     FirstRun(Box<crate::first_run::FirstRun>),
     Problem(Box<crate::problem::ProblemView>),
+    Preferences(Box<crate::preferences::Preferences>),
+    StartOrder(Box<crate::start_order::StartOrder>),
 }
 
 impl Vmcraft {
@@ -452,6 +472,7 @@ impl Vmcraft {
             full_screen_applied: false,
             seen_running: std::collections::HashSet::new(),
             copies: crate::copies::Copies::default(),
+            connect_after: Vec::new(),
             jobs: crate::jobs::Jobs::default(),
             thumbnail_bar: false,
             toolbar_shown: true,
@@ -713,6 +734,64 @@ impl Vmcraft {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.jobs.every()));
     }
 
+    /// Power On and Connect: asks each VM waiting to be connected to whether its guest
+    /// answers, when it's time; once it does, connects as Connect Now does. A VM that
+    /// stopped, or didn't answer in [`CONNECT_WAIT`] seconds, is given up on, saying
+    /// so.
+    fn poll_connects(&mut self, ctx: &egui::Context) {
+        if self.connect_after.is_empty() {
+            return;
+        }
+        let now = ctx.input(|input| input.time);
+        let waiting = std::mem::take(&mut self.connect_after);
+        for mut vm in waiting {
+            let since = *vm.since.get_or_insert(now);
+            if vm.asked.is_some_and(|at| now - at < CONNECT_EVERY) {
+                self.connect_after.push(vm);
+                continue;
+            }
+            vm.asked = Some(now);
+            let mut arguments = Map::new();
+            arguments.insert("bundle".into(), Value::String(vm.bundle.clone()));
+            match self.backend.run("vm.connect", &arguments) {
+                Ok(answer) if answer.get("ready").and_then(Value::as_bool) == Some(true) => {
+                    let context = Context {
+                        bundle: Some(vm.bundle.clone()),
+                        ..Context::default()
+                    };
+                    self.connect(&context);
+                }
+                Ok(answer) if now - since >= CONNECT_WAIT => {
+                    let hint = answer
+                        .get("hint")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let note = format!(
+                        "{} didn't answer in {} minutes, so it wasn't connected to. {hint} Connect Now tries again.",
+                        vm.name,
+                        CONNECT_WAIT / 60.0
+                    );
+                    self.notes.push(note.chars().take(500).collect());
+                }
+                Ok(_) => self.connect_after.push(vm),
+                Err(error) => self
+                    .notes
+                    .push(format!("{} wasn't connected to: {error}", vm.name)),
+            }
+        }
+        if !self.connect_after.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(CONNECT_EVERY));
+        }
+    }
+
+    /// The VMs Power On and Connect is waiting on, by name.
+    pub fn connecting(&self) -> Vec<String> {
+        self.connect_after
+            .iter()
+            .map(|vm| vm.name.clone())
+            .collect()
+    }
+
     /// Asks how the copies into guests are going, while any is unfinished.
     fn poll_copies(&mut self, ctx: &egui::Context) {
         if !self.copies.active() {
@@ -863,6 +942,7 @@ impl Vmcraft {
             Some(Open::MoveIn(form)) => form.accept(),
             Some(Open::ImportOvf(form)) => form.accept(),
             Some(Open::Export(form)) => form.accept(),
+            Some(Open::StartOrder(form)) => form.accept(),
             Some(Open::Template(form)) => Ok(form.accept()),
             Some(Open::Rename(form)) => Ok(form.accept()),
             Some(Open::Scan(form)) => Ok(form.accept()),
@@ -877,7 +957,8 @@ impl Vmcraft {
                 | Open::Editor(_)
                 | Open::Devices(_)
                 | Open::FirstRun(_)
-                | Open::Problem(_),
+                | Open::Problem(_)
+                | Open::Preferences(_),
             )
             | None => return,
         };
@@ -1035,6 +1116,26 @@ impl Vmcraft {
             use craft::ui::runtime::windows::{WindowAction, WindowHost};
             WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close);
         }
+    }
+
+    /// Opens Preferences on `page`, read afresh.
+    fn open_preferences(&mut self, page: usize) {
+        let images = self.backend.run("catalog.images", &Map::new());
+        let catalog = self.backend.run("catalog.list", &Map::new());
+        let info = self.backend.run("host.info", &Map::new());
+        let isolation = self.backend.run("host.isolation", &Map::new());
+        self.dialog = Some(Open::Preferences(Box::new(
+            crate::preferences::Preferences::new(page, images, catalog, info, isolation),
+        )));
+    }
+
+    /// Opens Configure Auto Start VMs, read afresh.
+    fn open_start_order(&mut self) {
+        let plan = self.backend.run("host.autostart", &Map::new());
+        let library = self.backend.run("library.list", &Map::new());
+        self.dialog = Some(Open::StartOrder(Box::new(
+            crate::start_order::StartOrder::new(plan, library),
+        )));
     }
 
     /// Opens Removable Devices over the VM in front, read afresh.
@@ -1212,8 +1313,15 @@ impl Vmcraft {
             ) => Some(form.clone()),
             _ => None,
         };
-        // Removable Devices comes back after each of its commands, read afresh.
+        // Removable Devices comes back after each of its commands, read afresh; so does
+        // Preferences, on the same page.
         let back_to_devices = matches!(self.dialog, Some(Open::Devices(_)));
+        let back_to_preferences = match &self.dialog {
+            Some(Open::Preferences(preferences)) => Some(preferences.page),
+            _ => None,
+        };
+        // Configure Auto Start VMs comes back, read afresh, when a change was refused.
+        let from_start_order = matches!(self.dialog, Some(Open::StartOrder(_)));
         let back_to_editor = match &editor {
             Some(editor) => Some(editor.reselect()),
             None => from_editor.then_some(None),
@@ -1238,6 +1346,8 @@ impl Vmcraft {
                     self.reopen_settings(back_to_settings, before.as_deref(), &done);
                 } else if back_to_devices {
                     self.open_devices();
+                } else if let Some(page) = back_to_preferences {
+                    self.open_preferences(page);
                 } else if let Some(select) = back_to_editor {
                     match (made, editor) {
                         (None, Some(mut editor)) => {
@@ -1323,7 +1433,11 @@ impl Vmcraft {
                 }
                 // One was refused: Settings comes back with what is left.
                 if done.len() < count {
-                    self.reopen_settings(back_to_settings, before.as_deref(), &done);
+                    if from_start_order {
+                        self.open_start_order();
+                    } else {
+                        self.reopen_settings(back_to_settings, before.as_deref(), &done);
+                    }
                 }
             }
             (Outcome::CloseWindow(how), _) => self.close_window(how),
@@ -1388,6 +1502,12 @@ impl Vmcraft {
             }
             Some(Open::Editor(dialog)) => dialog.show(ui),
             Some(Open::Devices(dialog)) => dialog.show(ui),
+            Some(Open::Preferences(dialog)) => {
+                let answer = dialog.show(ui);
+                ask_picker(&mut self.picker, dialog.take_browse());
+                answer
+            }
+            Some(Open::StartOrder(dialog)) => dialog.show(ui),
             Some(Open::FirstRun(dialog)) => {
                 let answer = dialog.show(ui);
                 if let Some(command) = dialog.take_copy() {
@@ -1762,6 +1882,16 @@ impl Vmcraft {
                 self.open_devices();
             }
             "vm.create" => self.open_new_vm(),
+            "edit.preferences" => {
+                self.back_to_manager = false;
+                self.back_to_editor = false;
+                self.open_preferences(crate::preferences::IMAGES);
+            }
+            "file.autostart" => {
+                self.back_to_manager = false;
+                self.back_to_editor = false;
+                self.open_start_order();
+            }
             "help.check-computer" => {
                 self.back_to_manager = false;
                 self.back_to_editor = false;
@@ -1842,6 +1972,27 @@ impl Vmcraft {
             arguments.insert("bundle".into(), Value::String(bundle.clone()));
         }
         let done = self.run_with(id, &arguments).is_some();
+        // Power On and Connect: connect once the guest answers.
+        if done
+            && id == "vm.power-on-connect"
+            && let Some(bundle) = &context.bundle
+        {
+            let name = self
+                .library
+                .iter()
+                .find(|vm| &vm.bundle == bundle)
+                .map_or_else(|| "The VM".to_owned(), |vm| vm.name.clone());
+            self.connect_after.retain(|vm| &vm.bundle != bundle);
+            self.notes.push(format!(
+                "{name} is starting: it is connected to once its guest answers."
+            ));
+            self.connect_after.push(ConnectAfter {
+                bundle: bundle.clone(),
+                name,
+                since: None,
+                asked: None,
+            });
+        }
         if done && id == "library.remove" {
             self.close_tab(self.selected);
             self.refresh_library();
@@ -2060,6 +2211,10 @@ impl Vmcraft {
                     (PickFor::ImportDestination, _) => self.import_into(&path),
                     (PickFor::Screenshot, _) => self.save_screen(&path),
                     (PickFor::ScanFolder, _) => self.scan(&path),
+                    (
+                        PickFor::ImageFolder | PickFor::BackupFolder | PickFor::VirtioWinIso,
+                        Some(Open::Preferences(preferences)),
+                    ) => preferences.picked(purpose, &path),
                     // The dialog that asked was closed meanwhile.
                     _ => {}
                 },
@@ -2248,6 +2403,7 @@ impl Vmcraft {
         self.copy_password(ui.ctx());
         self.poll_copies(ui.ctx());
         self.poll_jobs(ui.ctx());
+        self.poll_connects(ui.ctx());
         self.post_notes(ui.ctx());
         if !(self.full_screen && self.full_screen_ui(ui)) {
             self.full_screen = false;

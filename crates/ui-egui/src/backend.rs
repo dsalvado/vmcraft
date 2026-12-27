@@ -118,6 +118,12 @@ pub enum PickFor {
     Screenshot,
     /// Scan for Virtual Machines: the folder to look in.
     ScanFolder,
+    /// Preferences: the folder downloaded OS images are kept in.
+    ImageFolder,
+    /// Preferences: the backup folder for OS images.
+    BackupFolder,
+    /// Preferences: the virtio-win ISO.
+    VirtioWinIso,
 }
 
 /// What kind of path a dialog picks.

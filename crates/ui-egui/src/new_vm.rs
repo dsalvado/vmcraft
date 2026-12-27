@@ -727,7 +727,10 @@ impl NewVmForm {
             | PickFor::ImportSource
             | PickFor::ImportDestination
             | PickFor::Screenshot
-            | PickFor::ScanFolder => {}
+            | PickFor::ScanFolder
+            | PickFor::ImageFolder
+            | PickFor::BackupFolder
+            | PickFor::VirtioWinIso => {}
         }
     }
 

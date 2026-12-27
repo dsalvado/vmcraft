@@ -476,13 +476,17 @@ mod tests {
                 }
             }
             if let Implementation::Planned(milestone) = command.implementation {
-                // A milestone (M7), a release (v1.1) or a task of a group outside the
+                // A milestone (M7) or one of its tasks (M9.11), a release (v1.1), after
+                // the first release ("after v1.0") or a task of a group outside the
                 // milestones (UI.2, HW.3, PERF.1).
                 let task = milestone.split_once('.').is_some_and(|(group, n)| {
                     ["UI", "HW", "PERF"].contains(&group) && n.parse::<u32>().is_ok()
                 });
                 assert!(
-                    milestone.starts_with('M') || milestone.starts_with('v') || task,
+                    milestone.starts_with('M')
+                        || milestone.starts_with('v')
+                        || milestone == "after v1.0"
+                        || task,
                     "{id} planned for {milestone}"
                 );
             }

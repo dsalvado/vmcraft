@@ -121,11 +121,9 @@ fn commands_run_in_the_shared_engine() {
         Availability::Disabled("The VM is not running.".into())
     );
     assert_eq!(
-        other
-            .availability("vm.power-on-connect", &args(bundle.clone()))
-            .unwrap(),
+        other.availability("host.add", &Map::new()).unwrap(),
         Availability::NotImplemented {
-            planned: "M2".into()
+            planned: "after v1.0".into()
         }
     );
     assert_eq!(agent.server.engine().running_count(), 0);
@@ -234,10 +232,10 @@ fn command_errors_arrive_intact() {
         Err(CommandError::Unknown("vm.explode".into()))
     );
     assert_eq!(
-        client.run("vm.power-on-connect", &Map::new()),
+        client.run("host.add", &Map::new()),
         Err(CommandError::NotImplemented {
-            id: "vm.power-on-connect".into(),
-            planned: "M2".into()
+            id: "host.add".into(),
+            planned: "after v1.0".into()
         })
     );
     let Err(CommandError::BadArguments(problems)) =

@@ -99,9 +99,9 @@ fn exit_codes_tell_mistakes_from_failures() {
     assert_eq!(stopped.status.code(), Some(3));
     assert!(stderr(&stopped).contains("The VM is not running."));
 
-    let planned = vmcraft(dir.path(), &["vm", "power-on-connect", &bundle]);
+    let planned = vmcraft(dir.path(), &["host", "add"]);
     assert_eq!(planned.status.code(), Some(3));
-    assert!(stderr(&planned).contains("planned for M2"));
+    assert!(stderr(&planned).contains("planned for after v1.0"));
 
     let missing = vmcraft(dir.path(), &["vm", "info", "Missing.vmcraft"]);
     assert_eq!(missing.status.code(), Some(1));
@@ -285,9 +285,9 @@ fn commands_go_to_the_host_agent_when_it_runs() {
     let info: Value = serde_json::from_str(&stdout(&info)).unwrap();
     assert_eq!(info["spec"]["machine"]["version"], "9.0");
 
-    let planned = vmcraft(dir.path(), &["vm", "power-on-connect", "Remote.vmcraft"]);
+    let planned = vmcraft(dir.path(), &["host", "add"]);
     assert_eq!(planned.status.code(), Some(3));
-    assert!(stderr(&planned).contains("planned for M2"));
+    assert!(stderr(&planned).contains("planned for after v1.0"));
     // A job runs in the agent, which outlives this command.
     let away = dir.path().join("usb-drive");
     std::fs::create_dir(&away).unwrap();

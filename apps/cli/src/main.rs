@@ -49,6 +49,9 @@ mod app {
     const POLL: Duration = Duration::from_millis(200);
     /// How long a guest gets to shut down after Ctrl+C before it is powered off.
     const SHUTDOWN_GRACE: Duration = Duration::from_secs(120);
+    /// How often `vm power-on-connect` asks whether the guest answers, and for how long.
+    const CONNECT_EVERY: Duration = Duration::from_secs(2);
+    const CONNECT_WAIT: Duration = Duration::from_secs(300);
 
     pub fn main() -> ExitCode {
         let mut words = Vec::new();
@@ -152,6 +155,14 @@ mod app {
         match client.run(id, arguments) {
             Ok(value) => {
                 print_result(&value, json);
+                if id == "vm.power-on-connect" {
+                    let signals = watch_signals();
+                    return wait_for_connect(
+                        &mut || client.run("vm.connect", arguments),
+                        &signals,
+                        json,
+                    );
+                }
                 if id == "vm.power-on" {
                     eprintln!("The VM runs in the background; `{PROGRAM} vm shut-down` stops it.");
                 }
@@ -190,13 +201,24 @@ mod app {
         // Without the host agent, a VM lives as long as this process, so `vm power-on`
         // stays in the foreground. Signals are watched from before the start, so an
         // early Ctrl+C is not lost.
-        let signals = (id == "vm.power-on").then(watch_signals);
+        let connect = id == "vm.power-on-connect";
+        let signals = (id == "vm.power-on" || connect).then(watch_signals);
         match registry.run(&mut engine, id, arguments) {
             Ok(value) => {
                 print_result(&value, json);
                 if let Some(job) = value.get("job").and_then(Value::as_u64) {
                     // A job lives as long as this process: wait for it.
                     return wait_for_job(&mut engine, job, json);
+                }
+                if let (true, Some(signals)) = (connect, &signals) {
+                    let code = wait_for_connect(
+                        &mut || registry.run(&mut engine, "vm.connect", arguments),
+                        signals,
+                        json,
+                    );
+                    if code != ExitCode::SUCCESS {
+                        eprintln!("{PROGRAM}: the VM still runs, in the foreground");
+                    }
                 }
                 match signals {
                     Some(signals) => foreground(registry, &mut engine, arguments, &signals),
@@ -207,6 +229,57 @@ mod app {
                 eprintln!("{PROGRAM}: {error}");
                 explain(&error);
                 exit_code(&error)
+            }
+        }
+    }
+
+    /// Power On and Connect: asks `vm.connect` until the guest answers, saying what it
+    /// waits for, then prints how to connect. Ctrl+C stops waiting; the VM runs on.
+    fn wait_for_connect(
+        ask: &mut dyn FnMut() -> Result<Value, CommandError>,
+        signals: &AtomicUsize,
+        json: bool,
+    ) -> ExitCode {
+        let started = Instant::now();
+        let mut said = String::new();
+        loop {
+            match ask() {
+                Ok(answer) if answer.get("ready").and_then(Value::as_bool) == Some(true) => {
+                    print_result(&answer, json);
+                    return ExitCode::SUCCESS;
+                }
+                Ok(answer) => {
+                    let hint = answer
+                        .get("hint")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Waiting for the guest to answer.")
+                        .to_owned();
+                    if started.elapsed() >= CONNECT_WAIT {
+                        eprintln!(
+                            "{PROGRAM}: the guest didn't answer in {} minutes: {hint}
+`{PROGRAM} vm connect` tries again.",
+                            CONNECT_WAIT.as_secs() / 60
+                        );
+                        return ExitCode::from(FAILED);
+                    }
+                    if hint != said {
+                        eprintln!("{hint}");
+                        said = hint;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("{PROGRAM}: {error}");
+                    explain(&error);
+                    return exit_code(&error);
+                }
+            }
+            let next = Instant::now() + CONNECT_EVERY;
+            while Instant::now() < next {
+                if signals.load(Ordering::SeqCst) > 0 {
+                    eprintln!("{PROGRAM}: stopped waiting; `{PROGRAM} vm connect` connects later");
+                    return ExitCode::from(FAILED);
+                }
+                std::thread::sleep(POLL);
             }
         }
     }

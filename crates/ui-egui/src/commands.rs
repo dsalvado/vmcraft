@@ -121,7 +121,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "Preferences",
         "Changes how vmcraft looks and behaves.",
         Some("Ctrl+,"),
-        Some("M9"),
+        None,
     ),
     (
         "vm.snapshot-manager",
@@ -156,7 +156,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "vmcraft Help",
         "Opens vmcraft's documentation.",
         Some("F1"),
-        Some("M9"),
+        Some("M9.11"),
     ),
     (
         "help.check-computer",
@@ -185,7 +185,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         "Configure Auto Start VMs",
         "Chooses which VMs start with this computer, and in what order.",
         None,
-        Some("M9"),
+        None,
     ),
     (
         "view.stretch-free",
@@ -307,6 +307,8 @@ pub const QUIT: &str = "window.quit";
 
 /// What release this build is: items planned for a later release are hidden from release builds.
 const LAST_MILESTONE_OF_THIS_RELEASE: u32 = 9;
+/// This release, as plans name it (`v1.0`, without the `v`).
+const THIS_RELEASE: &str = "1.0";
 
 impl CommandInfo {
     /// The interface's own commands.
@@ -361,17 +363,27 @@ impl CommandInfo {
 
     /// Whether a release build of this version shows it: planned for this release or done.
     pub fn in_this_release(&self) -> bool {
-        match &self.planned {
-            None => true,
-            // Task groups outside the milestones (HW, PERF, UI) are v1.0 work too.
-            Some(milestone) => match milestone.strip_prefix('M') {
-                Some(n) => n
-                    .parse::<u32>()
-                    .is_ok_and(|n| n <= LAST_MILESTONE_OF_THIS_RELEASE),
-                None => true,
-            },
-        }
+        self.planned.as_deref().is_none_or(in_this_release)
     }
+}
+
+/// Whether something planned for `plan` belongs to this release: a milestone up to
+/// [`LAST_MILESTONE_OF_THIS_RELEASE`] or one of its tasks (`M9`, `M9.11`), this
+/// release itself, or a task of a group outside the milestones (`UI.2`, `HW.3`,
+/// `PERF.1`), which are this release's work too. Later releases (`v1.1`) and "after
+/// v1.0" are not.
+pub fn in_this_release(plan: &str) -> bool {
+    if let Some(milestone) = plan.strip_prefix('M') {
+        let number = milestone.split_once('.').map_or(milestone, |(n, _)| n);
+        return number
+            .parse::<u32>()
+            .is_ok_and(|n| n <= LAST_MILESTONE_OF_THIS_RELEASE);
+    }
+    if let Some(release) = plan.strip_prefix('v') {
+        return release == THIS_RELEASE;
+    }
+    plan.split_once('.')
+        .is_some_and(|(group, n)| ["UI", "HW", "PERF"].contains(&group) && n.parse::<u32>().is_ok())
 }
 
 /// The registry's shortcut in the keymap's terms: `Ctrl` is the platform's command key
