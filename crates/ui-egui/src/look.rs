@@ -1,13 +1,16 @@
 //! Small pieces of the window's look that several places share: a section title with a
-//! rule under it, and a list with one entry picked (the library, Settings' device
+//! line beside it (one that opens and closes its section, too), and a list with one entry picked (the library, Settings' device
 //! list), each entry with an icon and, optionally, a value at its end.
 
 use craft::behavior::{ColumnKey, ColumnWidth, IconId, Selection, SelectionChange, keyed};
+use craft::theme::variant::Tone;
 use craft::ui::contract::{
-    Bind, CollectionEvent, ColumnSpec, Gap, Show as _, ShowCollection as _, ShowContainer as _,
+    Bind, CollectionEvent, ColumnSpec, Gap, Props as _, Show as _, ShowCollection as _,
+    ShowContainer as _,
 };
+use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::display::{Divider, Text};
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow};
 use craft::ui::primitives::IconSpec;
 use craft::ui::style::{SurfaceKind, TypeRole};
@@ -16,12 +19,51 @@ use egui::Ui;
 
 pub mod theme;
 
-/// A section's title with a rule under it.
+/// A section's title, as the mockup draws every one: regular text a size up from the
+/// body (craft's 15-point `BodyLarge`) in the accent blue, with a line beside it to the
+/// section's edge.
 pub fn section(ui: &mut Ui, title: &str) {
-    Stack::new().gap(Gap::Tight).fill_width().show(ui, |ui, _| {
-        Text::new(title.to_owned()).role(TypeRole::Title).show(ui);
-        Divider::horizontal().show(ui);
+    Row::new().gap(Gap::Inline).fill_width().show(ui, |ui, _| {
+        title_text(ui, title);
+        Divider::horizontal().fill_weight(1.0).show(ui);
     });
+}
+
+/// A [`section`] title that opens and closes the section below it: a disclosure leads
+/// the title (and says to assistive technology whether it is open), and a click on the
+/// title does the same. Open at first; whether it is open is kept under `id_salt`.
+pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, body: impl FnOnce(&mut Ui)) {
+    let id = ui.make_persistent_id(("vmcraft-section", id_salt));
+    let mut open = ui.data_mut(|data| *data.get_persisted_mut_or(id, true));
+    let mut body = Some(body);
+    Stack::new().gap(Gap::Tight).fill_width().show(ui, |ui, _| {
+        Row::new().gap(Gap::Inline).fill_width().show(ui, |ui, _| {
+            Disclosure::new(Bind::bound(&mut open))
+                .label(title.to_owned())
+                .show(ui);
+            let text = title_text(ui, title).rect;
+            if ui
+                .interact(text, id.with("title"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                open = !open;
+            }
+            Divider::horizontal().fill_weight(1.0).show(ui);
+        });
+        if open && let Some(body) = body.take() {
+            body(ui);
+        }
+    });
+    ui.data_mut(|data| data.insert_persisted(id, open));
+}
+
+/// A section's title text.
+fn title_text(ui: &mut Ui, title: &str) -> egui::Response {
+    Text::new(title.to_owned())
+        .role(TypeRole::BodyLarge)
+        .tone(Tone::Accent)
+        .show(ui)
 }
 
 /// The tab a tab strip's user picked this pass: by a click on it, by keys, or in the

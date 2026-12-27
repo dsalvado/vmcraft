@@ -12,7 +12,6 @@ use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::{Notice, NoticeAction, NoticeLayout};
-use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
 use egui::Ui;
 use serde_json::Value;
@@ -222,11 +221,9 @@ pub fn grouped(ui: &mut Ui, needs: &[Need], expanded: &mut bool, fixes: bool) ->
 /// The VM page's section: the grouped list under its heading.
 pub fn section(ui: &mut Ui, needs: &[Need], expanded: &mut bool) -> Shown {
     let mut shown = Shown::default();
-    Section::new("Compatibility")
-        .id_salt("summary-compatibility")
-        .show(ui, |ui, _| {
-            shown = grouped(ui, needs, expanded, true);
-        });
+    crate::look::collapsible(ui, "summary-compatibility", "Compatibility", |ui| {
+        shown = grouped(ui, needs, expanded, true);
+    });
     shown
 }
 

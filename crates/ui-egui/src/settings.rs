@@ -14,11 +14,12 @@
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{
-    Bind, Gap, Props as _, Show as _, ShowCollection as _, ShowContainer as _,
+    Bind, Gap, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
+use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
 use egui::Ui;
@@ -150,6 +151,11 @@ impl UsbRuleRow {
 /// The dialog's pages.
 pub const HARDWARE: usize = 0;
 pub const OPTIONS: usize = 1;
+
+/// Settings' window: the same size for every entry (the mockup's 900 x 575).
+const SIZE: egui::Vec2 = egui::Vec2::new(900.0, 575.0);
+/// The least it can be resized to.
+const MIN_SIZE: egui::Vec2 = egui::Vec2::new(640.0, 420.0);
 
 /// What one entry of a page's list shows on the right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2171,72 +2177,91 @@ impl NetworkSettings {
         let shown = Dialog::new(format!("Settings for {}", self.target.name))
             .opened(Bind::bound(&mut open))
             .resizable(true)
+            // One size for every entry, as in the mockup: a long page scrolls instead.
+            .overlay(|overlay| overlay.size(SIZE).min_size(MIN_SIZE))
+            // Focus starts on the tabs: a field partway down a long page would scroll
+            // the page to it as it opens.
+            .initial_focus(Initial::First)
             .buttons([FooterButton::new("Close", DialogRole::Cancel)])
             .show(ui, |ui, _| {
-                Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
-                    let keys = [HARDWARE, OPTIONS];
-                    let source = keyed(&keys, |key: &usize| *key);
-                    let out = TabStrip::new("Settings pages").shown(self.page).show_items(
-                        ui,
-                        &source,
-                        &mut |key, _| {
-                            Tab::new(if *key == OPTIONS {
-                                "Options"
-                            } else {
-                                "Hardware"
-                            })
-                            .closable(false)
-                        },
-                    );
-                    picked_page = look::tab_picked(out).0.filter(|page| *page != self.page);
-                    if let Some(error) = &self.error {
-                        Text::new(error.clone()).shade(Shade::Muted).show(ui);
-                    }
-                    if let Some(why) = &locked {
-                        let why = if self.page == OPTIONS {
-                            format!("{why} (Start with this computer can change now.)")
-                        } else {
-                            why.clone()
-                        };
-                        Text::new(why).shade(Shade::Muted).show(ui);
-                    }
-                    Grid::new(LIST_COLUMNS)
-                        .gap(Gap::Section)
-                        .cells(CellAlign::Top)
-                        .fill_width()
-                        .show(ui, |ui, _| {
-                            let name = if self.page == OPTIONS {
-                                "Options"
-                            } else {
-                                "Devices"
-                            };
-                            Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
-                                let heads = if self.page == OPTIONS {
-                                    ("Setting", "Summary")
+                Stack::new()
+                    .gap(Gap::Stack)
+                    .sizing(Sizing::Fill)
+                    .show(ui, |ui, _| {
+                        let keys = [HARDWARE, OPTIONS];
+                        let source = keyed(&keys, |key: &usize| *key);
+                        let out = TabStrip::new("Settings pages").shown(self.page).show_items(
+                            ui,
+                            &source,
+                            &mut |key, _| {
+                                Tab::new(if *key == OPTIONS {
+                                    "Options"
                                 } else {
-                                    ("Device", "Summary")
+                                    "Hardware"
+                                })
+                                .closable(false)
+                            },
+                        );
+                        picked_page = look::tab_picked(out).0.filter(|page| *page != self.page);
+                        if let Some(error) = &self.error {
+                            Text::new(error.clone()).shade(Shade::Muted).show(ui);
+                        }
+                        if let Some(why) = &locked {
+                            let why = if self.page == OPTIONS {
+                                format!("{why} (Start with this computer can change now.)")
+                            } else {
+                                why.clone()
+                            };
+                            Text::new(why).shade(Shade::Muted).show(ui);
+                        }
+                        Grid::new(LIST_COLUMNS)
+                            .gap(Gap::Section)
+                            .cells(CellAlign::Top)
+                            .sizing(Sizing::Fill)
+                            .show(ui, |ui, _| {
+                                let name = if self.page == OPTIONS {
+                                    "Options"
+                                } else {
+                                    "Devices"
                                 };
-                                picked_entry =
-                                    look::pick_table(ui, name, heads, &entries, self.entry);
-                                if self.page == HARDWARE
-                                    && let Some(asked) = self.list_buttons(ui, changeable)
-                                {
-                                    answer.get_or_insert(asked);
-                                }
+                                // The list scrolls on its own too: it then takes its own
+                                // request to show the picked entry, which the page beside
+                                // it would otherwise scroll to.
+                                Stack::new()
+                                    .gap(Gap::Stack)
+                                    .sizing(Sizing::FillHeight)
+                                    .scroll(Scroll::vertical())
+                                    .show(ui, |ui, _| {
+                                        let heads = if self.page == OPTIONS {
+                                            ("Setting", "Summary")
+                                        } else {
+                                            ("Device", "Summary")
+                                        };
+                                        picked_entry =
+                                            look::pick_table(ui, name, heads, &entries, self.entry);
+                                        if self.page == HARDWARE
+                                            && let Some(asked) = self.list_buttons(ui, changeable)
+                                        {
+                                            answer.get_or_insert(asked);
+                                        }
+                                    });
+                                Stack::new()
+                                    .gap(Gap::Stack)
+                                    .sizing(Sizing::Fill)
+                                    .scroll(Scroll::vertical())
+                                    .show(ui, |ui, _| {
+                                        if let Some(asked) = self.pane_ui(
+                                            ui,
+                                            pane,
+                                            changeable,
+                                            saved.as_deref(),
+                                            current.as_ref(),
+                                        ) {
+                                            answer.get_or_insert(asked);
+                                        }
+                                    });
                             });
-                            Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
-                                if let Some(asked) = self.pane_ui(
-                                    ui,
-                                    pane,
-                                    changeable,
-                                    saved.as_deref(),
-                                    current.as_ref(),
-                                ) {
-                                    answer.get_or_insert(asked);
-                                }
-                            });
-                        });
-                });
+                    });
             });
         if let Some(page) = picked_page.filter(|page| *page != self.page) {
             self.page = page.min(OPTIONS);

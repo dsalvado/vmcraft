@@ -8,14 +8,15 @@
 use craft::behavior::keyed;
 use craft::behavior::{ColumnWidth, IconId};
 use craft::menu::{ItemState, LayoutOptions, MenuBar, MenuBarUi, Target, apply_state};
+use craft::theme::ControlSize;
 use craft::theme::variant::{Emphasis, Tone, Variant};
 use craft::ui::bars::{BarItem, BarItems, ItemDisplay};
 use craft::ui::buttons::{Button, IconButton, SplitButton, SplitMenu};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry};
 use craft::ui::contract::{
-    BodyCx, Gap, Pad, Props as _, Revision, SaveKey, Scroll, Show as _, ShowCollection as _,
-    ShowContainer as _, Tracked,
+    BodyCx, Gap, LeastHeight, Pad, Props as _, Revision, SaveKey, Scroll, Show as _,
+    ShowCollection as _, ShowContainer as _, Tracked,
 };
 use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::layout::{CellAlign, GridFit};
@@ -28,7 +29,6 @@ use craft::ui::runtime::commands::{
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::toast::{self, Toast, ToastEnd, ToastId};
-use craft::ui::sections::Section;
 use craft::ui::shell::{AppShell, Slot, SlotSize, ViewportWindow, ViewportWindowKind};
 use craft::ui::style::TypeRole;
 use craft::ui::tabs::{Tab, TabStrip};
@@ -108,8 +108,10 @@ type ShownTile = (
     Option<String>,
 );
 
-/// How wide the summary page's live copy of the console is, in points.
-const THUMBNAIL_WIDTH: f32 = 320.0;
+/// The most the summary page's picture of the screen (its live copy of the console,
+/// last screen or dark screen) spreads to, in points: the mockup's 560. A narrower
+/// column gives it its own width.
+const THUMBNAIL_WIDTH: f32 = 560.0;
 
 /// A window showing one of the VM in front's other displays.
 struct HeadWindow {
@@ -2530,6 +2532,7 @@ impl Vmcraft {
     /// The top row: vmcraft's mark, the menus and, unless hidden, the toolbar.
     fn menu_ui(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
+            ui.add_space(EDGE_MARGIN);
             Icon::new(frame::mark()).show(ui);
             MenuBarUi::new(self.menu_bar()).show(ui);
             if self.toolbar_shown {
@@ -2763,27 +2766,30 @@ impl Vmcraft {
             .filter(|tab| self.shows_console(tab))
             .and(self.console.as_ref())
             .and_then(ConsoleView::hint);
-        Row::new().show(ui, |ui, _| {
-            if let Some(hint) = hint {
-                Text::new(hint).show(ui);
-            }
-            Text::new(text.clone()).shade(Shade::Muted).show(ui);
-            for job in jobs.iter().take(crate::jobs::SHOWN) {
-                Text::new(job.line()).show(ui);
-                if Button::new("Cancel").show(ui).clicked() {
-                    cancel = Some(job.id);
+        ui.horizontal(|ui| {
+            ui.add_space(EDGE_MARGIN);
+            Row::new().show(ui, |ui, _| {
+                if let Some(hint) = hint {
+                    Text::new(hint).show(ui);
                 }
-            }
-            if jobs.len() > crate::jobs::SHOWN {
-                let more = jobs.len() - crate::jobs::SHOWN;
-                Text::new(format!("and {more} more"))
-                    .shade(Shade::Muted)
-                    .show(ui);
-            }
-            if let Some(devices) = &devices {
-                Text::new(devices.clone()).show(ui);
-            }
-            Text::new(build.clone()).shade(Shade::Faint).show(ui);
+                Text::new(text.clone()).shade(Shade::Muted).show(ui);
+                for job in jobs.iter().take(crate::jobs::SHOWN) {
+                    Text::new(job.line()).show(ui);
+                    if Button::new("Cancel").show(ui).clicked() {
+                        cancel = Some(job.id);
+                    }
+                }
+                if jobs.len() > crate::jobs::SHOWN {
+                    let more = jobs.len() - crate::jobs::SHOWN;
+                    Text::new(format!("and {more} more"))
+                        .shade(Shade::Muted)
+                        .show(ui);
+                }
+                if let Some(devices) = &devices {
+                    Text::new(devices.clone()).show(ui);
+                }
+                Text::new(build.clone()).shade(Shade::Faint).show(ui);
+            });
         });
         if let Some(id) = cancel
             && let Some(note) = self.jobs.cancel(self.backend.as_mut(), id)
@@ -3479,10 +3485,7 @@ impl Vmcraft {
             .show(ui, |ui, _| {
                 Row::new().gap(Gap::Item).show(ui, |ui, _| {
                     Icon::new(library::vm_icon(running)).show(ui);
-                    Text::new(tab.name.clone())
-                        .role(TypeRole::Heading)
-                        .tone(Tone::Accent)
-                        .show(ui);
+                    vm_name(ui, &tab.name);
                 });
                 Grid::new(SUMMARY_COLUMNS)
                     .gap(Gap::Section)
@@ -3504,76 +3507,84 @@ impl Vmcraft {
                                     action.show(ui);
                                 }
                             });
-                            Section::new("Devices")
-                                .id_salt("summary-devices")
-                                .show(ui, |ui, _| {
-                                    Grid::new(DEVICE_COLUMNS)
-                                        .gap(Gap::Item)
-                                        .fit(GridFit::Fixed)
-                                        .fill_width()
-                                        .show(ui, |ui, _| {
-                                            for (at, device) in devices.iter().enumerate() {
-                                                Icon::new(IconSpec::svg(IconId::new(device.icon)))
-                                                    .show(ui);
-                                                if Button::new(device.label.clone())
-                                                    .variant(Variant::look(
-                                                        Emphasis::Ghost,
-                                                        Tone::Neutral,
-                                                    ))
-                                                    .show(ui)
-                                                    .clicked()
-                                                {
-                                                    open_device = Some(at);
-                                                }
-                                                Text::new(device.value.clone())
-                                                    .shade(Shade::Muted)
-                                                    .show(ui);
+                            look::collapsible(ui, "summary-devices", "Devices", |ui| {
+                                // As the mockup: rows 23 px apart, the names
+                                // left-aligned in a column of their own.
+                                Grid::new(DEVICE_COLUMNS)
+                                    .gap(Gap::None)
+                                    .fit(GridFit::Fixed)
+                                    .fill_width()
+                                    .show(ui, |ui, _| {
+                                        for (at, device) in devices.iter().enumerate() {
+                                            Icon::new(IconSpec::svg(IconId::new(device.icon)))
+                                                .show(ui);
+                                            let name = Row::new()
+                                                .least_height(LeastHeight::Points(
+                                                    DEVICE_ROW_HEIGHT,
+                                                ))
+                                                .show(ui, |ui, _| {
+                                                    Button::new(device.label.clone())
+                                                        .variant(Variant::look(
+                                                            Emphasis::Ghost,
+                                                            Tone::Neutral,
+                                                        ))
+                                                        .size(ControlSize::Sm)
+                                                        .show(ui)
+                                                        .clicked()
+                                                });
+                                            if name.inner == Some(true) {
+                                                open_device = Some(at);
                                             }
-                                        });
-                                });
-                            Section::new("Description")
-                                .id_salt("summary-description")
-                                .show(ui, |ui, _| {
-                                    let Some(draft) = &mut self.description else {
-                                        return;
-                                    };
-                                    if describable {
-                                        let edit = TextField::new(
-                                            "Description text",
-                                            Bind::bound(&mut draft.text),
-                                        )
-                                        .lines(4)
-                                        .placeholder(DESCRIPTION_HINT)
-                                        .show(ui);
-                                        save_description = edit.text_lost_focus;
-                                    } else if draft.text.is_empty() {
-                                        Text::new("No description.").shade(Shade::Muted).show(ui);
-                                    } else {
-                                        Text::new(draft.text.clone()).show(ui);
-                                    }
-                                });
+                                            Text::new(device.value.clone())
+                                                .shade(Shade::Muted)
+                                                .show(ui);
+                                        }
+                                    });
+                            });
+                            look::collapsible(ui, "summary-description", "Description", |ui| {
+                                let Some(draft) = &mut self.description else {
+                                    return;
+                                };
+                                if describable {
+                                    let edit = TextField::new(
+                                        "Description text",
+                                        Bind::bound(&mut draft.text),
+                                    )
+                                    .lines(4)
+                                    .placeholder(DESCRIPTION_HINT)
+                                    .show(ui);
+                                    save_description = edit.text_lost_focus;
+                                } else if draft.text.is_empty() {
+                                    Text::new("No description.").shade(Shade::Muted).show(ui);
+                                } else {
+                                    Text::new(draft.text.clone()).show(ui);
+                                }
+                            });
                             copy_password = self.password_panel(ui, &info, &tab.bundle);
                         });
                         Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
                             if !needs.is_empty() {
                                 crate::compat_view::banner(ui, &needs, "This VM");
                             }
+                            let screen_width = ui.available_width().min(THUMBNAIL_WIDTH);
                             let thumbnail = self.console.as_ref().filter(|view| {
                                 view.bundle() == tab.bundle && view.size().is_some()
                             });
                             if let Some(view) = thumbnail {
-                                if view.thumbnail(ui, THUMBNAIL_WIDTH) {
+                                if view.thumbnail(ui, screen_width) {
                                     open_console = true;
                                 }
                                 Text::new(LIVE_HINT).shade(Shade::Muted).show(ui);
                             } else if let Some((texture, size)) = &last_screen {
-                                last_screen_ui(ui, texture, *size);
+                                last_screen_ui(ui, texture, *size, screen_width);
                             } else {
-                                home::dark_screen(ui, THUMBNAIL_WIDTH, state);
+                                home::dark_screen(ui, screen_width, state);
                             }
-                            Section::new("Virtual machine details")
-                                .id_salt("summary-details")
-                                .show(ui, |ui, _| {
+                            look::collapsible(
+                                ui,
+                                "summary-details",
+                                "Virtual machine details",
+                                |ui| {
                                     Grid::new(DETAIL_COLUMNS)
                                         .gap(Gap::Item)
                                         .fit(GridFit::Fixed)
@@ -3596,7 +3607,8 @@ impl Vmcraft {
                                     {
                                         change_isolation = true;
                                     }
-                                });
+                                },
+                            );
                             if !needs.is_empty() {
                                 let shown =
                                     crate::compat_view::section(ui, &needs, &mut compat_expanded);
@@ -4079,13 +4091,34 @@ fn thumb_ui(ui: &mut Ui, kept: Option<(&egui::TextureHandle, [u32; 2])>) -> bool
         .clicked()
 }
 
-/// A powered-off VM's last screen, dimmed, with a line saying what it is.
-fn last_screen_ui(ui: &mut Ui, texture: &egui::TextureHandle, size: [u32; 2]) {
+/// The VM page's title: the VM's name at 22 points in the interface face's regular
+/// weight and the accent blue, as the mockup has it. craft's type roles have no 22-point
+/// regular one (an app sets a role's size, not its weight), so the name is egui's own
+/// label in craft's Inter (decided 27 Dec 2026).
+fn vm_name(ui: &mut Ui, name: &str) {
+    let color = look::theme::accent_text().unwrap_or(ui.visuals().hyperlink_color);
+    ui.add(egui::Label::new(
+        egui::RichText::new(name)
+            .font(egui::FontId::proportional(VM_NAME_SIZE))
+            .color(color),
+    ));
+}
+
+/// The space before the window's mark and the status bar's text, as the mockup's
+/// 8-point padding.
+const EDGE_MARGIN: f32 = 8.0;
+
+/// How large the VM page's title is, in points.
+const VM_NAME_SIZE: f32 = 22.0;
+
+/// A powered-off VM's last screen, `width` wide and dimmed, with a line saying what it
+/// is.
+fn last_screen_ui(ui: &mut Ui, texture: &egui::TextureHandle, size: [u32; 2], width: f32) {
     let [w, h] = size.map(|n| n as f32);
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let size = egui::Vec2::new(THUMBNAIL_WIDTH, THUMBNAIL_WIDTH * h / w);
+    let size = egui::Vec2::new(width, width * h / w);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
     ui.painter()
@@ -4103,10 +4136,13 @@ const PASSWORD_COPIED: &str = "Password copied. Store it in your password manage
 const SUMMARY_COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 /// A device line: its icon, what it is, what it has.
 const DEVICE_COLUMNS: &[ColumnWidth] = &[
-    ColumnWidth::Content,
-    ColumnWidth::Content,
+    // The 15-point icon and the gap after it.
+    ColumnWidth::Fixed(21.0),
+    ColumnWidth::Fixed(150.0),
     ColumnWidth::fill(1.0),
 ];
+/// How far apart the device lines are.
+const DEVICE_ROW_HEIGHT: f32 = 23.0;
 /// A detail line: its name and value.
 const DETAIL_COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
 

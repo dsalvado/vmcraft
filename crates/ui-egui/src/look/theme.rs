@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use craft::theme::ThemeDef;
+use craft::theme::{Appearance, Contrast, Mode, Size, TextSize, ThemeDef};
 use craft::ui::runtime::env::ThemeScope;
 
 /// The theme file, kept beside this module.
@@ -30,6 +30,30 @@ pub fn scope() -> ThemeScope {
     }
 }
 
+/// The colour the theme gives accent text (`accent.text`: section titles in the accent
+/// tone), for the few things egui draws itself in it (the VM page's title). The theme is
+/// light only and its colours don't depend on the size set, so it is resolved once.
+pub fn accent_text() -> Option<egui::Color32> {
+    static COLOR: OnceLock<Option<egui::Color32>> = OnceLock::new();
+    *COLOR.get_or_init(|| {
+        let def = def()?;
+        let appearance = Appearance {
+            mode: Mode::Light,
+            contrast: Contrast::Standard,
+            size: Size::default(),
+            text_size: TextSize::default(),
+            reduced_motion: false,
+        };
+        let [r, g, b, a] = craft::theme::resolve(&def, appearance, None)
+            .tokens
+            .color
+            .accent
+            .text
+            .0;
+        Some(egui::Color32::from_rgba_unmultiplied(r, g, b, a))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -37,5 +61,6 @@ mod tests {
         let parsed = craft::theme::format::parse(super::FILE.as_bytes());
         assert!(parsed.is_ok(), "{:?}", parsed.err());
         assert!(super::def().is_some());
+        assert!(super::accent_text().is_some());
     }
 }
