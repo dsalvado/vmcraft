@@ -17,6 +17,7 @@ use craft::ui::style::{SurfaceKind, TypeRole};
 use craft::ui::tabs::TabStripOutput;
 use egui::Ui;
 
+pub mod sizes;
 pub mod theme;
 
 /// A section's title, as the mockup draws every one: regular text a size up from the

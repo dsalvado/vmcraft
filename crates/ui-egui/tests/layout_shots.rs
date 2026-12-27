@@ -1,13 +1,15 @@
 //! Pictures of the window at 1400 x 900, rendered offscreen by craft's snapshot
-//! renderer, to compare the layout with the mockup: the VM page, Home, and Settings on
-//! each of its pages. Ignored: it writes PNGs only when `VMCRAFT_SHOT_DIR` names a
+//! renderer, to compare the layout with the mockup: the VM page, the VM menu open, Home,
+//! and Settings on each of its pages. They are drawn in the window's own sizes
+//! ([`Vmcraft::root_env`]). Ignored: it writes PNGs only when `VMCRAFT_SHOT_DIR` names a
 //! folder, and it needs a wgpu adapter (a software one will do).
 //!
 //! ```sh
 //! VMCRAFT_SHOT_DIR=/tmp/shots cargo test -p ui-egui --test layout_shots -- --ignored
 //! ```
 //!
-//! `VMCRAFT_SHOT_ONLY=settings` takes only the pictures whose names hold it.
+//! `VMCRAFT_SHOT_ONLY=settings` takes only the pictures whose names hold it, and
+//! `VMCRAFT_SHOT_HEIGHT=1600` draws a taller window, to see what scrolls below the fold.
 
 #![cfg(unix)]
 #![allow(
@@ -53,7 +55,14 @@ impl Backend for Local {
     }
 }
 
-const ROOM: Vec2 = Vec2::new(1400.0, 900.0);
+/// 1400 x 900, or as tall as `VMCRAFT_SHOT_HEIGHT` says.
+fn room() -> Vec2 {
+    let height = std::env::var("VMCRAFT_SHOT_HEIGHT")
+        .ok()
+        .and_then(|h| h.parse().ok())
+        .unwrap_or(900.0);
+    Vec2::new(1400.0, height)
+}
 
 fn app(dir: &Path) -> Rc<RefCell<Vmcraft>> {
     let mut host = Host::empty(dir.join("run"));
@@ -100,6 +109,16 @@ impl Shots {
 
     /// Draws `app` until it settles and saves the last frame as `name`.png.
     fn take(&mut self, app: &Rc<RefCell<Vmcraft>>, name: &str) {
+        self.take_after(app, name, |_| {});
+    }
+
+    /// [`take`](Self::take), with `act` done on the settled window first (opening a menu).
+    fn take_after(
+        &mut self,
+        app: &Rc<RefCell<Vmcraft>>,
+        name: &str,
+        act: impl FnOnce(&mut Fixture),
+    ) {
         // VMCRAFT_SHOT_ONLY=settings takes only the pictures whose names hold it.
         if std::env::var("VMCRAFT_SHOT_ONLY").is_ok_and(|only| !name.contains(&only)) {
             return;
@@ -107,7 +126,15 @@ impl Shots {
         let input = app.borrow_mut().command_input();
         let shown = Rc::clone(app);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
-        fixture.commands(input).room(ROOM).record_paint().idle(40);
+        let root = app.borrow().root_env();
+        fixture
+            .root(root)
+            .commands(input)
+            .room(room())
+            .record_paint()
+            .idle(40);
+        act(&mut fixture);
+        fixture.idle(20);
         let layers: Vec<String> = layer_rects(fixture.ctx())
             .iter()
             .map(|r| {
@@ -148,6 +175,10 @@ fn pictures_of_the_window() {
     let dir = TempDir::new().unwrap();
     let app = app(dir.path());
     shots.take(&app, "vm-page");
+    shots.take_after(&app, "vm-menu", |fixture| {
+        let menu = fixture.by_label("VM").expect("the VM menu");
+        fixture.click(&menu).idle(10);
+    });
     app.borrow_mut().fire("view.home");
     shots.take(&app, "home");
     app.borrow_mut().show_vm(0);

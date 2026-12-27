@@ -30,7 +30,7 @@ use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::toast::{self, Toast, ToastEnd, ToastId};
 use craft::ui::shell::{AppShell, Slot, SlotSize, ViewportWindow, ViewportWindowKind};
-use craft::ui::style::TypeRole;
+use craft::ui::style::{GlyphRole, TypeRole};
 use craft::ui::tabs::{Tab, TabStrip};
 use craft::ui::text::TextField;
 use egui::Ui;
@@ -423,7 +423,7 @@ impl Vmcraft {
             backend,
             commands,
             preview,
-            env: RootEnv::default(),
+            env: crate::look::sizes::root(),
             menu,
             laid_out: None,
             library_open: true,
@@ -1595,6 +1595,12 @@ impl Vmcraft {
         }
     }
 
+    /// The root values every frame is drawn in (vmcraft's own sizes among them), for tests
+    /// that draw the window in a fixture of their own.
+    pub fn root_env(&self) -> RootEnv {
+        self.env.clone()
+    }
+
     /// What the runtime reads before each pass: the commands, and their state now.
     pub fn frame_input(&mut self) -> FrameInput {
         let input = self.command_input();
@@ -2602,6 +2608,7 @@ impl Vmcraft {
             .icon(frame::power(face, enabled(face)))
             .icon_only()
             .arrow_label("Power options")
+            .glyphs(GlyphRole::Tool)
             .show(ui);
         let chosen = power
             .chosen
@@ -2617,14 +2624,16 @@ impl Vmcraft {
                     .display(ItemDisplay::Icon)
             })
             .collect();
-        BarItems::new(items).show(ui);
+        // The toolbar's icons at a tool strip's size (`size.icon.md`), larger than the
+        // small buttons' glyph the title bar would give them (UI.14).
+        BarItems::new(items).glyphs(GlyphRole::Tool).show(ui);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let end = menus::TOOLBAR_END
                 .iter()
                 .filter(|id| menus::shown(&self.commands, id, self.preview))
                 .map(|id| BarItem::new(*id).display(ItemDisplay::IconText))
                 .collect();
-            BarItems::new(end).show(ui);
+            BarItems::new(end).glyphs(GlyphRole::Tool).show(ui);
         });
         if let Some(id) = chosen {
             self.fire(id);

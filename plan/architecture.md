@@ -111,6 +111,10 @@ it over the REST API later.
   connects to is resolved by `network::attachment`, shared with `vm.network`.
 - `ui-egui::look::theme` (UI.10a): the window's own theme (`look/theme.json`, craft's
   theme format), scoped over the whole window.
+- `ui-egui::look::sizes` (UI.14): the window's own size overrides (`look/sizes.json`,
+  craft's `AppSizes`), given to every frame through the root env (`Vmcraft::root_env`,
+  which tests hand to their fixture): library rows 19, menu rows 22, lists 21, body text
+  12.5. The toolbar draws its icons in craft's tool role (`size.icon.md`).
 - `ui-egui::frame` (UI.10b): the window's top row, vmcraft's mark and the power button's
   glyphs (drawn in code, `Glyph`); the row itself is `Vmcraft::menu_ui` and `toolbar`,
   from `menus::TOOLBAR_POWER`, `TOOLBAR` and `TOOLBAR_END`.
