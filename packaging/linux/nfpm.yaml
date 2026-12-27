@@ -1,0 +1,101 @@
+# The deb and rpm packages (nfpm: https://nfpm.goreleaser.com). package.sh stages the file
+# tree, lists its files where @FILES@ is (nfpm doesn't expand variables in `src`), and
+# exports VERSION, NFPM_ARCH and VMCRAFT_MAINTAINER.
+#
+# No QEMU or any other GPL program is inside: QEMU, its firmware, swtpm and virtiofsd are
+# the distribution's own packages, recommended here, never bundled.
+name: vmcraft
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: 1
+section: misc
+priority: optional
+maintainer: ${VMCRAFT_MAINTAINER}
+vendor: vmcraft
+homepage: https://github.com/dsalvado/vmcraft
+license: MIT OR Apache-2.0
+description: |-
+  Virtual machine manager for QEMU and KVM.
+  Runs Windows, Linux and BSD virtual machines with a library, a console,
+  snapshots, networks, shared folders and USB devices; installs common
+  operating systems by itself; imports and exports OVA files.
+  Includes vmcraft-cli, vmcraft-agent (the background service) and
+  vmcraft-netd (the network helper, the one part that runs as root).
+
+# The programs link only the C library and libgcc_s. The window system and the GPU are
+# loaded while the app runs, so they are listed here rather than in the programs.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.39)
+      - libgcc-s1
+      - libxkbcommon0
+      - libvulkan1 | libegl1
+    recommends:
+      - qemu-system-x86
+      - qemu-utils
+      - ovmf
+      - swtpm
+      - swtpm-tools
+      - pkexec | policykit-1
+      - libwayland-client0
+      - libx11-6
+      - libxcursor1
+      - libxi6
+      - libxrandr2
+      - mesa-vulkan-drivers
+      - xdg-desktop-portal
+    suggests:
+      - virtiofsd
+  rpm:
+    depends:
+      - glibc >= 2.39
+      - libxkbcommon
+      - (vulkan-loader or libglvnd-egl)
+    recommends:
+      - qemu-kvm
+      - qemu-img
+      - edk2-ovmf
+      - swtpm
+      - swtpm-tools
+      - polkit
+      - libwayland-client
+      - libX11
+      - libXcursor
+      - libXi
+      - libXrandr
+      - mesa-vulkan-drivers
+      - xdg-desktop-portal
+    suggests:
+      - virtiofsd
+
+# Only vmcraft's own folders and files: the system's folders (/usr, /usr/bin and the
+# like) belong to the distribution's own packages. package.sh puts one entry per staged
+# file in place of the line below, with the file's mode.
+contents:
+  - dst: /opt/vmcraft
+    type: dir
+    file_info: { mode: 0755 }
+  - dst: /opt/vmcraft/bin
+    type: dir
+    file_info: { mode: 0755 }
+  - dst: /usr/share/doc/vmcraft
+    type: dir
+    file_info: { mode: 0755 }
+  - src: /opt/vmcraft/bin/vmcraft
+    dst: /usr/bin/vmcraft
+    type: symlink
+  - src: /opt/vmcraft/bin/vmcraft-cli
+    dst: /usr/bin/vmcraft-cli
+    type: symlink
+  - src: /opt/vmcraft/bin/vmcraft-agent
+    dst: /usr/bin/vmcraft-agent
+    type: symlink
+  # @FILES@
+
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+  preremove: packaging/linux/preremove.sh
+  postremove: packaging/linux/postremove.sh

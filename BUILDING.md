@@ -1,8 +1,6 @@
 # Building vmcraft
 
-vmcraft is in early development: the engine, the command-line tool and the desktop app's
-window exist. Parts of this file (build information, packaging) describe how builds will
-work once they are done.
+How to build vmcraft for development, run its checks, and build its release packages.
 
 ## Development build
 
@@ -203,19 +201,50 @@ vmcraft, and `SHA256SUMS.sig`, an Ed25519 signature over it. vmcraft has no upda
 its own. Signing and how to turn it off are described in
 [docs/RELEASING.md](docs/RELEASING.md).
 
-## AppImage
+## Linux packages
 
 ```sh
-packaging/linux/build-appimage.sh
+packaging/linux/package.sh                      # AppImage, deb and rpm
+packaging/linux/package.sh --formats "deb"      # only some
+packaging/linux/package.sh --skip-build         # reuse target/release
 ```
 
-This builds the release program and packs it, with the libraries it needs, into
-`dist/vmcraft-<version>-x86_64.AppImage`. The first run downloads the packing tool
-(linuxdeploy) into `target/appimage/tools`. QEMU, OVMF, swtpm and the virtio-win drivers
-are not packed in: craft-launcher installs them as separate packages. An AppImage runs on
-systems with the same or a newer C library than the one it was built on, so official
-releases are built on Ubuntu 24.04 by the release workflow; see
-[docs/RELEASING.md](docs/RELEASING.md). deb and rpm packages are built alongside it.
+This builds the four programs in release mode (`vmcraft`, `vmcraft-cli`, `vmcraft-agent`,
+`vmcraft-netd`) and packs them into `dist/`:
+
+| File | For |
+| --- | --- |
+| `vmcraft-<version>-linux-x86_64.AppImage` | any distribution with the same or a newer C library |
+| `vmcraft-<version>-linux-x86_64.deb` | Debian, Ubuntu and the distributions built on them |
+| `vmcraft-<version>-linux-x86_64.rpm` | Fedora, openSUSE, RHEL and their relatives |
+
+It needs `cargo`, `curl` and `mksquashfs` (Ubuntu's `squashfs-tools`). The deb and rpm are
+made by nfpm and the AppImage starts with the AppImage runtime: both are downloaded once
+into `target/packaging-tools`, pinned to a version and checked by SHA-256 on every run (or
+set `NFPM` and `APPIMAGE_RUNTIME` to copies of your own). With `desktop-file-validate`
+and `appstreamcli` installed, the desktop entry and AppStream file are checked too.
+`SOURCE_DATE_EPOCH` defaults to the commit's time, and every file in the packages gets it.
+
+Nothing GPL is packed in, and the script checks the exact list of files: QEMU, OVMF,
+swtpm, virtiofsd and the virtio-win drivers come from the distribution (the deb and rpm
+recommend them) or from craft-launcher, as separate packages.
+
+- **deb and rpm** put the programs in `/opt/vmcraft/bin`, with `vmcraft`, `vmcraft-cli`
+  and `vmcraft-agent` linked into `/usr/bin`. They carry the network helper's system
+  service and polkit policy, and the agent's user service for every user. Installing
+  starts the helper and adds the TPM rules to swtpm's AppArmor profile where there is
+  one; removing stops it and takes them away. Each user turns the background service on
+  with `vmcraft-agent --install-service` (Set Up This Computer shows the command). Turn it
+  off with `vmcraft-agent --remove-service` before removing the package.
+- **AppImage** holds the same programs; its `AppRun` starts the app, or another program
+  named by the first word:
+  `vmcraft-<version>-linux-x86_64.AppImage vmcraft-agent --install-service`. Set Up This
+  Computer installs the network helper from it, as for any other copy. The background
+  service then runs the AppImage's file, so after moving that file, run the command again.
+
+An AppImage, deb or rpm runs on systems with the same or a newer C library than the one
+it was built on, so official releases are built on Ubuntu 24.04 (glibc 2.39) by the
+release workflow; see [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Windows
 

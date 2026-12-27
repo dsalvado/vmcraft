@@ -722,6 +722,49 @@ A VM another program keeps in a folder (a `.vmx` beside its VMDK disks) is impor
   `.vmx` or a folder and runs the matching commands; File › Import .vmx Folder opens
   it, and File › Open on a folder that isn't a bundle but holds a `.vmx` opens it read.
 
+## Linux packages (M9.9)
+
+`packaging/linux/package.sh` builds the four programs in release mode and packs them
+into `dist/` as `vmcraft-<version>-linux-<arch>.AppImage`, `.deb` and `.rpm`, shared
+settings in `packaging/env.sh` (version from Cargo.toml, `SOURCE_DATE_EPOCH` from the
+commit, the pinned-download helper). The suite's layout (`packaging/linux/package.sh`,
+`nfpm.yaml`, the desktop entry and AppStream file under the app id) is followed so the
+shared release workflow could take vmcraft later; vmcraft writes no AppImage update
+information (craft-launcher updates it).
+
+- **One staged tree**: `/opt/vmcraft/bin` holds the programs (where the setup puts the
+  helper, `branding::INSTALL_DIR`); the helper writes its own packaged service and
+  policy (`vmcraft-netd stage-package --root`, service under `/usr/lib/systemd/system`)
+  and the agent its user service for every user (`vmcraft-agent --print-package-unit`,
+  under `/usr/lib/systemd/user`); the desktop entry, AppStream file, an original SVG
+  icon (`assets/app-icon/icon.svg`) and the licences. The script compares the tree with
+  an exact list of files, so nothing else (no GPL program) gets in, sets modes and
+  dates, and the packages own only vmcraft's own folders.
+- **deb and rpm** (nfpm 2.48.0, downloaded once into `target/packaging-tools` and
+  checked by SHA-256 on every run): depend on glibc 2.39 and the window and GPU
+  libraries the app loads; recommend QEMU, OVMF, swtpm and polkit, never carry them.
+  `postinstall.sh` runs `vmcraft-netd install`, which sees the packaged service
+  (`netd::install::Layout::is_packaged`) and so writes no files: it adds the TPM rules
+  to swtpm's AppArmor profile, removes a service an earlier setup left under `/etc`
+  (it would hide the package's), and starts the helper (only the rules where systemd
+  isn't running). `preremove.sh` on removal runs `uninstall`, which then only stops the
+  helper and takes the rules away. Failures are reported, never fatal: Set Up This
+  Computer shows what is missing.
+- **User service**: `vmcraft-agent --install-service` from the package turns on the
+  package's unit (removing a unit of the user's own that would hide it); readiness
+  counts a package's unit turned on (`default.target.wants`) as installed.
+- **AppImage**: the image is the pinned type2 runtime followed by a squashfs that
+  `mksquashfs` makes (zstd, dated by `SOURCE_DATE_EPOCH`); `AppRun` starts the app, or
+  the program named by the first word (`vmcraft-agent`, `vmcraft-cli`,
+  `vmcraft-netd`). `engine::host::appimage` reads the runtime's `APPIMAGE` and
+  `APPDIR` only when this program is inside `APPDIR` (programs an AppImage starts
+  inherit them). From an AppImage, `--install-service` writes a unit running the
+  image's file with `vmcraft-agent`, and readiness shows that command; the setup
+  already copied the helper out before `pkexec`, since root can't read the image's
+  mount.
+- `crates/vm-core/tests/packaging.rs` checks the packaging files name the product as
+  `branding` does.
+
 ## Release-build cleanup (M9.8)
 
 The last unbuilt items of v1.0 were built or moved. Add a Host (`host.add`) is planned

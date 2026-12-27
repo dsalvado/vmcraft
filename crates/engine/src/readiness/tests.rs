@@ -42,6 +42,7 @@ fn complete() -> (Host, Probe) {
         free_bytes: Some(500 * 1024 * 1024 * 1024),
         helper: Ok(()),
         service: true,
+        appimage: None,
         iommu: true,
     };
     (host, probe)
@@ -159,6 +160,22 @@ fn low_space_and_optional_items_dont_block() {
     assert_eq!(space.detail, "1.5 GiB free in /home/someone/VMs.");
     assert!(
         matches!(&find(&items, "service").fix, Some(Fix::Command { command, .. }) if command.ends_with("--install-service"))
+    );
+    let command = |items: &[Item]| match &find(items, "service").fix {
+        Some(Fix::Command { command, .. }) => command.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(command(&items), "vmcraft-agent --install-service");
+    // From an AppImage, the command runs the image's file.
+    probe.appimage = Some(PathBuf::from("/home/someone/Apps/vm.AppImage"));
+    assert_eq!(
+        command(&check(&host, &probe)),
+        "/home/someone/Apps/vm.AppImage vmcraft-agent --install-service"
+    );
+    probe.appimage = Some(PathBuf::from("/home/someone/My Apps/it's.AppImage"));
+    assert_eq!(
+        command(&check(&host, &probe)),
+        r"'/home/someone/My Apps/it'\''s.AppImage' vmcraft-agent --install-service"
     );
     assert_eq!(find(&items, "firmware").state, State::Missing);
     assert_eq!(

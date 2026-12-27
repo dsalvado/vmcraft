@@ -14,12 +14,17 @@
 //! Only writes the unit file; `vmcraft-agent --install-service` also runs
 //! `systemctl --user` to enable it and `loginctl enable-linger`, so the service runs
 //! from boot, without anyone logged in, until the computer shuts down.
+//!
+//! A deb or rpm package carries the unit for every user under `/usr/lib/systemd/user`
+//! ([`package_unit`]); `--install-service` then only turns it on. From an AppImage,
+//! the unit runs the image's file with the agent's name as its first word, which the
+//! image's `AppRun` reads, since the folder the image is mounted at changes each run.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use vm_core::branding::{AGENT_SERVICE, DISPLAY_NAME, REPOSITORY};
+use vm_core::branding::{AGENT_SERVICE, DISPLAY_NAME, INSTALL_DIR, REPOSITORY};
 
 /// systemd's stop timeout for the agent: its grace time for guests, and time to power
 /// off the rest.
@@ -37,6 +42,16 @@ pub fn unit_path(config_home: &Path) -> PathBuf {
     config_home.join("systemd").join("user").join(unit_name())
 }
 
+/// Where a deb or rpm package puts the unit, for every user.
+pub fn packaged_unit_path() -> PathBuf {
+    Path::new("/usr/lib/systemd/user").join(unit_name())
+}
+
+/// Where a package installs the agent itself.
+pub fn packaged_program() -> PathBuf {
+    Path::new(INSTALL_DIR).join("bin").join(AGENT_SERVICE)
+}
+
 /// The user's config folder: `$XDG_CONFIG_HOME`, else `~/.config`; `None` without
 /// either.
 pub fn config_home() -> Option<PathBuf> {
@@ -48,12 +63,23 @@ pub fn config_home() -> Option<PathBuf> {
     absolute("XDG_CONFIG_HOME").or_else(|| absolute("HOME").map(|home| home.join(".config")))
 }
 
+/// Who writes the unit, for its first line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// `--install-service`, for one user.
+    Command,
+    /// A deb or rpm package, for every user.
+    Package,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ServiceError {
     #[error("the agent's path must be absolute: {0}")]
     Relative(String),
     #[error("the agent's path can't go in a systemd unit (not UTF-8, or a control character)")]
     Unwritable,
+    #[error("an argument for the agent can't go in a systemd unit: {0:?}")]
+    Argument(String),
     #[error("{path}: {why}")]
     Io { path: String, why: String },
 }
@@ -86,11 +112,44 @@ fn quoted(program: &Path) -> Result<String, ServiceError> {
 /// The unit that runs `program` (the agent, absolute), giving guests `grace` to shut
 /// down when it stops.
 pub fn unit(program: &Path, grace: Duration) -> Result<String, ServiceError> {
-    let exec = quoted(program)?;
+    unit_with(program, &[], Origin::Command, grace)
+}
+
+/// The unit a package carries, running the agent where the package installs it.
+pub fn package_unit(grace: Duration) -> Result<String, ServiceError> {
+    unit_with(&packaged_program(), &[], Origin::Package, grace)
+}
+
+/// The unit that runs `program` with `args` (plain words: letters, digits and `-`).
+pub fn unit_with(
+    program: &Path,
+    args: &[&str],
+    origin: Origin,
+    grace: Duration,
+) -> Result<String, ServiceError> {
+    let mut exec = quoted(program)?;
+    for arg in args {
+        if arg.is_empty() || !arg.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(ServiceError::Argument((*arg).to_owned()));
+        }
+        exec.push(' ');
+        exec.push_str(arg);
+    }
+    let first = match origin {
+        Origin::Command => {
+            format!(
+                "# Written by {AGENT_SERVICE} --install-service; --remove-service takes it away."
+            )
+        }
+        Origin::Package => format!(
+            "# Installed by the {DISPLAY_NAME} package for every user; {AGENT_SERVICE} --install-service\n\
+             # turns it on for yours, --remove-service turns it off."
+        ),
+    };
     let grace_secs = grace.as_secs();
     let timeout = stop_timeout(grace).as_secs();
     Ok(format!(
-        "# Written by {AGENT_SERVICE} --install-service; --remove-service takes it away.\n\
+        "{first}\n\
          [Unit]\n\
          Description={DISPLAY_NAME} host agent (runs your virtual machines)\n\
          Documentation={REPOSITORY}\n\
@@ -117,9 +176,10 @@ pub fn unit(program: &Path, grace: Duration) -> Result<String, ServiceError> {
 pub fn write_unit(
     config_home: &Path,
     program: &Path,
+    args: &[&str],
     grace: Duration,
 ) -> Result<PathBuf, ServiceError> {
-    let text = unit(program, grace)?;
+    let text = unit_with(program, args, Origin::Command, grace)?;
     let path = unit_path(config_home);
     let io = |e: std::io::Error| ServiceError::Io {
         path: path.display().to_string(),
@@ -194,12 +254,51 @@ mod tests {
     }
 
     #[test]
+    fn an_appimage_s_unit_names_the_agent_after_the_image() {
+        let text = unit_with(
+            Path::new("/home/a/Apps/vm.AppImage"),
+            &["vmcraft-agent"],
+            Origin::Command,
+            GRACE,
+        )
+        .unwrap();
+        assert!(
+            text.contains("\nExecStart=\"/home/a/Apps/vm.AppImage\" vmcraft-agent\n"),
+            "{text}"
+        );
+        for bad in ["", "a b", "$HOME", "x;y", "%h"] {
+            assert_eq!(
+                unit_with(Path::new("/a"), &[bad], Origin::Command, GRACE),
+                Err(ServiceError::Argument(bad.into()))
+            );
+        }
+    }
+
+    #[test]
+    fn the_package_s_unit_runs_the_installed_agent() {
+        let text = package_unit(GRACE).unwrap();
+        assert!(
+            text.starts_with("# Installed by the vmcraft package"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nExecStart=\"/opt/vmcraft/bin/vmcraft-agent\"\n"),
+            "{text}"
+        );
+        assert!(text.contains("\nKillMode=mixed\n"));
+        assert_eq!(
+            packaged_unit_path(),
+            Path::new("/usr/lib/systemd/user/vmcraft-agent.service")
+        );
+    }
+
+    #[test]
     fn the_unit_is_written_and_removed_under_the_config_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let path = write_unit(dir.path(), Path::new("/usr/bin/vmcraft-agent"), GRACE).unwrap();
+        let path = write_unit(dir.path(), Path::new("/usr/bin/vmcraft-agent"), &[], GRACE).unwrap();
         assert_eq!(path, dir.path().join("systemd/user/vmcraft-agent.service"));
         // Written again: replaced, not added to.
-        write_unit(dir.path(), Path::new("/usr/bin/vmcraft-agent"), GRACE).unwrap();
+        write_unit(dir.path(), Path::new("/usr/bin/vmcraft-agent"), &[], GRACE).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches("[Service]").count(), 1);
         assert!(remove_unit(dir.path()).unwrap());

@@ -79,8 +79,11 @@ pub struct Probe {
     pub free_bytes: Option<u64>,
     /// Whether the network helper answered, or why not.
     pub helper: Result<(), String>,
-    /// Whether the agent's systemd user service is installed.
+    /// Whether the agent's systemd user service is installed: the user's own unit, or a
+    /// package's turned on for this user.
     pub service: bool,
+    /// The AppImage this app runs from, whose file the service's command names.
+    pub appimage: Option<PathBuf>,
     /// Whether an IOMMU is on (devices for VMs, SR-IOV).
     pub iommu: bool,
 }
@@ -95,7 +98,17 @@ impl Probe {
             kvm_group_listed,
             free_bytes: free_bytes(&host.vm_folder),
             helper: helper(&host.netd_socket),
-            service: service_unit().is_some_and(|unit| unit.is_file()),
+            service: service_unit().is_some_and(|unit| {
+                unit.is_file()
+                    || unit
+                        .parent()
+                        .map(|user| {
+                            user.join("default.target.wants")
+                                .join(unit.file_name().unwrap_or_default())
+                        })
+                        .is_some_and(|link| link.exists())
+            }),
+            appimage: crate::host::appimage().map(|image| image.file),
             iommu: std::fs::read_dir(host.sysfs.join("class/iommu"))
                 .map(|mut entries| entries.next().is_some())
                 .unwrap_or(false),
@@ -383,7 +396,12 @@ fn service(probe: &Probe) -> Item {
             State::Missing,
             "The background service isn't installed.",
             Fix::Command {
-                command: format!("{AGENT_SERVICE} --install-service"),
+                command: match &probe.appimage {
+                    Some(file) => {
+                        format!("{} {AGENT_SERVICE} --install-service", shell_quoted(file))
+                    }
+                    None => format!("{AGENT_SERVICE} --install-service"),
+                },
                 then: "Nothing else: it starts at once and with the computer.".into(),
             },
         )
@@ -466,6 +484,19 @@ fn helper(socket: &Path) -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 fn helper(_socket: &Path) -> Result<(), String> {
     Err("the network helper is for Linux hosts".into())
+}
+
+/// `path` for a shell, in single quotes when it holds anything but plain characters.
+fn shell_quoted(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if text
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c))
+    {
+        text.into_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 /// Where the agent's user service is installed: `$XDG_CONFIG_HOME/systemd/user`, else

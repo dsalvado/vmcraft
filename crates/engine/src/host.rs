@@ -414,7 +414,6 @@ pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The first executable called `name` on the `PATH`.
 /// The network helper's socket while its service runs (`/run/vmcraft-netd/netd.sock`).
 pub fn default_netd_socket() -> PathBuf {
     PathBuf::from(format!("/run/{NETWORK_HELPER}/netd.sock"))
@@ -426,6 +425,43 @@ pub fn find_beside_me(name: &str) -> Option<PathBuf> {
     Some(me.parent()?.join(name)).filter(|path| is_executable(path))
 }
 
+/// The AppImage this program runs from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppImage {
+    /// The image's file, which stays where the user keeps it.
+    pub file: PathBuf,
+    /// Where the image is mounted while it runs: a new folder each time.
+    pub dir: PathBuf,
+}
+
+/// The AppImage this program runs from, from the variables its runtime sets
+/// (`APPIMAGE`, `APPDIR`). Programs started from an AppImage inherit them, so they
+/// count only when this program is inside `APPDIR`.
+pub fn appimage() -> Option<AppImage> {
+    appimage_of(
+        std::env::current_exe().ok().as_deref(),
+        std::env::var_os("APPIMAGE").map(PathBuf::from),
+        std::env::var_os("APPDIR").map(PathBuf::from),
+    )
+}
+
+/// [`appimage`] for a given program and variables. Anything unclear is no AppImage.
+pub fn appimage_of(
+    exe: Option<&Path>,
+    file: Option<PathBuf>,
+    dir: Option<PathBuf>,
+) -> Option<AppImage> {
+    let (exe, file, dir) = (exe?, file?, dir?);
+    if !file.is_absolute() || !dir.is_absolute() {
+        return None;
+    }
+    let dir = dir.canonicalize().ok()?;
+    // No image mounts at the root, where every program would count as inside it.
+    dir.parent()?;
+    (exe.starts_with(&dir) && file.is_file()).then_some(AppImage { file, dir })
+}
+
+/// The first executable called `name` on the `PATH`.
 pub fn find_program(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -865,6 +901,42 @@ pub fn split_dev(dev: u64) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_appimage_counts_only_for_programs_inside_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("vm.AppImage");
+        std::fs::write(&file, b"image").unwrap();
+        let mount = dir.path().join(".mount_vm");
+        std::fs::create_dir_all(mount.join("usr/bin")).unwrap();
+        let mount = mount.canonicalize().unwrap();
+        let inside = mount.join("usr/bin/vmcraft");
+        let found = appimage_of(Some(&inside), Some(file.clone()), Some(mount.clone()));
+        assert_eq!(
+            found,
+            Some(AppImage {
+                file: file.clone(),
+                dir: mount.clone()
+            })
+        );
+        // Inherited by a program elsewhere, such as an installed copy.
+        let outside = Path::new("/opt/vmcraft/bin/vmcraft");
+        assert_eq!(
+            appimage_of(Some(outside), Some(file.clone()), Some(mount.clone())),
+            None
+        );
+        // Relative, missing or rooted at /: none.
+        for (file, dir) in [
+            (PathBuf::from("vm.AppImage"), mount.clone()),
+            (file.clone(), PathBuf::from("mount")),
+            (dir.path().join("gone.AppImage"), mount.clone()),
+            (file.clone(), PathBuf::from("/")),
+            (file.clone(), dir.path().join("no-such-mount")),
+        ] {
+            assert_eq!(appimage_of(Some(&inside), Some(file), Some(dir)), None);
+        }
+        assert_eq!(appimage_of(Some(&inside), None, Some(mount)), None);
+    }
 
     #[test]
     fn reads_which_baselines_this_host_runs_whole() {

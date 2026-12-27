@@ -7,7 +7,7 @@ missing from this list.
 
 | File | Source | Licence |
 | --- | --- | --- |
-| (none yet) | | |
+| `assets/app-icon/icon.svg` (the app's icon, installed under the app id's name) | Original drawing for vmcraft | MIT OR Apache-2.0 |
 
 ## Drawn in code
 
@@ -34,3 +34,12 @@ Not files under `assets/`, but data built into the app:
 | --- | --- | --- |
 | IANA to Windows time zone table (`crates/unattend/src/zones.rs`, generated) | Unicode CLDR, `common/supplemental/windowsZones.xml` | Unicode License v3 |
 | OS publishers' public signing keys (`crates/engine/src/catalog/keys/`) | Each publisher's own site (see `catalog.rs`) | Public keys, published for verifying their releases |
+
+## Packaging tools
+
+Not part of vmcraft's code, but carried in, or used to build, its packages:
+
+| What | Where | Licence |
+| --- | --- | --- |
+| The AppImage runtime (type2-runtime, release 20251108, pinned by SHA-256) | The start of the AppImage file, which mounts the image and starts `AppRun`. A separate program: nothing of vmcraft links it | MIT (it carries squashfuse, BSD-2-Clause, and libfuse, LGPL-2.1, built in by its own project) |
+| nfpm 2.48.0 (pinned by SHA-256) | Builds the deb and rpm; not shipped | MIT |

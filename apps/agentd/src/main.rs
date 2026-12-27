@@ -51,6 +51,18 @@ mod app {
             }
             ["--install-service"] => return service(true),
             ["--remove-service"] => return service(false),
+            ["--print-package-unit"] => {
+                return match agent::service::package_unit(SHUTDOWN_GRACE) {
+                    Ok(text) => {
+                        print!("{text}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(problem) => {
+                        eprintln!("{PROGRAM}: {problem}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             ["-h" | "--help"] => {
                 println!(
                     "{PROGRAM}: runs your virtual machines in the background.\n\n\
@@ -67,6 +79,7 @@ mod app {
                      (enables lingering for your user), so VMs start with the\n                     \
                      computer and are shut down cleanly when it shuts down\n  \
                      --remove-service   stop and remove that service\n  \
+                     --print-package-unit  print the user service a package installs\n  \
                      -V, --version      print the version",
                     SHUTDOWN_GRACE.as_secs()
                 );
@@ -187,9 +200,30 @@ mod app {
         let config = service::config_home().ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
         let program =
             std::env::current_exe().map_err(|e| format!("can't find this program: {e}"))?;
-        let path =
-            service::write_unit(&config, &program, SHUTDOWN_GRACE).map_err(|e| e.to_string())?;
-        println!("wrote {}", path.display());
+        if program == service::packaged_program() && service::packaged_unit_path().is_file() {
+            // The package's unit runs this program; a unit of the user's own (from an
+            // AppImage, say) would hide it.
+            if service::remove_unit(&config).map_err(|e| e.to_string())? {
+                println!("removed your own unit, so the package's runs");
+            }
+            println!("using {}", service::packaged_unit_path().display());
+        } else {
+            // From an AppImage, the unit runs the image's file: the folder it's mounted
+            // at changes each run. Its AppRun runs the agent for the agent's name.
+            let (program, args) = match engine::host::appimage() {
+                Some(image) => (image.file, vec![PROGRAM]),
+                None => (program, Vec::new()),
+            };
+            let path = service::write_unit(&config, &program, &args, SHUTDOWN_GRACE)
+                .map_err(|e| e.to_string())?;
+            println!("wrote {}", path.display());
+            if !args.is_empty() {
+                println!(
+                    "the service runs {}: if you move that file, run --install-service again",
+                    program.display()
+                );
+            }
+        }
         let unit = service::unit_name();
         systemctl(&["daemon-reload"])?;
         systemctl(&["enable", "--now", &unit])?;
@@ -219,7 +253,11 @@ mod app {
         use agent::service;
         let config = service::config_home().ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
         let unit = service::unit_name();
-        if !service::unit_path(&config).exists() {
+        let enabled = config
+            .join("systemd/user/default.target.wants")
+            .join(&unit)
+            .exists();
+        if !service::unit_path(&config).exists() && !enabled {
             println!("{unit} is not installed");
             return Ok(());
         }

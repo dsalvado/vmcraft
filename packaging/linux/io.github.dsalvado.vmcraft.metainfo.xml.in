@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata, for software centres. package.sh fills in @VERSION@ and @DATE@. -->
+<component type="desktop-application">
+  <id>io.github.dsalvado.vmcraft</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>vmcraft</name>
+  <summary>Run virtual machines on this computer</summary>
+  <developer id="io.github.dsalvado">
+    <name>David Salvador</name>
+  </developer>
+  <description>
+    <p>
+      vmcraft runs Windows, Linux and BSD virtual machines on QEMU and KVM, with a library of
+      machines, a console, snapshots, networks, shared folders and USB devices.
+    </p>
+    <p>
+      It installs common operating systems by itself, imports and exports OVA files, and
+      moves shut-down machines between computers. Every action is a command that the
+      included vmcraft-cli tool can run too.
+    </p>
+    <p>
+      QEMU, its firmware and the TPM emulator come from the distribution's own packages.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.dsalvado.vmcraft.desktop</launchable>
+  <icon type="stock">io.github.dsalvado.vmcraft</icon>
+  <url type="homepage">https://github.com/dsalvado/vmcraft</url>
+  <url type="bugtracker">https://github.com/dsalvado/vmcraft/issues</url>
+  <categories>
+    <category>System</category>
+    <category>Emulator</category>
+  </categories>
+  <keywords>
+    <keyword>virtual machine</keyword>
+    <keyword>qemu</keyword>
+    <keyword>kvm</keyword>
+  </keywords>
+  <provides>
+    <binary>vmcraft</binary>
+    <binary>vmcraft-cli</binary>
+    <binary>vmcraft-agent</binary>
+  </provides>
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

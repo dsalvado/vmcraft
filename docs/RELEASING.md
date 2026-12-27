@@ -6,7 +6,8 @@ packages exist (M9). The signing pieces below already exist and are tested.
 
 ## What a release contains
 
-- The packages: `vmcraft-<version>-x86_64.AppImage`, plus deb and rpm.
+- The packages, built by `packaging/linux/package.sh` (see BUILDING.md):
+  `vmcraft-<version>-linux-x86_64.AppImage`, `.deb` and `.rpm`.
 - `SHA256SUMS`: one line per package, in `sha256sum` format. craft-launcher reads it to
   install and update vmcraft; vmcraft never updates itself.
 - `SHA256SUMS.sig`: an Ed25519 signature over the exact bytes of `SHA256SUMS`, made with

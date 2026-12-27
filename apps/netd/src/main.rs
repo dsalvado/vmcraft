@@ -5,6 +5,10 @@
 //! - `install`: copies itself to `/opt/vmcraft/bin` and writes its service and polkit
 //!   policy, then starts the service. The setup runs it through `pkexec`.
 //! - `uninstall`: stops the service and removes those files.
+//! - `stage-package --root DIR`: writes the service and policy a deb or rpm package
+//!   carries into its staging folder. On a computer where a package installed the
+//!   helper, `install` only adds the TPM rules and starts the service, and `uninstall`
+//!   only stops it and takes the rules away (the package's scripts run them).
 
 use std::process::ExitCode;
 
@@ -51,7 +55,8 @@ mod app {
                      Usage:\n  \
                      {PROGRAM} serve                       (run by its systemd service)\n  \
                      {PROGRAM} install [--root DIR] [--no-start]\n  \
-                     {PROGRAM} uninstall [--root DIR] [--no-stop]\n\n\
+                     {PROGRAM} uninstall [--root DIR] [--no-stop]\n  \
+                     {PROGRAM} stage-package --root DIR   (for building packages)\n\n\
                      It makes and removes only vmcraft's own bridges, taps and nftables table,\n\
                      and asks polkit about every change."
                 );
@@ -64,6 +69,7 @@ mod app {
             ["uninstall", rest @ ..] => {
                 options(rest, "--no-stop").and_then(|(root, skip)| uninstall(&root, skip))
             }
+            ["stage-package", "--root", root] => stage_package(Path::new(root)),
             _ => Err(format!("unexpected arguments; see {PROGRAM} --help")),
         };
         match result {
@@ -209,6 +215,20 @@ mod app {
             // Restart, so a reinstall runs the new program.
             systemctl(&["restart", &unit])?;
             println!("started {unit}");
+        }
+        Ok(())
+    }
+
+    /// Writes the packaged service and policy under `root`, a package's staging folder.
+    fn stage_package(root: &Path) -> Result<(), String> {
+        if !root.is_absolute() || root == Path::new("/") {
+            return Err("stage-package needs an absolute staging folder other than /".into());
+        }
+        let written = Layout::new(root)
+            .stage_package()
+            .map_err(|e| format!("can't stage the package's files: {e}"))?;
+        for path in &written {
+            println!("staged {}", path.display());
         }
         Ok(())
     }

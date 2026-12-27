@@ -2,6 +2,12 @@
 //!
 //! The files go under a root folder (`/` for real; tests use a temp folder). The
 //! service gets only `CAP_NET_ADMIN` and a read-only view of the system.
+//!
+//! Two ways in: the setup copies the program out of wherever the app runs from (an
+//! AppImage, a build folder) and writes the service under `/etc`; or a deb or rpm
+//! package carries the same files, the service under `/usr/lib`
+//! ([`Layout::stage_package`]). Where a package put them, installing only adds the TPM
+//! rules and uninstalling only takes them away: the package owns its files.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -50,6 +56,16 @@ impl Layout {
         self.under(&format!("/etc/systemd/system/{NETWORK_HELPER}.service"))
     }
 
+    /// The service as a distribution package installs it.
+    pub fn packaged_unit(&self) -> PathBuf {
+        self.under(&format!("/usr/lib/systemd/system/{NETWORK_HELPER}.service"))
+    }
+
+    /// Whether a deb or rpm package installed the helper here.
+    pub fn is_packaged(&self) -> bool {
+        self.packaged_unit().is_file()
+    }
+
     pub fn policy(&self) -> PathBuf {
         self.under(&format!(
             "/usr/share/polkit-1/actions/{APP_ID}.network.policy"
@@ -74,13 +90,20 @@ impl Layout {
     }
 
     /// Copies `program` and writes the service and policy files, and the TPM rules
-    /// where swtpm's AppArmor profile is installed.
+    /// where swtpm's AppArmor profile is installed. Where a package installed the
+    /// helper, only the TPM rules, and a service an earlier setup left under `/etc`
+    /// (which would hide the package's) is removed.
     pub fn install(&self, program: &Path) -> io::Result<Vec<PathBuf>> {
-        let bytes = fs::read(program)?;
-        write_file(&self.program(), &bytes, 0o755)?;
-        write_file(&self.unit(), unit_file().as_bytes(), 0o644)?;
-        write_file(&self.policy(), policy_file().as_bytes(), 0o644)?;
-        let mut written = vec![self.program(), self.unit(), self.policy()];
+        let mut written = Vec::new();
+        if self.is_packaged() {
+            self.remove_setup_unit()?;
+        } else {
+            let bytes = fs::read(program)?;
+            write_file(&self.program(), &bytes, 0o755)?;
+            write_file(&self.unit(), unit_file().as_bytes(), 0o644)?;
+            write_file(&self.policy(), policy_file().as_bytes(), 0o644)?;
+            written.extend([self.program(), self.unit(), self.policy()]);
+        }
         if self.swtpm_profile().is_file() {
             let local = self.swtpm_local();
             let others = without_block(&fs::read_to_string(&local).unwrap_or_default());
@@ -95,15 +118,30 @@ impl Layout {
         Ok(written)
     }
 
+    /// Removes the service the setup writes under `/etc`, when it runs the helper
+    /// from [`Self::program_target`] (so it is the setup's, not an administrator's own).
+    fn remove_setup_unit(&self) -> io::Result<()> {
+        let ours = format!("ExecStart={} serve\n", Self::program_target().display());
+        match fs::read_to_string(self.unit()) {
+            Ok(text) if text.contains(&ours) => fs::remove_file(self.unit()),
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Removes the files [`Self::install`] wrote, and its TPM rules (anything else in
-    /// that file stays), returning those that were there.
+    /// that file stays), returning those that were there. Where a package installed
+    /// the helper, only the TPM rules: the package removes its own files.
     pub fn uninstall(&self) -> io::Result<Vec<PathBuf>> {
         let mut removed = Vec::new();
-        for path in [self.unit(), self.policy(), self.program()] {
-            match fs::remove_file(&path) {
-                Ok(()) => removed.push(path),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+        if !self.is_packaged() {
+            for path in [self.unit(), self.policy(), self.program()] {
+                match fs::remove_file(&path) {
+                    Ok(()) => removed.push(path),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         let local = self.swtpm_local();
@@ -117,6 +155,15 @@ impl Layout {
             Err(e) => return Err(e),
         }
         Ok(removed)
+    }
+
+    /// Writes the files a deb or rpm package carries, with this layout's root as the
+    /// package's staging folder: the service under `/usr/lib` and the policy. The
+    /// program itself the packaging script puts at [`Self::program_target`].
+    pub fn stage_package(&self) -> io::Result<Vec<PathBuf>> {
+        write_file(&self.packaged_unit(), unit_file().as_bytes(), 0o644)?;
+        write_file(&self.policy(), policy_file().as_bytes(), 0o644)?;
+        Ok(vec![self.packaged_unit(), self.policy()])
     }
 }
 
@@ -356,6 +403,54 @@ mod tests {
         // includes it.
         assert!(layout.uninstall().unwrap().contains(&layout.swtpm_local()));
         assert_eq!(fs::read_to_string(layout.swtpm_local()).unwrap(), theirs);
+    }
+
+    #[test]
+    fn a_packaged_helper_keeps_its_files_and_gets_the_tpm_rules() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let program = dir.path().join("netd-build");
+        fs::write(&program, b"#!fake").unwrap();
+        let layout = Layout::new(dir.path().join("root"));
+        // An earlier setup's helper, then the package on top of it.
+        layout.install(&program).unwrap();
+        let staged = layout.stage_package().unwrap();
+        assert_eq!(staged, vec![layout.packaged_unit(), layout.policy()]);
+        assert!(
+            layout
+                .packaged_unit()
+                .ends_with("usr/lib/systemd/system/vmcraft-netd.service")
+        );
+        assert_eq!(
+            fs::read_to_string(layout.packaged_unit()).unwrap(),
+            unit_file()
+        );
+        assert!(layout.is_packaged());
+        fs::create_dir_all(layout.swtpm_local().parent().unwrap()).unwrap();
+        fs::write(layout.swtpm_profile(), "profile swtpm {}\n").unwrap();
+        // Installing adds the TPM rules only, and removes the setup's service, which
+        // would hide the package's.
+        assert_eq!(
+            layout.install(&program).unwrap(),
+            vec![layout.swtpm_local()]
+        );
+        assert!(!layout.unit().exists());
+        assert!(!layout.swtpm_rules_missing());
+        // Uninstalling takes the rules away and leaves the package's files.
+        assert_eq!(layout.uninstall().unwrap(), vec![layout.swtpm_local()]);
+        for path in [layout.packaged_unit(), layout.policy(), layout.program()] {
+            assert!(path.is_file(), "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn an_administrator_s_own_service_stays() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let layout = Layout::new(dir.path().join("root"));
+        layout.stage_package().unwrap();
+        let theirs = "[Service]\nExecStart=/usr/local/bin/vmcraft-netd serve --debug\n";
+        write_file(&layout.unit(), theirs.as_bytes(), 0o644).unwrap();
+        layout.install(Path::new("/nonexistent")).unwrap();
+        assert_eq!(fs::read_to_string(layout.unit()).unwrap(), theirs);
     }
 
     #[test]

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=vmcraft
+GenericName=Virtual Machine Manager
+Comment=Run virtual machines on this computer
+Exec=vmcraft
+TryExec=vmcraft
+Icon=io.github.dsalvado.vmcraft
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.dsalvado.vmcraft
+Categories=System;Emulator;
+Keywords=virtual machine;vm;qemu;kvm;emulator;windows;linux;

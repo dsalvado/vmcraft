@@ -1,0 +1,16 @@
+#!/bin/sh
+# Starts vmcraft from its AppImage. A first word naming another of its programs runs
+# that one instead, which is how the background service runs the agent:
+#
+#   vmcraft-0.9.0-x86_64.AppImage vmcraft-agent --install-service
+#   vmcraft-0.9.0-x86_64.AppImage vmcraft-cli vm.list
+set -eu
+here="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+case "${1-}" in
+  vmcraft-agent | vmcraft-cli | vmcraft-netd)
+    program="$1"
+    shift
+    exec "$here/usr/bin/$program" "$@"
+    ;;
+esac
+exec "$here/usr/bin/vmcraft" "$@"
