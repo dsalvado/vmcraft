@@ -669,6 +669,59 @@ one. Samples of every earlier format are in `crates/engine/tests/data/formats`
 (README there), opened by `crates/engine/tests/formats.rs`; they are never edited, and
 a new format adds a sample beside the old ones (`write_todays_samples`).
 
+## `.vmx` folder import (M7.5b)
+
+A VM another program keeps in a folder (a `.vmx` beside its VMDK disks) is imported by
+`vm.import-vmx`, a job like `vm.import-ovf` whose last step it shares
+(`import_ovf::Built`); `vm.vmx-info` gives the rows first. The original is only read.
+
+- `ovf::vmx::parse` reads the text: `key = "value"` lines, keys in any case and kept
+  only when plain, `|XX` escapes decoded, at most 1 MiB, 20,000 lines and 64 KiB a
+  value. `devices()` lists the disks and drives (`scsiN:M`, `sataN:M`, `nvmeN:M`,
+  `ideN:M`; controller 0 to 3, unit 0 to 64, at most 64) whose controller and own
+  `present` are on; `ethernets()` the adapters 0 to 9. Property tests edit two samples
+  and feed it any bytes.
+- `ovf::vmdk::check_chain` checks a disk of the folder and every disk it is based on:
+  each file it reads (the layer, each split or flat part, the parent named by
+  `parentFileNameHint`) must be a plain, regular file in the folder, read once; kinds
+  are `twoGbMaxExtentSparse`, `monolithicSparse`, `streamOptimized`, `monolithicFlat`,
+  `twoGbMaxExtentFlat` and `vmfs` (flat); a part may not carry a descriptor of its own
+  (an empty descriptor area, which QEMU reserves, is none); at most 1,024 parts and 64
+  layers. `engine::disk::vmdk_chain_size` then checks qemu-img's own reading
+  (`qemu-img info --backing-chain -f vmdk`): as many layers, every file it opens one of
+  the checked ones, each backing file the next layer. `disk::import_vmdk` converts the
+  top layer, so the qcow2 holds what the guest sees now.
+- `engine::import_vmx::map` fills `import_ovf::Mapping` (which gained
+  `cores_per_socket`): `numvcpus`, `cpuid.coresPerSocket`, `memsize`, `firmware` and
+  `uefi.secureBoot.enabled`, `vtpm.present` (a new, empty TPM), `guestOS` (through
+  `import_ovf::family_of_words`) with the guest's reported `prettyName`, `displayName`,
+  `annotation`. Windows and unknown guests keep what their drivers know: paravirtual
+  SCSI and LSI SAS (`spec::DiskBus::{Pvscsi, LsiSas}`, QEMU's `pvscsi` and
+  `mptsas1068` with `scsi-hd` disks), NVMe and SATA; LSI Logic SCSI and IDE, which
+  QEMU lacks, go to LSI SAS and SATA with a note that Windows may not boot from them;
+  adapters keep `vmxnet3`, `e1000` (`spec::NicModel::{Vmxnet3, E1000}`) or e1000e.
+  Linux and BSD guests get SATA (NVMe kept) and virtio-net, as an OVA import gives
+  them. These values are new in spec version 4, written only for imported VMs (no
+  release has read version 4 files yet). New disks and the switch to virtio never pick
+  them: `NicModel::is_plain` marks the adapters `switch_to_virtio` replaces, and disks
+  keep their controller, since Windows boots only from one whose driver starts at boot.
+- Refused with why: `encryption.*` settings (every vTPM VM is encrypted), saved state
+  (`checkpoint.vmState` or a `.vmss` in the folder), a `<file>.lck` folder beside a
+  disk file (the other program runs the VM; the `.vmx.lck` its window holds is not
+  one), disk files outside the folder, and a destination inside the VM's folder
+  (`inside` resolves the nearest existing folder, so links and `..` don't hide it).
+  The rows say what stays behind: snapshots (counted from the `.vmsd`), memory, the
+  firmware's boot entries, shared folders, the disc image (never attached, since a
+  crafted `.vmx` could name any file), sound, floppy and parallel ports; Linux guests
+  get a note that the adapter may change names (`ens33` becoming `enp1s0`).
+- `Host::missing_imported_devices` lists which of `pvscsi`, `mptsas1068`, `vmxnet3`
+  and `e1000` this QEMU lacks (one `-device help`, shared with the `usb-host` check);
+  `compat` adds a "Devices from the original" row: a note, or blocks when one is
+  missing.
+- The UI's import form (`moves::ImportOvf`, titled Import a VM) takes an OVA, OVF,
+  `.vmx` or a folder and runs the matching commands; File › Import .vmx Folder opens
+  it, and File › Open on a folder that isn't a bundle but holds a `.vmx` opens it read.
+
 ## Release-build cleanup (M9.8)
 
 The last unbuilt items of v1.0 were built or moved. Add a Host (`host.add`) is planned

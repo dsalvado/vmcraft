@@ -275,11 +275,7 @@ fn a_vm_exports_to_an_ova_that_imports_back() {
     let (other, mut fixture) = window(local(&there), picker);
     other.borrow_mut().fire("vm.import-ovf");
     fixture.idle(6);
-    assert!(
-        shows(&fixture, "Import OVA or OVF"),
-        "{:?}",
-        fixture.texts()
-    );
+    assert!(shows(&fixture, "Import a VM"), "{:?}", fixture.texts());
     assert!(
         shows(&fixture, "2 processors, 2.0 GB of memory"),
         "{:?}",
@@ -300,5 +296,59 @@ fn a_vm_exports_to_an_ova_that_imports_back() {
         &mut fixture,
         || imported.join("vm.json").is_file(),
         "Importing Desk copy is done.",
+    );
+}
+
+/// File › Open on a folder another program keeps a VM in (a `.vmx`, M7.5b) opens the
+/// import form already read, as Open opens such a folder in that program; importing it
+/// adds the VM.
+#[test]
+fn opening_a_vmx_folder_offers_its_import() {
+    let dir = TempDir::new().unwrap();
+    let other = dir.path().join("other").join("Rescue");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        other.join("Rescue.vmx"),
+        "displayName = \"Rescue\"\nguestOS = \"debian12-64\"\nnumvcpus = \"2\"\nmemsize = \"1024\"\nethernet0.present = \"TRUE\"\nethernet0.virtualDev = \"e1000\"\n",
+    )
+    .unwrap();
+    let picker = Picker {
+        answers: HashMap::from([(PickFor::OpenBundle, other.to_str().unwrap().to_owned())]),
+        ..Picker::default()
+    };
+    let (app, mut fixture) = window(local(dir.path()), picker);
+    app.borrow_mut().fire("vm.open");
+    fixture.idle(6);
+    assert!(shows(&fixture, "Import a VM"), "{:?}", fixture.texts());
+    assert!(
+        shows(&fixture, "2 processors, 1.0 GB of memory"),
+        "{:?}",
+        fixture.texts()
+    );
+    match app.borrow_mut().dialog() {
+        Some(Open::ImportOvf(form)) => assert_eq!(form.name, "Rescue"),
+        other => panic!("not the import form: {other:?}"),
+    }
+    app.borrow_mut().accept_dialog();
+    fixture.idle(4);
+    let imported = dir.path().join("vms").join("Rescue.vmcraft");
+    until(
+        &mut fixture,
+        || imported.join("vm.json").is_file(),
+        "Importing Rescue is done.",
+    );
+    // A folder with neither a VM nor a .vmx is still refused as before.
+    let empty = dir.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let picker = Picker {
+        answers: HashMap::from([(PickFor::OpenBundle, empty.to_str().unwrap().to_owned())]),
+        ..Picker::default()
+    };
+    let (app, mut fixture) = window(local(dir.path()), picker);
+    app.borrow_mut().fire("vm.open");
+    fixture.idle(6);
+    assert!(
+        !matches!(app.borrow_mut().dialog(), Some(Open::ImportOvf(_))),
+        "an empty folder opened the import form"
     );
 }

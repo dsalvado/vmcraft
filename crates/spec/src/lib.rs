@@ -447,6 +447,20 @@ pub enum DiskBus {
     VirtioBlk,
     Nvme,
     Sata,
+    /// A paravirtual SCSI controller of the kind other VM software gives its VMs, kept
+    /// only for VMs imported from it (M7.5b): their guests boot from it with the drivers
+    /// they have. QEMU doesn't count it among its security-supported devices.
+    Pvscsi,
+    /// An LSI SAS 1068 controller, kept for imported VMs whose guests boot from one
+    /// (M7.5b).
+    LsiSas,
+}
+
+impl DiskBus {
+    /// Whether the bus is one kept only for imported VMs, which new disks never get.
+    pub fn is_imported_only(self) -> bool {
+        matches!(self, Self::Pvscsi | Self::LsiSas)
+    }
 }
 
 /// The VM's USB controller.
@@ -533,6 +547,21 @@ pub enum NicModel {
     /// Intel e1000e, for guests without virtio drivers (such as Windows before the
     /// guest tools are installed).
     E1000e,
+    /// Intel e1000 (82540EM), kept for VMs imported from other VM software (M7.5b)
+    /// whose older guests have only its driver.
+    E1000,
+    /// A paravirtual adapter of the kind other VM software gives its VMs, kept for VMs
+    /// imported from it (M7.5b). QEMU doesn't count it among its security-supported
+    /// devices.
+    Vmxnet3,
+}
+
+impl NicModel {
+    /// Whether the model is one chosen for guests without virtio drivers, which the
+    /// switch to virtio replaces.
+    pub fn is_plain(self) -> bool {
+        matches!(self, Self::E1000e | Self::E1000 | Self::Vmxnet3)
+    }
 }
 
 /// What an adapter is connected to. Named networks are the host's (its network
@@ -861,17 +890,19 @@ pub enum SpecError {
 
 impl VmSpec {
     /// Whether any device is one chosen for guests without virtio drivers: the
-    /// standard VGA on x86 (Linux and BSD guests already get virtio-vga) or an e1000e
-    /// adapter.
+    /// standard VGA on x86 (Linux and BSD guests already get virtio-vga) or an e1000e,
+    /// e1000 or vmxnet3 adapter.
     pub fn has_plain_devices(&self) -> bool {
         let plain_display = self.arch == Arch::X86_64
             && !self.virtio_gpu
             && !matches!(self.guest.family, GuestFamily::Linux | GuestFamily::Bsd);
-        plain_display || self.nics.iter().any(|nic| nic.model == NicModel::E1000e)
+        plain_display || self.nics.iter().any(|nic| nic.model.is_plain())
     }
 
     /// Switches those devices to virtio ones: virtio-gpu, and virtio-net for every
-    /// e1000e adapter (keeping its MAC and network). Clears the pending choice.
+    /// plain adapter (keeping its MAC and network); disks stay on their controllers,
+    /// since a guest boots only from one whose driver it starts at boot. Clears the
+    /// pending choice.
     pub fn switch_to_virtio(&mut self) {
         if self.arch == Arch::X86_64
             && !matches!(self.guest.family, GuestFamily::Linux | GuestFamily::Bsd)
@@ -879,7 +910,7 @@ impl VmSpec {
             self.virtio_gpu = true;
         }
         for nic in &mut self.nics {
-            if nic.model == NicModel::E1000e {
+            if nic.model.is_plain() {
                 nic.model = NicModel::VirtioNet;
             }
         }

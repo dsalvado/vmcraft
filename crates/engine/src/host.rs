@@ -38,6 +38,9 @@ pub struct Host {
     /// Whether QEMU can pass host USB devices through (its `usb-host` device, built
     /// only with libusb): without it, USB devices can't be connected to VMs.
     pub usb_host: bool,
+    /// The devices kept for VMs imported from other VM software (M7.5b) that this QEMU
+    /// was built without (some distributions leave them out), by QEMU's name.
+    pub missing_imported_devices: Vec<String>,
     /// Whether QEMU can do disk I/O with io_uring ([`has_io_uring`]); else it uses its
     /// thread pool.
     pub io_uring: bool,
@@ -146,6 +149,7 @@ impl Host {
             .as_deref()
             .map(machine_versions)
             .unwrap_or_default();
+        let devices = qemu_x86_64.as_deref().and_then(device_list);
         Self {
             qemu_version: qemu_x86_64.as_deref().and_then(qemu_version),
             machine_versions: machines.0,
@@ -153,7 +157,8 @@ impl Host {
             dbus_display: qemu_x86_64.as_deref().is_some_and(has_dbus_display),
             vdagent: qemu_x86_64.as_deref().is_some_and(has_vdagent),
             monitor_objects: qemu_x86_64.as_deref().is_some_and(has_monitor_objects),
-            usb_host: qemu_x86_64.as_deref().is_some_and(has_usb_host),
+            usb_host: devices.as_deref().is_some_and(lists_usb_host),
+            missing_imported_devices: devices.as_deref().map_or_else(Vec::new, missing_imported),
             io_uring: find_program("qemu-img")
                 .as_deref()
                 .is_some_and(has_io_uring),
@@ -259,6 +264,7 @@ impl Host {
             vdagent: false,
             monitor_objects: false,
             usb_host: false,
+            missing_imported_devices: Vec::new(),
             io_uring: false,
             audio: Audio::None,
             swtpm: None,
@@ -646,10 +652,33 @@ impl Host {
 
 /// Whether `program` lists the `usb-host` device (`-device help`).
 pub fn has_usb_host(program: &Path) -> bool {
+    device_list(program).is_some_and(|text| lists_usb_host(&text))
+}
+
+/// `program`'s `-device help` text.
+fn device_list(program: &Path) -> Option<String> {
     Command::new(program)
         .args(["-device", "help"])
         .output()
-        .is_ok_and(|output| lists_usb_host(&String::from_utf8_lossy(&output.stdout)))
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The devices kept for imported VMs, by QEMU's name.
+pub const IMPORTED_DEVICES: [&str; 4] = ["pvscsi", "mptsas1068", "vmxnet3", "e1000"];
+
+/// Which of [`IMPORTED_DEVICES`] `-device help`'s text doesn't list.
+pub fn missing_imported(text: &str) -> Vec<String> {
+    IMPORTED_DEVICES
+        .iter()
+        .filter(|name| {
+            let wanted = format!("name \"{name}\"");
+            !text
+                .lines()
+                .any(|line| line.trim_start().starts_with(&wanted))
+        })
+        .map(|name| (*name).to_owned())
+        .collect()
 }
 
 /// Whether `-device help`'s text lists the `usb-host` device.
@@ -957,6 +986,13 @@ mod tests {
         assert!(lists_monitor_objects(
             "List of user creatable objects:\n  monitor-hmp\n  monitor-qmp\n"
         ));
+        assert_eq!(
+            missing_imported(
+                "Storage devices:\nname \"pvscsi\", bus PCI\nname \"mptsas1068\", bus PCI\n\nNetwork devices:\nname \"e1000\", bus PCI, alias \"e1000-82540em\"\nname \"e1000e\", bus PCI\n"
+            ),
+            ["vmxnet3"]
+        );
+        assert_eq!(missing_imported("").len(), IMPORTED_DEVICES.len());
         assert!(!lists_monitor_objects(
             "List of user creatable objects:\n  memory-backend-file\n"
         ));

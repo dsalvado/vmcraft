@@ -190,6 +190,103 @@ fn vmdk_info_size(info: &serde_json::Value, name: &str) -> Result<u64, DiskError
         .ok_or_else(|| refuse("has no size"))
 }
 
+/// The size of the VM folder disk at `top` (checked by [`ovf::vmdk::check_chain`]),
+/// from qemu-img's own reading of it and the disks it is based on (`qemu-img info
+/// --backing-chain`): every layer must be read as a VMDK, there must be `layers` of
+/// them, and every file qemu-img opens (each layer, each extent) must be one of
+/// `allowed`, the files the check found in the VM's folder.
+pub fn vmdk_chain_size(
+    qemu_img: &Path,
+    top: &Path,
+    layers: usize,
+    allowed: &[std::path::PathBuf],
+) -> Result<u64, DiskError> {
+    if !top.is_absolute() {
+        return Err(DiskError::NotAbsolute(top.display().to_string()));
+    }
+    let output = Command::new(qemu_img)
+        .args(["info", "--output=json", "--backing-chain", "-f", "vmdk"])
+        .arg(top)
+        .output()
+        .map_err(|e| DiskError::QemuImg(e.to_string()))?;
+    if !output.status.success() {
+        return Err(DiskError::QemuImg(
+            String::from_utf8_lossy(&output.stderr)
+                .trim()
+                .chars()
+                .take(1000)
+                .collect(),
+        ));
+    }
+    let info: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| DiskError::QemuImg(format!("unreadable qemu-img info: {e}")))?;
+    vmdk_chain_info_size(&info, top, layers, allowed)
+}
+
+/// [`vmdk_chain_size`]'s check of `qemu-img info --backing-chain`'s answer.
+fn vmdk_chain_info_size(
+    info: &serde_json::Value,
+    top: &Path,
+    layers: usize,
+    allowed: &[std::path::PathBuf],
+) -> Result<u64, DiskError> {
+    let shown = top
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let refuse = |why: &str| DiskError::Image(format!("{shown} {why}"));
+    let known =
+        |name: Option<&str>| name.is_some_and(|n| allowed.iter().any(|a| a.as_os_str() == n));
+    let images = info
+        .as_array()
+        .ok_or_else(|| refuse("isn't described by qemu-img"))?;
+    if images.len() != layers {
+        return Err(refuse("is read by qemu-img on a different chain of disks"));
+    }
+    for (n, image) in images.iter().enumerate() {
+        if image.get("format").and_then(|f| f.as_str()) != Some("vmdk") {
+            return Err(refuse("isn't read as a VMDK"));
+        }
+        let filename = image.get("filename").and_then(|f| f.as_str());
+        if !known(filename) || (n == 0 && filename != top.to_str()) {
+            return Err(refuse("is read from a file outside the VM's folder"));
+        }
+        let extents = image
+            .pointer("/format-specific/data/extents")
+            .and_then(|e| e.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let children = image
+            .get("children")
+            .and_then(|c| c.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if extents
+            .iter()
+            .any(|e| !known(e.get("filename").and_then(|f| f.as_str())))
+            || children
+                .iter()
+                .any(|c| !known(c.pointer("/info/filename").and_then(|f| f.as_str())))
+        {
+            return Err(refuse("reads a file outside the VM's folder"));
+        }
+        let backing = image.get("full-backing-filename").and_then(|f| f.as_str());
+        let next = images
+            .get(n + 1)
+            .and_then(|i| i.get("filename"))
+            .and_then(|f| f.as_str());
+        if backing != next {
+            return Err(refuse("is based on a disk outside the VM's folder"));
+        }
+    }
+    images
+        .first()
+        .and_then(|i| i.get("virtual-size"))
+        .and_then(serde_json::Value::as_u64)
+        .filter(|size| *size > 0)
+        .ok_or_else(|| refuse("has no size"))
+}
+
 /// Converts the VMDK at `source` (checked by [`vmdk_size`]) into a new qcow2 image at
 /// `file`, which must not exist, then grows it to `size_bytes` when that is larger. The
 /// format is given to qemu-img, never guessed.

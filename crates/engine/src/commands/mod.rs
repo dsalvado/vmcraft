@@ -180,6 +180,7 @@ pub const READS_ONLY: &[&str] = &[
     "vm.screenshot",
     "vm.compatibility",
     "vm.ovf-info",
+    "vm.vmx-info",
 ];
 
 /// Refuses command `id` when it would change the VM a job is working on.

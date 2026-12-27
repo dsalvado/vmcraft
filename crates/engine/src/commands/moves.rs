@@ -12,7 +12,7 @@ use super::{Command, CommandError, Implementation, Output, ParamKind, ParamSpec,
 use crate::Engine;
 use crate::jobs::Outcome;
 use crate::move_out::{Linked, plan};
-use crate::{compat, export_ova, import_ovf, move_in};
+use crate::{compat, export_ova, import_ovf, import_vmx, move_in};
 
 const BUNDLE: ParamSpec = ParamSpec::required("bundle", ParamKind::Path, "The VM's bundle folder.");
 
@@ -128,6 +128,35 @@ const IMPORT_OVF_PARAMS: &[ParamSpec] = &[
     OVF_NAME,
 ];
 
+const VMX_SOURCE: ParamSpec = ParamSpec::required(
+    "source",
+    ParamKind::Path,
+    "The VM's .vmx file, or the folder holding it and its disks, as other VM software keeps a VM. Shut the VM down there first.",
+);
+
+const IMPORT_VMX_PARAMS: &[ParamSpec] = &[
+    VMX_SOURCE,
+    ParamSpec::optional(
+        "folder",
+        ParamKind::Path,
+        "The folder the VM goes to (made when missing, outside the VM's own folder); by default the folder new VMs go to.",
+    ),
+    VMX_DEVICES,
+    OVF_GUEST,
+    OVF_KEEP_MACS,
+    OVF_NAME,
+];
+
+const VMX_DEVICES: ParamSpec = ParamSpec::with_default(
+    "devices",
+    ParamKind::Choice(&["compatible", "virtio"]),
+    "compatible",
+    "compatible gives the VM devices its guest has drivers for already: a Windows guest keeps its disk controller (paravirtual SCSI, LSI SAS, NVMe or SATA) and adapter models (vmxnet3, e1000, e1000e); Linux and BSD guests get SATA disks (NVMe kept) and virtio-net. virtio gives the faster virtio devices, for guests with virtio drivers. A Windows VM can switch its adapters to virtio later, once the guest tools are in.",
+);
+
+const VMX_INFO_PARAMS: &[ParamSpec] =
+    &[VMX_SOURCE, VMX_DEVICES, OVF_GUEST, OVF_KEEP_MACS, OVF_NAME];
+
 const OVF_INFO_PARAMS: &[ParamSpec] =
     &[OVF_SOURCE, OVF_DEVICES, OVF_GUEST, OVF_KEEP_MACS, OVF_NAME];
 
@@ -181,6 +210,24 @@ pub fn commands() -> Vec<Command> {
             params: OVF_INFO_PARAMS,
             enabled: always,
             implementation: Implementation::Ready(ovf_info),
+        },
+        Command {
+            id: "vm.import-vmx",
+            label: "Import .vmx Folder",
+            description: "Imports a shut-down VM that other VM software keeps in a folder with a .vmx file: its processors, memory, firmware, disks, CD/DVD drive and network adapters become a VM here, every device left out named in the result's rows. Each disk may be split into several files or based on snapshots; every file it reads must be in the VM's folder, and it is converted to qcow2 as the guest sees it now (the snapshots stay behind). Encrypted, suspended and running VMs are refused, with why. Adapters start on the VM's own NAT. The original is only read. Runs as a job (job.list follows it); cancelled or failed, it leaves nothing behind. vm.vmx-info says what the import makes before it runs.",
+            shortcut: None,
+            params: IMPORT_VMX_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(import_vmx),
+        },
+        Command {
+            id: "vm.vmx-info",
+            label: "Describe .vmx Folder",
+            description: "Says what importing a .vmx folder (vm.import-vmx) makes, part by part: name, guest OS, processors, memory, disks and adapters, and each device left out. Every disk is checked; nothing is copied or changed.",
+            shortcut: None,
+            params: VMX_INFO_PARAMS,
+            enabled: always,
+            implementation: Implementation::Ready(vmx_info),
         },
         Command {
             id: "vm.export-ovf",
@@ -402,6 +449,45 @@ fn import_ovf(engine: &mut Engine, params: &Params) -> Output {
         )
         .map_err(CommandError::Disabled)?;
     Ok(json!({"job": job.id()}))
+}
+
+fn import_vmx(engine: &mut Engine, params: &Params) -> Output {
+    let source = params
+        .path("source")
+        .ok_or_else(|| CommandError::Failed("source is required".into()))?;
+    let folder = params
+        .path("folder")
+        .unwrap_or_else(|| engine.host.vm_folder.clone());
+    let machine = super::vm::chosen_machine(&engine.host, None)?;
+    let plan = import_vmx::plan(
+        &engine.host,
+        &source,
+        &folder,
+        &ovf_choices(params),
+        crate::host::version_text(machine),
+    )
+    .map_err(CommandError::Disabled)?;
+    let label = format!("Importing {}", plan.name());
+    let job = engine
+        .jobs()
+        .start(
+            "vm.import-vmx",
+            label,
+            None,
+            Box::new(move |ticket| {
+                let built = plan.run(ticket)?;
+                Ok(Outcome::Finish(built.finish()))
+            }),
+        )
+        .map_err(CommandError::Disabled)?;
+    Ok(json!({"job": job.id()}))
+}
+
+fn vmx_info(_: &mut Engine, params: &Params) -> Output {
+    let source = params
+        .path("source")
+        .ok_or_else(|| CommandError::Failed("source is required".into()))?;
+    import_vmx::describe(&source, &ovf_choices(params)).map_err(CommandError::Disabled)
 }
 
 fn export_ovf(engine: &mut Engine, params: &Params) -> Output {

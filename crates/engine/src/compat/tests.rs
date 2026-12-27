@@ -291,3 +291,28 @@ fn a_tpm_blocks_until_the_setup_adds_swtpm_s_rules() {
     );
     assert!(rows.iter().all(|r| r.item != "TPM"));
 }
+
+#[test]
+fn devices_kept_from_another_program_are_noted_or_block() {
+    let spec = spec_with(|v| {
+        v["disks"][0]["bus"] = json!("pvscsi");
+        v["nics"][0]["model"] = json!("vmxnet3");
+    });
+    let mut host = full_host();
+    let row = imported_devices(&host, &spec).unwrap();
+    assert_eq!(row.state, State::Note);
+    assert!(
+        row.detail.contains("paravirtual SCSI and vmxnet3 devices"),
+        "{}",
+        row.detail
+    );
+    host.missing_imported_devices = vec!["vmxnet3".into()];
+    let row = imported_devices(&host, &spec).unwrap();
+    assert_eq!(row.state, State::Blocks);
+    assert!(
+        row.detail.contains("without the vmxnet3 device"),
+        "{}",
+        row.detail
+    );
+    assert!(imported_devices(&host, &spec_with(|_| {})).is_none());
+}

@@ -87,6 +87,7 @@ pub fn check(host: &Host, spec: &VmSpec, networks: Option<&Networks>, facts: &Fa
         });
     }
     rows.push(cpu(host, spec, facts));
+    rows.extend(imported_devices(host, spec));
     if cmdline::clipboard_port(spec) {
         rows.push(if host.vdagent {
             Row::new("Clipboard", State::Ok, "Shared with the console.")
@@ -134,6 +135,68 @@ pub fn check(host: &Host, spec: &VmSpec, networks: Option<&Networks>, facts: &Fa
         &crate::isolation::held(&host.runtime_root, Some(spec.id)),
     ));
     rows
+}
+
+/// The devices kept from the program a VM was imported from (M7.5b): whether this QEMU
+/// has them, and a note on the ones virtio replaces.
+fn imported_devices(host: &Host, spec: &VmSpec) -> Option<Row> {
+    use spec::{DiskBus, NicModel};
+    let mut used = Vec::new();
+    for disk in &spec.disks {
+        let name = match disk.bus {
+            DiskBus::Pvscsi => ("pvscsi", "paravirtual SCSI"),
+            DiskBus::LsiSas => ("mptsas1068", "LSI SAS"),
+            _ => continue,
+        };
+        used.push(name);
+    }
+    for nic in &spec.nics {
+        let name = match nic.model {
+            NicModel::Vmxnet3 => ("vmxnet3", "vmxnet3"),
+            NicModel::E1000 => ("e1000", "e1000"),
+            _ => continue,
+        };
+        used.push(name);
+    }
+    used.sort_unstable();
+    used.dedup();
+    if used.is_empty() {
+        return None;
+    }
+    let missing: Vec<&str> = used
+        .iter()
+        .filter(|(qemu, _)| host.missing_imported_devices.iter().any(|m| m == qemu))
+        .map(|(_, words)| *words)
+        .collect();
+    if !missing.is_empty() {
+        return Some(Row::new(
+            "Devices from the original",
+            State::Blocks,
+            format!(
+                "This computer's QEMU was built without the {} {} the guest starts with; switch the VM's adapters to virtio (vm.use-virtio-devices), or import it again with virtio devices.",
+                missing.join(" and "),
+                if missing.len() == 1 {
+                    "device"
+                } else {
+                    "devices"
+                }
+            ),
+        ));
+    }
+    let words: Vec<&str> = used.iter().map(|(_, words)| *words).collect();
+    Some(Row::new(
+        "Devices from the original",
+        State::Note,
+        format!(
+            "The VM keeps the {} {} its guest's drivers know from the program it came from; virtio devices are faster, and the VM page offers them once the guest tools are in.",
+            words.join(" and "),
+            if words.len() == 1 {
+                "device"
+            } else {
+                "devices"
+            }
+        ),
+    ))
 }
 
 fn architecture(host: &Host, spec: &VmSpec) -> Row {

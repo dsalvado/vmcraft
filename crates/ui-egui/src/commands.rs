@@ -614,7 +614,7 @@ impl Commands {
             }
             return Ok(());
         }
-        if id == "vm.move-in" || id == "vm.import-ovf" {
+        if id == "vm.move-in" || id == "vm.import-ovf" || id == "vm.import-vmx" {
             // The app asks for the file and the choices in its form.
             return Ok(());
         }
@@ -746,7 +746,7 @@ pub fn icon(id: &str) -> Option<&'static str> {
     Some(match id {
         "vm.create" => "plus",
         "vm.open" => "folder_open",
-        "vm.import-ovf" => "import",
+        "vm.import-ovf" | "vm.import-vmx" => "import",
         "vm.export-ovf" => "export",
         "host.add" => "monitor",
         "vm.power-on" => "play",

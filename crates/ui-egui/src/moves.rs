@@ -45,8 +45,8 @@ pub const PACKAGE_PICK: Pick = Pick::File {
 
 /// What the window picks for an OVA or OVF.
 pub const OVF_PICK: Pick = Pick::File {
-    filter: "OVA and OVF files",
-    extensions: &["ova", "ovf"],
+    filter: "OVA, OVF and .vmx files",
+    extensions: &["ova", "ovf", "vmx"],
 };
 
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -699,8 +699,9 @@ fn model_words(model: &str) -> String {
     }
 }
 
-/// Import OVA or OVF: the file, read first, then the devices, the guest, the
-/// addresses, the name and the folder.
+/// Import a VM from another program: an OVA or OVF (`vm.import-ovf`), or a `.vmx` or
+/// the folder holding it (`vm.import-vmx`, M7.5b). The file is read first, then the
+/// devices, the guest, the addresses, the name and the folder.
 #[derive(Debug, Clone)]
 pub struct ImportOvf {
     pub source: String,
@@ -760,6 +761,20 @@ impl ImportOvf {
         self.request.take()
     }
 
+    /// The form for the VM at `source` (a `.vmx` or its folder), read at once.
+    pub fn for_source(can_browse: bool, source: &str) -> Self {
+        let mut form = Self::new(can_browse);
+        form.source = clean_path(source);
+        form.ask_read();
+        form
+    }
+
+    /// Whether the file is a `.vmx` or a folder, rather than an OVA or OVF.
+    fn is_vmx(&self) -> bool {
+        let source = clean_path(&self.source).to_ascii_lowercase();
+        !(source.ends_with(".ova") || source.ends_with(".ovf"))
+    }
+
     pub fn picked(&mut self, purpose: PickFor, path: &str) {
         match purpose {
             PickFor::ImportOvfFolder => self.folder = clean_path(path),
@@ -796,7 +811,12 @@ impl ImportOvf {
         if clean_path(&self.source).is_empty() {
             return;
         }
-        self.request = Some(("vm.ovf-info".into(), self.choices()));
+        let id = if self.is_vmx() {
+            "vm.vmx-info"
+        } else {
+            "vm.ovf-info"
+        };
+        self.request = Some((id.into(), self.choices()));
     }
 
     pub fn answer(&mut self, result: Result<Value, String>) {
@@ -832,7 +852,7 @@ impl ImportOvf {
 
     pub fn accept(&self) -> Result<Outcome, String> {
         if clean_path(&self.source).is_empty() {
-            return Err("Choose the OVA or OVF file to import.".into());
+            return Err("Choose the OVA, OVF or .vmx file to import.".into());
         }
         if self.described().is_none() {
             return Err(
@@ -850,7 +870,12 @@ impl ImportOvf {
             arguments.insert("folder".into(), json!(folder));
         }
         Ok(Outcome::Run {
-            id: "vm.import-ovf".into(),
+            id: if self.is_vmx() {
+                "vm.import-vmx"
+            } else {
+                "vm.import-ovf"
+            }
+            .into(),
             arguments,
         })
     }
@@ -868,7 +893,7 @@ impl ImportOvf {
             _ => None,
         };
         let mut open = self.open;
-        let shown = Dialog::new("Import OVA or OVF")
+        let shown = Dialog::new("Import a VM")
             .opened(Bind::bound(&mut open))
             .resizable(true)
             .buttons(ok_cancel("Import"))
@@ -880,11 +905,11 @@ impl ImportOvf {
                         if path_field(
                             ui,
                             "File",
-                            "An OVA, or an OVF with its disks beside it, as other VM software exports them.",
+                            "An OVA, an OVF with its disks beside it, or a .vmx (or its folder) with its disks, as other VM software exports or keeps a VM. Shut the VM down there first.",
                             &mut self.source,
                             can_browse,
                         ) {
-                            browse = Some((PickFor::ImportOvfSource, "OVA or OVF to Import", OVF_PICK));
+                            browse = Some((PickFor::ImportOvfSource, "VM to Import", OVF_PICK));
                         }
                         if craft::ui::buttons::Button::new("Check File").show(ui).clicked() {
                             check = true;
@@ -896,7 +921,7 @@ impl ImportOvf {
                         }
                         let Some(described) = &described else {
                             if failed.is_none() {
-                                Text::new("Choose a file and check it: the form then says what the VM becomes here, before anything is unpacked.")
+                                Text::new("Choose a file and check it: the form then says what the VM becomes here, before anything is copied.")
                                     .shade(Shade::Muted)
                                     .show(ui);
                             }
@@ -907,7 +932,7 @@ impl ImportOvf {
                         RadioGroup::new("Devices", Bind::bound(&mut self.virtio)).show(ui, |ui, _| {
                             Radio::new(false)
                                 .label("Devices the guest has drivers for")
-                                .detail("SATA disks and Intel adapters: the guest starts as it did in the other program.")
+                                .detail("The disk controller and adapters the guest's own drivers know: it starts as it did in the other program.")
                                 .show(ui);
                             Radio::new(true)
                                 .label("virtio devices")

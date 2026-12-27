@@ -1776,7 +1776,7 @@ impl Vmcraft {
                     );
                 }
             }
-            "vm.import-ovf" => {
+            "vm.import-ovf" | "vm.import-vmx" => {
                 let can_browse = self.picker.is_some();
                 self.dialog = Some(Open::ImportOvf(Box::new(crate::moves::ImportOvf::new(
                     can_browse,
@@ -1784,7 +1784,7 @@ impl Vmcraft {
                 if let Some(picker) = &mut self.picker {
                     picker.ask(
                         PickFor::ImportOvfSource,
-                        "OVA or OVF to Import",
+                        "VM to Import",
                         crate::moves::OVF_PICK,
                     );
                 }
@@ -2158,7 +2158,22 @@ impl Vmcraft {
                         .push("The VM was opened, but the library doesn't list it.".into()),
                 }
             }
-            Err(error) => self.notes.push(error),
+            Err(error) => {
+                // Not a bundle: a VM another program keeps (a `.vmx` folder) opens in the
+                // import form, as File › Open opens one in that program.
+                let mut probe = Map::new();
+                probe.insert("source".into(), Value::String(folder.to_owned()));
+                match self.backend.run("vm.vmx-info", &probe) {
+                    Err(why) if why.contains("holds no .vmx file") => self.notes.push(error),
+                    read => {
+                        let can_browse = self.picker.is_some();
+                        let mut form = crate::moves::ImportOvf::for_source(can_browse, folder);
+                        let _ = form.take_request();
+                        form.answer(read);
+                        self.dialog = Some(Open::ImportOvf(Box::new(form)));
+                    }
+                }
+            }
         }
     }
 

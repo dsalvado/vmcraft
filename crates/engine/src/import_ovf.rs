@@ -66,7 +66,7 @@ pub struct Row {
     pub detail: String,
 }
 
-fn row(item: impl Into<String>, state: State, detail: impl Into<String>) -> Row {
+pub(crate) fn row(item: impl Into<String>, state: State, detail: impl Into<String>) -> Row {
     Row {
         item: item.into(),
         state,
@@ -97,6 +97,8 @@ pub struct Mapping {
     pub name: String,
     pub guest: GuestFamily,
     pub cpus: u32,
+    /// Cores in each socket, when the original names a layout.
+    pub cores_per_socket: Option<u32>,
     pub memory_mib: u64,
     pub firmware: Firmware,
     pub tpm: bool,
@@ -170,8 +172,25 @@ pub fn guest_of(e: &Envelope) -> Option<GuestFamily> {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
+        .join(" ");
+    family_of_words(&words).or_else(|| {
+        let id = e.os_id?;
+        if WINDOWS_IDS.contains(&id) {
+            Some(GuestFamily::Windows)
+        } else if LINUX_IDS.contains(&id) {
+            Some(GuestFamily::Linux)
+        } else if BSD_IDS.contains(&id) {
+            Some(GuestFamily::Bsd)
+        } else {
+            None
+        }
+    })
+}
+
+/// The guest family an OS name in words means (`Ubuntu 64-bit`, `windows9-64`), if it
+/// means one.
+pub(crate) fn family_of_words(words: &str) -> Option<GuestFamily> {
+    let words = words.to_ascii_lowercase();
     if !words.trim().is_empty() {
         if [
             "darwin", "macos", "mac os", "solaris", "netware", "os/2", "dos",
@@ -191,16 +210,7 @@ pub fn guest_of(e: &Envelope) -> Option<GuestFamily> {
             return Some(GuestFamily::Linux);
         }
     }
-    let id = e.os_id?;
-    if WINDOWS_IDS.contains(&id) {
-        Some(GuestFamily::Windows)
-    } else if LINUX_IDS.contains(&id) {
-        Some(GuestFamily::Linux)
-    } else if BSD_IDS.contains(&id) {
-        Some(GuestFamily::Bsd)
-    } else {
-        None
-    }
+    None
 }
 
 pub(crate) fn family_name(family: GuestFamily) -> &'static str {
@@ -218,6 +228,8 @@ pub(crate) fn bus_name(bus: DiskBus) -> &'static str {
         DiskBus::VirtioBlk => "virtio-blk",
         DiskBus::Nvme => "NVMe",
         DiskBus::Sata => "SATA",
+        DiskBus::Pvscsi => "paravirtual SCSI",
+        DiskBus::LsiSas => "LSI SAS",
     }
 }
 
@@ -225,6 +237,8 @@ pub(crate) fn model_name(model: NicModel) -> &'static str {
     match model {
         NicModel::VirtioNet => "virtio-net",
         NicModel::E1000e => "e1000e",
+        NicModel::E1000 => "e1000",
+        NicModel::Vmxnet3 => "vmxnet3",
     }
 }
 
@@ -264,7 +278,7 @@ fn controller(e: &Envelope, item: &ovf::Item) -> (String, bool) {
 
 /// A MAC address as a descriptor gives it (`00:50:56:...`, or VirtualBox's twelve hex
 /// digits), if it is one a VM can use.
-fn mac_of(text: &str) -> Option<MacAddress> {
+pub(crate) fn mac_of(text: &str) -> Option<MacAddress> {
     let digits: String = text.chars().filter(|c| !matches!(c, ':' | '-')).collect();
     if digits.len() != 12 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -278,7 +292,7 @@ fn mac_of(text: &str) -> Option<MacAddress> {
 
 /// The VM name: the asked one, else the descriptor's, cleaned and cut to the spec's
 /// length.
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .filter(|c| !c.is_control())
@@ -611,6 +625,7 @@ pub fn map(e: &Envelope, choices: &Choices) -> Result<Mapping, String> {
         name: clean_name(choices.name.as_deref().unwrap_or(&e.name)),
         guest,
         cpus,
+        cores_per_socket: None,
         memory_mib,
         firmware,
         tpm: e.tpm,
@@ -697,7 +712,7 @@ pub fn spec_of(
         cpu: Cpu {
             count: mapping.cpus,
             model: "host".into(),
-            cores_per_socket: None,
+            cores_per_socket: mapping.cores_per_socket,
             nested: None,
             perf_counters: None,
         },
@@ -810,7 +825,7 @@ pub fn describe(path: &Path, choices: &Choices) -> Result<Value, String> {
 
 /// Removes the staging folder however the import ends.
 #[derive(Debug)]
-struct Staging(PathBuf);
+pub(crate) struct Staging(pub(crate) PathBuf);
 
 impl Drop for Staging {
     fn drop(&mut self) {
@@ -884,6 +899,8 @@ pub struct Built {
     folder: PathBuf,
     name: String,
     rows: Vec<Row>,
+    /// Where the VM came from, for the log.
+    from: &'static str,
 }
 
 impl Plan {
@@ -1104,6 +1121,7 @@ impl Plan {
             folder: self.folder,
             name: self.mapping.name,
             rows,
+            from: "an OVF package",
         })
     }
 }
@@ -1139,6 +1157,25 @@ fn hash_file(path: &Path, progress: &mut dyn FnMut(u64) -> bool) -> Result<Sums,
 }
 
 impl Built {
+    /// What an import made in `staging`: the bundle at `root`, to go to `folder`.
+    pub(crate) fn new(
+        staging: Staging,
+        root: PathBuf,
+        folder: PathBuf,
+        name: String,
+        rows: Vec<Row>,
+        from: &'static str,
+    ) -> Self {
+        Self {
+            staging,
+            root,
+            folder,
+            name,
+            rows,
+            from,
+        }
+    }
+
     /// The last step, under the engine: places the VM and adds it to the library.
     /// Dropped without running (a cancelled job), it removes what was made.
     pub fn finish(self) -> crate::jobs::Finish {
@@ -1172,8 +1209,9 @@ impl Built {
             },
         );
         log::info!(
-            "VM {} imported from an OVF package to {}",
+            "VM {} imported from {} to {}",
             bundle.spec().name,
+            self.from,
             bundle.root().display()
         );
         Ok(json!({

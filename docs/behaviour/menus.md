@@ -9,7 +9,7 @@ right. Most items have an icon on the left and a shortcut on the right.
 | --- | --- | --- |
 | New Virtual Machine… | Ctrl+N | Done (Ctrl+N) |
 | New Window | | Done (UI.6): starts vmcraft again, a window of its own on the same library |
-| Open… | Ctrl+O | Done (Ctrl+O) |
+| Open… (opens a VM's configuration file) | Ctrl+O | Done (Ctrl+O): a VM folder; one another program keeps, with a `.vmx`, opens in the import form (M7.5b) |
 | Scan for Virtual Machines… (find VMs in a folder and add them) | | Done (UI.7): a folder, then a list of what was found with the new ones ticked, and Add to Library |
 | Configure Auto Start VMs (which VMs start with the computer, in what order) | | Done (M9.8): the VMs that start, in order, each with its delay and whether the next waits for its guest agent; Add, Move Up and Down, and Don't Start |
 | Close Tab | Ctrl+W | Done (Ctrl+W) |
@@ -17,7 +17,7 @@ right. Most items have an icon on the left and a shortcut on the right.
 | Export to OVF… | | Done (M7.6) as Export to OVA |
 | Exit (with VMs running, asks what happens to them first) | | Done (Quit, the same as closing the window; see "Closing the window" in main-window.md) |
 
-vmcraft also has Import VM Folder and Import OVA or OVF (M7.5) in File.
+vmcraft also has Import VM Folder, Import OVA or OVF (M7.5) and Import .vmx Folder (M7.5b) in File; the last two open the same Import a VM form.
 
 ## Edit
 

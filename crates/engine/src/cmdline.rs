@@ -978,6 +978,15 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
         };
         args.json("-device", &controller);
     }
+    // Controllers kept for VMs imported from other VM software (M7.5b).
+    for (bus, driver, id) in [
+        (DiskBus::Pvscsi, "pvscsi", "pvscsi0"),
+        (DiskBus::LsiSas, "mptsas1068", "sas0"),
+    ] {
+        if spec.disks.iter().any(|d| d.bus == bus) {
+            args.json("-device", &json!({"driver": driver, "id": id}));
+        }
+    }
     let mut sata_port = 0_usize;
     let mut next_sata = |what: &str| {
         if arm {
@@ -1106,11 +1115,22 @@ fn storage(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
             DiskBus::Nvme => json!({"driver": "nvme", "drive": drive, "id": id, "serial": id}),
             DiskBus::Sata => json!({"driver": "ide-hd", "bus": next_sata(&disk.id)?,
                                     "drive": drive, "id": id}),
+            DiskBus::Pvscsi => {
+                json!({"driver": "scsi-hd", "bus": "pvscsi0.0", "drive": drive, "id": id})
+            }
+            DiskBus::LsiSas => {
+                json!({"driver": "scsi-hd", "bus": "sas0.0", "drive": drive, "id": id})
+            }
         };
         if let Some(object) = device.as_object_mut() {
             // scsi-hd and ide-hd report a non-rotating disk with rotation_rate=1. NVMe
             // is solid-state by nature, and virtio-blk can't say.
-            if ssd && matches!(disk.bus, DiskBus::VirtioScsi | DiskBus::Sata) {
+            if ssd
+                && matches!(
+                    disk.bus,
+                    DiskBus::VirtioScsi | DiskBus::Sata | DiskBus::Pvscsi | DiskBus::LsiSas
+                )
+            {
                 object.insert("rotation_rate".into(), json!(1));
             }
             if let Some(order) = disk.boot_order {
@@ -1236,6 +1256,8 @@ fn network(args: &mut Args, launch: &Launch<'_>) -> Result<(), CmdlineError> {
         let driver = match nic.model {
             NicModel::VirtioNet => "virtio-net-pci",
             NicModel::E1000e => "e1000e",
+            NicModel::E1000 => "e1000",
+            NicModel::Vmxnet3 => "vmxnet3",
         };
         let mut device = json!({"driver": driver, "id": id, "mac": nic.mac.to_string()});
         match &nic.network {
