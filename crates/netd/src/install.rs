@@ -257,10 +257,11 @@ pub fn unit_file() -> String {
          PrivateTmp=yes\n\
          ProtectControlGroups=yes\n\
          ProtectKernelTunables=yes\n\
-         # Kernel settings stay read-only except IP forwarding (shared NAT), the huge page\n\
-         # pools (isolated VMs' memory), resctrl (their cache and bandwidth shares) and\n\
-         # PCI devices (SR-IOV functions: turned on, bound to vfio-pci).\n\
-         ReadWritePaths=/proc/sys/net/ipv4/ip_forward /sys/kernel/mm/hugepages /sys/devices /sys/bus/pci -/sys/fs/resctrl\n\
+         # Kernel settings stay read-only except IPv4's (IP forwarding, for shared NAT;\n\
+         # the folder, since SELinux refuses a mount over the file), the huge page pools\n\
+         # (isolated VMs' memory), resctrl (their cache and bandwidth shares) and PCI\n\
+         # devices (SR-IOV functions: turned on, bound to vfio-pci).\n\
+         ReadWritePaths=/proc/sys/net/ipv4 /sys/kernel/mm/hugepages /sys/devices /sys/bus/pci -/sys/fs/resctrl\n\
          ProtectClock=yes\n\
          ProtectHostname=yes\n\
          RestrictAddressFamilies=AF_UNIX AF_NETLINK\n\
@@ -465,8 +466,10 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix("ReadWritePaths="))
             .unwrap();
+        // The folder, never the file: Fedora's SELinux refuses systemd a mount over
+        // ip_forward itself, and the helper then never starts.
         for path in [
-            "/proc/sys/net/ipv4/ip_forward",
+            "/proc/sys/net/ipv4",
             "/sys/kernel/mm/hugepages",
             "/sys/devices",
             "/sys/bus/pci",

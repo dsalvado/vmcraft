@@ -73,3 +73,16 @@ fn the_package_s_scripts_and_the_app_run_name_the_installed_programs() {
     )));
     assert!(app_run.contains(&format!("exec \"$here/usr/bin/{DIR_NAME}\" \"$@\"")));
 }
+
+#[test]
+fn the_package_tests_check_the_product_s_files() {
+    let checks = read("test-install-checks.sh");
+    assert!(checks.contains(&format!("\nHELPER={NETWORK_HELPER}\n")));
+    assert!(checks.contains(&format!(
+        "\nPOLICY=/usr/share/polkit-1/actions/{APP_ID}.network.policy\n"
+    )));
+    assert!(checks.contains(&format!("{AGENT_SERVICE} --install-service")));
+    assert!(checks.contains(&format!("systemd/user/{AGENT_SERVICE}.service")));
+    assert!(checks.contains(&format!("! test -e {INSTALL_DIR} ")));
+    assert!(checks.contains(&format!("{DIR_NAME}-cli host readiness --json")));
+}

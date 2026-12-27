@@ -722,6 +722,39 @@ A VM another program keeps in a folder (a `.vmx` beside its VMDK disks) is impor
   `.vmx` or a folder and runs the matching commands; File › Import .vmx Folder opens
   it, and File › Open on a folder that isn't a bundle but holds a `.vmx` opens it read.
 
+## Release workflow (M9.10)
+
+`.github/workflows/release.yml` runs on a version tag (`v` and the version in
+`Cargo.toml`, checked), or by hand as a dry run that skips signing and publishing:
+
+- **build (first, second):** two runners each build the packages with
+  `packaging/linux/package.sh` from a clean checkout, `SOURCE_DATE_EPOCH` set to the
+  commit's time and no build cache. The script remaps the checkout to `/vmcraft` and
+  cargo's folder to `/cargo` in the programs' source paths, and refuses programs that
+  still hold the builder's home folder.
+- **reproducible:** the two builds' SHA-256 sums must match.
+- **test-install (ubuntu-24.04, fedora-43):** `packaging/linux/test-install.sh` boots
+  a throwaway VM on the runner from a cloud image pinned by `cloud-image.sh` (one
+  published file each, checked by SHA-256) through a copy-on-write overlay, with
+  QEMU's user networking. cloud-init's NoCloud source is a web server on the runner's
+  loopback (`ds=nocloud;s=http://10.0.2.2:PORT/` in the SMBIOS serial), which also
+  serves the package and `test-install-checks.sh`. The checks run as root: install with
+  apt or dnf, the programs, the helper's service and socket, the polkit policy,
+  `dpkg --verify` or `rpm -V`, the TPM rules where AppArmor is; a user's
+  `vmcraft-agent --install-service` (lingering, the package's unit), a command through
+  the agent and readiness's network-helper row; then removal and nothing left. Results
+  come back on a second serial port, apart from the console; the last line is PASS or
+  FAIL, and a failure prints the helper's status, its journal and SELinux denials.
+- **publish (tags only):** `packaging/sign-release.sh` writes `SHA256SUMS` and signs
+  it with the `RELEASE_SIGNING_KEY` secret, checking the signature against the key
+  built into `release-verify` (unless `SIGN_RELEASES` is `false`), then
+  `gh release create` with the packages; versions below 1.0.0 are pre-releases.
+
+The Fedora test found the helper's unit failing there: `ReadWritePaths=` on the file
+`/proc/sys/net/ipv4/ip_forward` needs a bind mount over it, which SELinux refuses
+systemd (`mounton` on `sysctl_net_t` files), so the helper never started. The unit now
+names the folder `/proc/sys/net/ipv4`, which SELinux allows.
+
 ## Linux packages (M9.9)
 
 `packaging/linux/package.sh` builds the four programs in release mode and packs them

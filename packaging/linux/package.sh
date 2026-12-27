@@ -75,6 +75,14 @@ export VMCRAFT_MAINTAINER="${VMCRAFT_MAINTAINER:-David Salvador <84078+dsalvado@
 echo "==> $NAME $VERSION for Linux $ARCH ($FORMATS), files dated $BUILD_DATE"
 
 if [[ "$SKIP_BUILD" = 0 ]]; then
+  # The programs carry source paths (in their error locations): name the checkout and
+  # cargo's folder the same on every computer, so a build holds no one's home folder
+  # and builds in different folders still match.
+  # Rust's own library is named as in Rust's builds (/rustc/<commit>), also where
+  # rustup's rust-src component puts its source in the toolchain's folder.
+  rust_src="$(cd "$ROOT" && rustc --print sysroot)/lib/rustlib/src/rust"
+  rust_commit="$(cd "$ROOT" && rustc -vV | sed -n 's/^commit-hash: //p')"
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-${HOME:-}/.cargo}=/cargo --remap-path-prefix=$ROOT=/vmcraft --remap-path-prefix=$rust_src=/rustc/$rust_commit"
   (cd "$ROOT" && cargo build --release --locked -p desktop -p cli -p agentd -p netd-app)
 fi
 BIN="$CARGO_TARGET_DIR/release"
@@ -88,6 +96,10 @@ mkdir -p "$WORK"
 for program in "${PROGRAMS[@]}"; do
   install -Dm755 "$BIN/$program" "$STAGE$INSTALL_DIR/bin/$program"
   strip "$STAGE$INSTALL_DIR/bin/$program"
+  if grep -qaF "${HOME:-/nonexistent}/" "$STAGE$INSTALL_DIR/bin/$program"; then
+    echo "error: $program holds this computer's home folder; build it with this script" >&2
+    exit 1
+  fi
 done
 # The helper's system service and polkit policy, and the agent's user service, as the
 # programs themselves write them.

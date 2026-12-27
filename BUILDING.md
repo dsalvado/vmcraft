@@ -224,6 +224,10 @@ into `target/packaging-tools`, pinned to a version and checked by SHA-256 on eve
 set `NFPM` and `APPIMAGE_RUNTIME` to copies of your own). With `desktop-file-validate`
 and `appstreamcli` installed, the desktop entry and AppStream file are checked too.
 `SOURCE_DATE_EPOCH` defaults to the commit's time, and every file in the packages gets it.
+The build names the checkout `/vmcraft` and cargo's folder `/cargo` in the programs
+(`--remap-path-prefix`), so they hold no one's home folder and the same commit gives the
+same packages wherever it is built; the script refuses programs that still hold the
+builder's home folder (a build made without it, reused with `--skip-build`).
 
 Nothing GPL is packed in, and the script checks the exact list of files: QEMU, OVMF,
 swtpm, virtiofsd and the virtio-win drivers come from the distribution (the deb and rpm
@@ -245,6 +249,18 @@ recommend them) or from craft-launcher, as separate packages.
 An AppImage, deb or rpm runs on systems with the same or a newer C library than the one
 it was built on, so official releases are built on Ubuntu 24.04 (glibc 2.39) by the
 release workflow; see [docs/RELEASING.md](docs/RELEASING.md).
+
+To check a deb or rpm the way the release workflow does, install it in a throwaway VM
+(needs QEMU; KVM makes it take a few minutes):
+
+```sh
+eval "$(packaging/linux/cloud-image.sh fedora-43 ~/images)"   # or ubuntu-24.04
+packaging/linux/test-install.sh dist/vmcraft-*-linux-x86_64.rpm "$CLOUD_IMAGE"
+```
+
+It installs the package with the system's own tool, checks the helper, the policy, the
+user service and a command through it, then removes the package and checks nothing is
+left. See [docs/RELEASING.md](docs/RELEASING.md#the-package-tests).
 
 ## Windows
 
