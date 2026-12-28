@@ -154,6 +154,10 @@ pub struct HostSettings {
     /// The folder downloaded OS images are kept in, when not the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_cache: Option<PathBuf>,
+    /// The shared NAT network new VMs join, once the setup made it
+    /// ([`crate::default_network`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_network: Option<String>,
     /// Whether the first-run screen was seen and closed (M9.3); until then the desktop
     /// app shows it at launch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

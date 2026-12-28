@@ -1,5 +1,5 @@
 //! VM Settings, on two pages. Hardware: the network adapters (which network each
-//! adapter is on, and the port forwards of the VM's own NAT), the displays, the sound
+//! adapter is on, and its port forwards on NAT), the displays, the sound
 //! and the USB devices the VM connects. Options: the clipboard, starting with this
 //! computer, and the shared folders.
 //!
@@ -53,7 +53,7 @@ pub use resources::{IsolationForm, IsolationHost, held_words};
 /// The longest text kept from a backend answer.
 const MAX_TEXT: usize = 300;
 
-/// One port forward of the VM's own NAT.
+/// One port forward of an adapter on NAT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardRow {
     pub protocol: String,
@@ -70,6 +70,8 @@ pub struct AdapterRow {
     /// network's name.
     pub attached: String,
     pub forwards: Vec<ForwardRow>,
+    /// Whether the adapter can have port forwards: on its own NAT or a NAT network.
+    pub can_forward: bool,
     /// Its cable is plugged in when the VM starts (UI.9).
     pub connect_at_power_on: bool,
 }
@@ -419,6 +421,7 @@ fn adapters(info: &Value) -> Vec<AdapterRow> {
                 attached,
                 connect_at_power_on: nic.get("connect_at_power_on").and_then(Value::as_bool)
                     != Some(false),
+                can_forward: matches!(mode.as_str(), "nat" | "nat-network"),
                 forwards: network
                     .get("forwards")
                     .and_then(Value::as_array)
@@ -2096,11 +2099,15 @@ impl NetworkSettings {
             Text::new(why.clone()).shade(Shade::Faint).show(ui);
         }
         if let Some(adapter) = current
-            && adapter.attached == "nat"
+            && adapter.can_forward
         {
             look::section(ui, "Port forwards");
             if adapter.forwards.is_empty() {
-                Text::new("None yet: nothing outside the VM can reach it.")
+                Text::new(if adapter.attached == "nat" {
+                    "None yet: nothing outside the VM can reach it."
+                } else {
+                    "None yet: this computer reaches the VM at its own address, and other computers can't reach it."
+                })
                     .shade(Shade::Faint)
                     .show(ui);
             }

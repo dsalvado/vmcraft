@@ -329,6 +329,11 @@ fn send(state: &State, port: PortId, frame: Arc<[u8]>) {
 }
 
 impl DhcpHost {
+    /// The DNS servers clients are told from now on.
+    pub(crate) fn set_dns(&mut self, dns: Vec<std::net::Ipv4Addr>) {
+        self.server.set_dns(dns);
+    }
+
     pub(crate) fn new(dhcp: Dhcp) -> Self {
         let mut server = Server::new(dhcp.config);
         if let Some(path) = &dhcp.leases {

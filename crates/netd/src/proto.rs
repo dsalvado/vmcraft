@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version `hello` reports.
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 /// The longest request line.
 pub const MAX_REQUEST: usize = 4096;
 /// The longest reply line a client reads.
@@ -50,6 +50,10 @@ pub enum Request {
     /// The bridge stops being forwarded; it stays as a host-only bridge.
     #[serde(rename = "nat.disable")]
     NatDisable { name: String },
+    /// Whether the shared NAT networks reach out: the other firewalls' chains that drop
+    /// forwarded traffic now.
+    #[serde(rename = "nat.status")]
+    NatStatus,
     /// Lets VMs be bridged onto one of the host's adapters (kept across restarts).
     #[serde(rename = "uplink.allow")]
     UplinkAllow { adapter: String },

@@ -363,6 +363,12 @@ pub struct NewVmForm {
     /// This host's networks, once `network.list` answered.
     pub networks: Option<Vec<NetworkView>>,
     pub networks_error: Option<String>,
+    /// The shared NAT network new VMs join when none is chosen, once `network.list`
+    /// answered; none when they get their own NAT.
+    pub default_network: Option<String>,
+    /// Whether the user picked the NAT network (or the VM's own NAT) themselves, so the
+    /// default no longer changes it.
+    pub network_picked: bool,
     /// This computer's logical processors (0 when unknown) and memory.
     pub threads: u64,
     pub host_memory_mib: Option<u64>,
@@ -641,6 +647,8 @@ impl NewVmForm {
             network: String::new(),
             networks: None,
             networks_error: None,
+            default_network: None,
+            network_picked: false,
             threads: info
                 .get("threads")
                 .and_then(Value::as_u64)
@@ -1012,10 +1020,27 @@ impl NewVmForm {
             })
     }
 
-    /// What `vm.create`'s `network` gets, when not its own NAT.
+    /// Sets the NAT network a new VM gets unless the user picked one: the shared network,
+    /// or the VM's own NAT when it is isolated, since VMs on the shared network can reach
+    /// each other.
+    pub fn settle_network(&mut self) {
+        if self.network_kind == "nat" && !self.network_picked {
+            self.network = if self.isolated() {
+                String::new()
+            } else {
+                self.default_network.clone().unwrap_or_default()
+            };
+        }
+    }
+
+    /// What `vm.create`'s `network` gets; none leaves the choice to it.
     pub fn network_argument(&self) -> Option<String> {
         match self.network_kind.as_str() {
             "none" => Some("disconnected".into()),
+            // Its own NAT, chosen over the network new VMs join.
+            "nat" if self.network.trim().is_empty() && self.default_network.is_some() => {
+                Some("nat".into())
+            }
             _ if self.network.trim().is_empty() => None,
             _ => Some(self.network.trim().to_owned()),
         }
@@ -1410,6 +1435,8 @@ impl NewVmForm {
                             .and_then(Value::as_str)
                             .map(|t| t.chars().take(64).collect())
                     };
+                    self.default_network = text(&listed, "default");
+                    self.settle_network();
                     self.networks = Some(
                         listed
                             .get("networks")

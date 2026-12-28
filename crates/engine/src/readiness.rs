@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use vm_core::branding::{AGENT_SERVICE, DISPLAY_NAME};
 
+use crate::default_network::NotReady;
 use crate::host::{Host, OLDEST_QEMU, version_text};
 
 /// Below this much free space where new VMs go, the space item is `low`.
@@ -79,6 +80,8 @@ pub struct Probe {
     pub free_bytes: Option<u64>,
     /// Whether the network helper answered, or why not.
     pub helper: Result<(), String>,
+    /// Whether the shared network new VMs join works.
+    pub shared_network: Result<String, NotReady>,
     /// Whether the agent's systemd user service is installed: the user's own unit, or a
     /// package's turned on for this user.
     pub service: bool,
@@ -98,6 +101,7 @@ impl Probe {
             kvm_group_listed,
             free_bytes: free_bytes(&host.vm_folder),
             helper: helper(&host.netd_socket),
+            shared_network: crate::default_network::ready(host),
             service: service_unit().is_some_and(|unit| {
                 unit.is_file()
                     || unit
@@ -125,6 +129,7 @@ pub fn check(host: &Host, probe: &Probe) -> Vec<Item> {
         firmware(host),
         space(host, probe),
         network_helper(probe),
+        shared_network(probe),
         swtpm(host),
         virtio_win(host),
         virtiofsd(host),
@@ -329,6 +334,26 @@ fn network_helper(probe: &Probe) -> Item {
             State::Missing,
             format!("It isn't answering: {why}."),
             Fix::Setup,
+        ),
+    }
+}
+
+fn shared_network(probe: &Probe) -> Item {
+    let item = item(
+        "shared-network",
+        "Fast network for new VMs",
+        Level::Recommended,
+        "Much faster networking than each VM's own NAT, which new VMs get without it.",
+    );
+    match &probe.shared_network {
+        Ok(name) => item.ok(format!("New VMs join {name}.")),
+        Err(NotReady::SetUp(why)) => item.not_ok(State::Missing, why.clone(), Fix::Setup),
+        Err(NotReady::Blocked(why)) => item.not_ok(
+            State::Low,
+            why.clone(),
+            Fix::Manual {
+                what: "Nothing, if VMs' own NAT is fast enough for you. Otherwise see Networks in the user guide.".into(),
+            },
         ),
     }
 }

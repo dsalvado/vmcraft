@@ -194,11 +194,10 @@ const CREATE_PARAMS: &[ParamSpec] = &[
         "false",
         "Reserve the new disk's whole size on this computer now, instead of as the guest fills it. Not with disk-image.",
     ),
-    ParamSpec::with_default(
+    ParamSpec::optional(
         "network",
         ParamKind::Text { max_len: 64 },
-        "nat",
-        "What the VM's network adapter connects to: nat (its own NAT, the default), disconnected (no network), or one of this host's networks by name (network.list).",
+        "What the VM's network adapter connects to: nat (its own NAT), disconnected (no network), or one of this host's networks by name (network.list). Without it, the fast shared network where host.setup made it and it works here, else nat, and always nat for an isolated VM; network_note in the result then says why.",
     ),
     ParamSpec::with_default(
         "firmware",
@@ -1015,8 +1014,24 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
             "allocate is for a new empty disk, not one copied from a disk image".into(),
         ));
     }
-    let network =
-        super::network::attachment(engine, params.text("network").unwrap_or("nat"), None)?;
+    // The fast shared NAT network where the setup made it and it works, else the VM's
+    // own NAT, with the reason in the result. An isolated VM keeps its own NAT, since
+    // VMs on the shared network reach each other.
+    let mut own_nat_because = None;
+    let network = match params.text("network") {
+        Some(wanted) => super::network::attachment(engine, wanted, None)?,
+        None if params.text("isolation") == Some("isolated") => {
+            own_nat_because = Some(ISOLATED_NETWORK.to_owned());
+            super::network::attachment(engine, "nat", None)?
+        }
+        None => match crate::default_network::ready(&engine.host) {
+            Ok(name) => super::network::attachment(engine, &name, None)?,
+            Err(problem) => {
+                own_nat_because = Some(problem.why().to_owned());
+                super::network::attachment(engine, "nat", None)?
+            }
+        },
+    };
     let id = Uuid::new_v4();
     // Windows has no virtio drivers of its own: with virtio-win on the host it goes in
     // the tools drive at start, where Setup's "Load driver" finds them; without it the
@@ -1184,6 +1199,12 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         None
     };
     let mut result = made(&root, id);
+    if let Some(why) = own_nat_because {
+        result.insert(
+            "network_note".into(),
+            json!(format!("The VM has its own NAT. {why}")),
+        );
+    }
     if let Some(state) = install {
         result.insert(
             "unattended".into(),
@@ -1234,6 +1255,10 @@ fn downloaded_image(
         os.id
     )))
 }
+
+/// Why an isolated VM doesn't join the shared network by default.
+const ISOLATED_NETWORK: &str =
+    "It is isolated, and VMs on the shared network can reach each other.";
 
 /// Why a Windows VM made without virtio-win has a SATA disk and an e1000e adapter.
 pub const STANDARD_DEVICES: &str = "This computer has no virtio-win ISO, so the VM gets a SATA disk and an e1000e network adapter, which Windows has drivers for. With virtio-win (installed with craft-launcher), new Windows VMs get the faster virtio disk and adapter, with their drivers in the tools drive for Setup.";
@@ -2014,6 +2039,13 @@ fn adapter_addresses(
         "mode": mode,
         "network": nic.network.network(),
     });
+    // A shared NAT network's forwards; its guests also have addresses of their own.
+    if let (NetworkAttachment::NatNetwork { forwards, .. }, Some(object)) =
+        (&nic.network, entry.as_object_mut())
+        && !forwards.is_empty()
+    {
+        object.insert("forwards".into(), json!(forward_forms(forwards)));
+    }
     let prefix = network.and_then(|n| n.subnet).map(|s| s.prefix());
     // vmcraft's DHCP and the host's neighbour table see only networks vmcraft serves
     // or the host is on.

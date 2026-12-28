@@ -60,6 +60,14 @@ impl TapDhcp {
         &self.tap
     }
 
+    /// Tells clients to use `dns` from their next lease or renewal on.
+    pub fn set_dns(&self, dns: Vec<std::net::Ipv4Addr>) {
+        self.host
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_dns(dns);
+    }
+
     /// The server's leases.
     pub fn leases(&self) -> Vec<LeaseRecord> {
         self.host

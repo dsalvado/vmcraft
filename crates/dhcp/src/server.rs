@@ -193,6 +193,11 @@ impl Server {
         }
     }
 
+    /// Tells clients to use `dns` (at most 8) from their next lease or renewal on.
+    pub fn set_dns(&mut self, dns: Vec<Ipv4Addr>) {
+        self.config.dns = dns.into_iter().take(8).collect();
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }

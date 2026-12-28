@@ -54,7 +54,7 @@ mod app {
                     "{PROGRAM}: vmcraft's network helper, the one part of vmcraft that runs as root.\n\n\
                      Usage:\n  \
                      {PROGRAM} serve                       (run by its systemd service)\n  \
-                     {PROGRAM} install [--root DIR] [--no-start]\n  \
+                     {PROGRAM} install [--root DIR] [--no-start] [--shared-nat BRIDGE ADDRESS]\n  \
                      {PROGRAM} uninstall [--root DIR] [--no-stop]\n  \
                      {PROGRAM} stage-package --root DIR   (for building packages)\n\n\
                      It makes and removes only vmcraft's own bridges, taps and nftables table,\n\
@@ -63,6 +63,9 @@ mod app {
                 Ok(())
             }
             ["serve"] => serve(),
+            ["install", "--shared-nat", bridge, address] => {
+                install(Path::new("/"), false).map(|()| share(bridge, address))
+            }
             ["install", rest @ ..] => {
                 options(rest, "--no-start").and_then(|(root, skip)| install(&root, skip))
             }
@@ -217,6 +220,16 @@ mod app {
             println!("started {unit}");
         }
         Ok(())
+    }
+
+    /// Makes the shared NAT network's bridge through the helper just started, as root, so
+    /// the setup's one password covers it. VMs run without it, so a failure is reported
+    /// and doesn't stop the setup. The helper checks the name and address.
+    fn share(bridge: &str, address: &str) {
+        match netd::install::share(&socket_path(), bridge, address) {
+            Ok(()) => println!("shared {bridge} ({address})"),
+            Err(e) => eprintln!("warning: the shared network wasn't made: {e}"),
+        }
     }
 
     /// Writes the packaged service and policy under `root`, a package's staging folder.

@@ -13,9 +13,13 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use serde_json::Value;
 use vm_core::branding::{APP_ID, DIR_NAME, DISPLAY_NAME, INSTALL_DIR, NETWORK_HELPER, REPOSITORY};
 
+use crate::client::{Client, ClientError};
+use crate::proto::Request;
 use crate::service::Action;
 
 /// The helper's socket while its service runs.
@@ -231,6 +235,40 @@ fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     // The umask may have taken bits away.
     fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
     fs::rename(&temporary, path)
+}
+
+/// How long the service just started has to listen on its socket.
+const START_WAIT: Duration = Duration::from_secs(10);
+
+/// Asks the helper at `socket` for `bridge` with the host address `address`, sharing the
+/// host's connection. One that is there already is kept, and only shares.
+pub fn share(socket: &Path, bridge: &str, address: &str) -> Result<(), ClientError> {
+    let start = Instant::now();
+    let mut client = loop {
+        match Client::connect(socket) {
+            Err(ClientError::NotRunning(_)) if start.elapsed() < START_WAIT => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            answer => break answer?,
+        }
+    };
+    let listed = client.call(&Request::List)?;
+    let there = listed
+        .get("interfaces")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|entry| entry.get("name").and_then(Value::as_str) == Some(bridge));
+    if !there {
+        client.call(&Request::BridgeCreate {
+            name: bridge.to_owned(),
+            address: Some(address.to_owned()),
+        })?;
+    }
+    client.call(&Request::NatEnable {
+        name: bridge.to_owned(),
+    })?;
+    Ok(())
 }
 
 /// The systemd service.

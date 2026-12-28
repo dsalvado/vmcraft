@@ -268,7 +268,8 @@ fn action_of(request: &Request) -> Option<Action> {
         Request::TapCreate { .. }
         | Request::TapDelete { .. }
         | Request::MacvtapCreate { .. }
-        | Request::MacvtapDelete { .. } => Some(Action::Attach),
+        | Request::MacvtapDelete { .. }
+        | Request::NatStatus => Some(Action::Attach),
         Request::UsbOpen { .. } => Some(Action::UsbAttach),
         Request::UsbAllow(_) | Request::UsbForget(_) => Some(Action::UsbConfigure),
         Request::BridgeCreate { .. }
@@ -314,6 +315,7 @@ fn check(request: &Request) -> Result<(), Reply> {
         | Request::CacheAllow { .. }
         | Request::CoresStatus
         | Request::CoresEnable { .. }
+        | Request::NatStatus
         | Request::SrIovStatus => Ok(()),
         Request::SrIovEnable { adapter, .. } => check_adapter(adapter),
         Request::SrIovOpen {
@@ -613,10 +615,17 @@ impl Service {
         if !nat {
             return Ok(Vec::new());
         }
-        Ok(self
-            .run(Program::Nft, &["-j", "list", "chains"])
+        Ok(self.blocking().unwrap_or_default())
+    }
+
+    /// The other firewalls' chains that drop forwarded traffic now.
+    fn blocking(&self) -> Result<Vec<String>, Reply> {
+        self.run(Program::Nft, &["-j", "list", "chains"])
             .map(|listing| firewall::blocking_chains(&listing))
-            .unwrap_or_default())
+    }
+
+    fn nat_status(&self) -> Outcome {
+        Ok(json!({"blocked_by": self.blocking()?}))
     }
 
     /// Loads the firewall after a bridge came or went, when NAT is in use: a problem
@@ -684,6 +693,7 @@ impl Service {
             Request::TapDelete { name } => self.tap_delete(peer, name),
             Request::NatEnable { name } => self.set_nat(&mut bridges, name, true),
             Request::NatDisable { name } => self.set_nat(&mut bridges, name, false),
+            Request::NatStatus => self.nat_status(),
             Request::UplinkAllow { adapter } => self.uplink_allow(adapter),
             Request::UplinkForget { adapter } => self.uplink_forget(adapter),
             Request::MacvtapCreate { name, adapter, mac } => self
@@ -1441,7 +1451,7 @@ pub(crate) mod tests {
     #[test]
     fn nat_loads_the_whole_table_and_turns_forwarding_on() {
         let recorder = Recorder::default();
-        let (dir, service) = service(&recorder, vec![Action::Configure]);
+        let (dir, service) = service(&recorder, vec![Action::Configure, Action::Attach]);
         let state = dir.path().join("bridges.json");
         let service = service.with_state(&state);
         let create = |name: &str, address: Option<&str>| {
@@ -1480,6 +1490,10 @@ pub(crate) mod tests {
                 "nft -j list chains",
             ]
         );
+        let Reply::Ok { result: status } = service.handle(&USER, &Request::NatStatus) else {
+            panic!()
+        };
+        assert_eq!(status, json!({"blocked_by": []}));
         let table = recorder.inputs.lock().unwrap().last().cloned().unwrap();
         assert!(table.contains("ip saddr 10.8.0.0/24 oifname != \"vmcb-n\" masquerade"));
         assert!(table.contains("iifname \"vmcb-h\" drop"), "{table}");

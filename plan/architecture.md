@@ -906,6 +906,29 @@ library's current specs count as users: a snapshot whose spec names a deleted ne
 fails clearly when reverted and started. Launching an adapter on a shared NAT,
 host-only or bridged network is still refused as coming later (M2.6 to M2.8).
 
+### The default network and forwards on NAT networks (PERF.7)
+
+New VMs join a shared NAT network where one works, since taps get vhost-net and slirp
+can't (`engine::default_network`). `host.setup` makes it with the password it asks for
+anyway (`vmcraft-netd install --shared-nat BRIDGE ADDRESS`, after `plan` picks a name and
+a subnet nothing here uses), then `adopt` adds it to the user's networks and records it
+as `default_network` in the host settings. `ready` is asked by each `vm.create` without a
+`network`, by `network.list` (`default`, `default_problem`) and by `host.readiness`. It
+never asks for a password and falls back to the VM's own NAT, saying why in
+`network_note`, when the network or its bridge is missing, the helper is older than
+protocol 9 (`nat.status`: other firewalls' chains that drop forwarded traffic), the
+subnet overlaps a network the host is on, or the host has no DNS server a VM can reach.
+An isolated VM gets its own NAT unless a network is given, since VMs on the shared
+network reach each other. Imports and `vm.nic` keep the VM's own NAT. NAT networks' leases last 600 s and the
+host's DNS servers are read again every 10 s, so guests follow a computer that moves.
+
+Forwards on a NAT network (`engine::forwards`) are user-space relays in the process that
+runs the VM: no root and no firewall rules. `launcher` takes every host port before QEMU
+starts, so a taken one is named; the guest is looked up for each connection by its MAC,
+in vmcraft's DHCP leases, else the neighbour table, and only an address inside the
+network's subnet is used. `RunningVm` holds them, so they end with the VM. Moving an
+adapter between NAT kinds keeps its forwards.
+
 ### Private networks
 
 A private network needs no root: it is an Ethernet switch inside the vmcraft process
@@ -1398,7 +1421,8 @@ guest's saved state always meets the enlightenments it ran with.
 Networks (PERF.3): taps (host-only, NAT networks) and macvtaps (bridged) get
 `vhost=on` where this user can open `/dev/vhost-net` (`Host::vhost_net`, the `kvm`
 group), so the kernel moves their packets; the VM's own NAT (slirp) and private
-networks (stream sockets) are unchanged. One queue per adapter: a multiqueue tap must
+networks (stream sockets) are unchanged, which is why new VMs join a shared NAT network
+(PERF.7, below). One queue per adapter: a multiqueue tap must
 be made for its queue count, and measuring showed no clear gain yet.
 
 Memory (PERF.4): QEMU asks the kernel for transparent huge pages on guest memory

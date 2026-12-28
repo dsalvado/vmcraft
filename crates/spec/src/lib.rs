@@ -576,9 +576,12 @@ pub enum NetworkAttachment {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         forwards: Vec<PortForward>,
     },
-    /// A shared NAT network: as NAT, and the VMs on it see each other.
+    /// A shared NAT network: as NAT, and the VMs on it see each other. This computer
+    /// reaches the VM at its own address, and other computers through its port forwards.
     NatNetwork {
         network: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        forwards: Vec<PortForward>,
     },
     /// The VM appears on the host's own network, through the adapter the host's
     /// bridged network of this name uses.
@@ -600,12 +603,38 @@ impl NetworkAttachment {
     /// The named network, for the modes that use one.
     pub fn network(&self) -> Option<&str> {
         match self {
-            Self::NatNetwork { network }
+            Self::NatNetwork { network, .. }
             | Self::Bridged { network }
             | Self::HostOnly { network }
             | Self::Private { network } => Some(network),
             Self::Nat { .. } | Self::Disconnected {} => None,
         }
+    }
+
+    /// The adapter's port forwards; none in the modes that have none.
+    pub fn forwards(&self) -> &[PortForward] {
+        match self {
+            Self::Nat { forwards } | Self::NatNetwork { forwards, .. } => forwards,
+            _ => &[],
+        }
+    }
+
+    /// The adapter's port forwards to change, in the modes that have them: the VM's own
+    /// NAT and shared NAT networks.
+    pub fn forwards_mut(&mut self) -> Option<&mut Vec<PortForward>> {
+        match self {
+            Self::Nat { forwards } | Self::NatNetwork { forwards, .. } => Some(forwards),
+            _ => None,
+        }
+    }
+
+    /// This attachment with `before`'s port forwards, when both kinds have them.
+    #[must_use]
+    pub fn keeping_forwards(mut self, before: &Self) -> Self {
+        if let Some(forwards) = self.forwards_mut() {
+            *forwards = before.forwards().to_vec();
+        }
+        self
     }
 }
 

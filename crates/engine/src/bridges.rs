@@ -28,6 +28,7 @@ use std::io::Read;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use net::{Mode, Network, Networks, interfaces};
 use netd::{Client, ClientError, Request};
@@ -36,6 +37,7 @@ use spec::{NetworkAttachment, VmSpec};
 use switch::Dhcp;
 use switch::tap::TapDhcp;
 
+use crate::forwards::{Forwards, Guest};
 use crate::host::{self, Host};
 use crate::launcher::{AdapterDevices, LaunchError};
 use crate::switches::LEASE_SECONDS;
@@ -43,11 +45,15 @@ use crate::switches::LEASE_SECONDS;
 #[derive(Debug, Default)]
 pub struct Bridges {
     dhcp: HashMap<String, Running>,
+    /// When the NAT networks' DNS servers were last read ([`Bridges::refresh_dns`]).
+    dns_read: Option<Instant>,
 }
 
 #[derive(Debug)]
 struct Running {
     server: TapDhcp,
+    /// The DNS servers a NAT network's VMs are told; `None` on other networks.
+    dns: Option<Vec<Ipv4Addr>>,
     _lock: File,
 }
 
@@ -64,13 +70,23 @@ fn helper_problem(error: &ClientError) -> LaunchError {
     }
 }
 
+/// How long a lease on a NAT network lasts. Short, so VMs hear of the host's new DNS
+/// servers within half of it when the computer moves to another network.
+const NAT_LEASE_SECONDS: u32 = 600;
+/// How often the host's DNS servers are read again.
+const DNS_EVERY: Duration = Duration::from_secs(10);
+
 /// The first helper protocol that shares the host's connection (`nat.enable`).
 const NAT_PROTOCOL: u64 = 2;
 /// The first helper protocol with macvtaps (`macvtap.create`, `uplink.allow`).
 const MACVTAP_PROTOCOL: u64 = 3;
 
 /// Fails unless the helper speaks `protocol` or later.
-fn require_protocol(client: &mut Client, protocol: u64, what: &str) -> Result<(), LaunchError> {
+pub(crate) fn require_protocol(
+    client: &mut Client,
+    protocol: u64,
+    what: &str,
+) -> Result<(), LaunchError> {
     let hello = client
         .call(&Request::Hello)
         .map_err(|e| helper_problem(&e))?;
@@ -235,7 +251,7 @@ pub fn bridge_networks(spec: &VmSpec) -> BTreeMap<String, (Mode, Vec<String>)> {
     for nic in &spec.nics {
         let (network, mode) = match &nic.network {
             NetworkAttachment::HostOnly { network } => (network, Mode::HostOnly),
-            NetworkAttachment::NatNetwork { network } => (network, Mode::Nat),
+            NetworkAttachment::NatNetwork { network, .. } => (network, Mode::Nat),
             _ => continue,
         };
         networks
@@ -300,7 +316,7 @@ pub fn upstream_dns(resolv_conf: &str) -> Vec<Ipv4Addr> {
 
 /// The host's upstream DNS servers: systemd-resolved's list when it runs, otherwise
 /// `/etc/resolv.conf`.
-fn host_dns() -> Vec<Ipv4Addr> {
+pub(crate) fn host_dns() -> Vec<Ipv4Addr> {
     for path in ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"] {
         let mut text = String::new();
         let read = std::fs::File::open(path)
@@ -393,6 +409,9 @@ impl Bridges {
                 };
                 let result = client.call(&request).map_err(|e| helper_problem(&e))?;
                 warnings.extend(blocked_warning(&name, &result));
+            } else if nat && let Ok(status) = client.call(&Request::NatStatus) {
+                // A firewall set up since NAT was turned on. An older helper can't say.
+                warnings.extend(blocked_warning(&name, &status));
             }
             if network.dhcp && !self.dhcp.contains_key(&name) {
                 self.start_dhcp(host, network, &bridge, &mut client, &present, uid)?;
@@ -443,17 +462,21 @@ impl Bridges {
         // route. On a NAT network the host (the first address) routes, and the VMs use
         // the host's own DNS servers.
         let (router, dns) = if network.mode == Mode::Nat {
-            (Some(subnet.host()), host_dns())
+            (Some(subnet.host()), Some(host_dns()))
         } else {
-            (None, Vec::new())
+            (None, None)
         };
         let config = dhcp::Config::new(
             subnet.address(),
             subnet.prefix(),
             subnet.last_host(),
             router,
-            dns,
-            LEASE_SECONDS,
+            dns.clone().unwrap_or_default(),
+            if network.mode == Mode::Nat {
+                NAT_LEASE_SECONDS
+            } else {
+                LEASE_SECONDS
+            },
         )
         .map_err(|e| problem(format!("the network \"{name}\" can't have DHCP: {e}")))?
         .with_reserved(&[subnet.host()]);
@@ -469,6 +492,7 @@ impl Bridges {
             name.clone(),
             Running {
                 server,
+                dns,
                 _lock: lock,
             },
         );
@@ -479,6 +503,29 @@ impl Bridges {
     /// serves the network's current settings.
     pub fn stop(&mut self, name: &str) {
         self.dhcp.remove(name);
+    }
+
+    /// Reads the host's DNS servers again, now and then, and tells the NAT networks'
+    /// VMs when they changed (the computer joined another network or a VPN).
+    pub fn refresh_dns(&mut self) {
+        // Only NAT networks have DNS servers to keep up.
+        if !self.dhcp.values().any(|running| running.dns.is_some())
+            || self.dns_read.is_some_and(|at| at.elapsed() < DNS_EVERY)
+        {
+            return;
+        }
+        self.dns_read = Some(Instant::now());
+        let now = host_dns();
+        // None while the computer is between networks: the old ones may come back.
+        if now.is_empty() {
+            return;
+        }
+        for running in self.dhcp.values_mut() {
+            if running.dns.as_ref().is_some_and(|dns| *dns != now) {
+                running.server.set_dns(now.clone());
+                running.dns = Some(now.clone());
+            }
+        }
     }
 
     /// Stops every DHCP server.
@@ -495,6 +542,42 @@ impl Bridges {
     pub fn leases(&self, name: &str) -> Option<Vec<dhcp::LeaseRecord>> {
         self.dhcp.get(name).map(|running| running.server.leases())
     }
+}
+
+/// Takes the host ports of `spec`'s forwards on shared NAT networks and leads each to
+/// its adapter's guest ([`crate::forwards`]). Adapters on the VM's own NAT leave theirs
+/// to QEMU.
+pub fn forward_ports(host: &Host, spec: &VmSpec) -> Result<Forwards, LaunchError> {
+    let mut forwards = Forwards::default();
+    let wanted: Vec<(&spec::Nic, &str)> = spec
+        .nics
+        .iter()
+        .filter_map(|nic| match &nic.network {
+            NetworkAttachment::NatNetwork { network, forwards } if !forwards.is_empty() => {
+                Some((nic, network.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Ok(forwards);
+    }
+    let registry = Networks::load(&host.networks).map_err(|e| problem(e.to_string()))?;
+    for (nic, name) in wanted {
+        let subnet = registry
+            .get(name)
+            .and_then(|network| network.subnet)
+            .ok_or_else(|| problem(format!("the NAT network \"{name}\" has no subnet")))?;
+        for forward in nic.network.forwards() {
+            let guest = Guest {
+                mac: nic.mac.to_string(),
+                subnet,
+                leases: host.leases_path(name),
+            };
+            forwards.add(*forward, guest).map_err(problem)?;
+        }
+    }
+    Ok(forwards)
 }
 
 /// Removes network `name`'s bridge, which the helper would otherwise keep making at
