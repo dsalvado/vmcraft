@@ -71,6 +71,10 @@ overrides:
     suggests:
       - virtiofsd
 
+# A fixed build host: nfpm writes the machine's own name otherwise, so two builds differ.
+rpm:
+  buildhost: vmcraft-build
+
 # Only vmcraft's own folders and files: the system's folders (/usr, /usr/bin and the
 # like) belong to the distribution's own packages. package.sh puts one entry per staged
 # file in place of the line below, with the file's mode.
