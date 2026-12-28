@@ -41,6 +41,15 @@ const GENERALIZE_PARAMS: &[ParamSpec] = &[
     ),
 ];
 
+const GRAPHICS_3D_PARAMS: &[ParamSpec] = &[
+    BUNDLE,
+    ParamSpec::required(
+        "on",
+        ParamKind::Bool,
+        "Whether the guest's 3D graphics are drawn by this computer's GPU.",
+    ),
+];
+
 const MICROPHONE_PARAMS: &[ParamSpec] = &[
     BUNDLE,
     ParamSpec::required(
@@ -570,6 +579,15 @@ pub fn commands() -> Vec<Command> {
             params: DISPLAYS_PARAMS,
             enabled: super::network::when_changeable,
             implementation: Implementation::Ready(set_displays),
+        },
+        Command {
+            id: "vm.graphics-3d",
+            label: "3D Graphics",
+            description: "Turns 3D graphics on or off for the shut-down VM (Linux guests): the guest's OpenGL is drawn by this computer's GPU, and each finished frame is copied to the console. While on, the VM has one display, its memory can't be saved (no Suspend, no snapshots with memory) and the console doesn't share the clipboard. On a computer that can't, the VM runs without. Off unless turned on.",
+            shortcut: None,
+            params: GRAPHICS_3D_PARAMS,
+            enabled: super::network::when_changeable,
+            implementation: Implementation::Ready(set_graphics_3d),
         },
         Command {
             id: "vm.clipboard",
@@ -1105,6 +1123,7 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         displays: 1,
         tools_at_start: windows_virtio,
         virtio_gpu: false,
+        graphics_3d: false,
         virtio_at_next_start: false,
         autostart: None,
         shared_folders: Vec::new(),
@@ -1300,7 +1319,7 @@ fn info(engine: &mut Engine, params: &Params) -> Output {
             "input_device": bundle.spec().sound_input,
         },
         "usb_version": super::hardware::usb_word(bundle.spec().usb_version),
-        "display": display_report(bundle.spec()),
+        "display": display_report(&engine.host, bundle.spec()),
         "disk_sizes": disk_sizes(&bundle),
         "memory_guide": super::hardware::memory_guide(
             bundle.spec(),
@@ -1414,9 +1433,15 @@ fn disk_sizes(bundle: &Bundle) -> Value {
     Value::Object(sizes)
 }
 
-/// The VM's displays: how many it has, and whether it can have more than one.
-fn display_report(spec: &spec::VmSpec) -> Value {
+/// The VM's displays: how many it has, and whether it can have more than one; whether it
+/// has 3D graphics, whether its guest can, and why this computer can't, if so.
+fn display_report(host: &crate::host::Host, spec: &spec::VmSpec) -> Value {
     json!({
+        "graphics_3d": {
+            "on": crate::cmdline::uses_3d(spec),
+            "guest_can": crate::cmdline::can_have_3d(spec),
+            "why_not": host.graphics_3d.as_ref().err(),
+        },
         "heads": crate::cmdline::display_heads(spec),
         "multihead": crate::cmdline::multihead(spec),
         "max": spec::MAX_DISPLAYS,
@@ -1440,6 +1465,22 @@ fn set_displays(engine: &mut Engine, params: &Params) -> Output {
     spec.displays = count;
     bundle.save_spec(spec).map_err(CommandError::failed)?;
     Ok(json!({"displays": count}))
+}
+
+/// Turns the VM's 3D graphics on or off.
+fn set_graphics_3d(engine: &mut Engine, params: &Params) -> Output {
+    let (mut bundle, _) = open_repaired(engine, params)?;
+    let _lock = bundle.lock().map_err(CommandError::failed)?;
+    let on = params.flag("on").unwrap_or(false);
+    let mut spec = bundle.spec().clone();
+    if on && !crate::cmdline::can_have_3d(&spec) {
+        return Err(CommandError::Disabled(
+            "3D graphics need a Linux guest: other guests have no driver for them.".into(),
+        ));
+    }
+    spec.graphics_3d = on;
+    bundle.save_spec(spec).map_err(CommandError::failed)?;
+    Ok(json!({"graphics_3d": on}))
 }
 
 /// Gives the VM the host's microphone, or takes it away.

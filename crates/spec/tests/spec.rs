@@ -411,6 +411,16 @@ fn virtio_devices_replace_plain_ones_when_chosen() {
     assert!(!linux.has_plain_devices());
 }
 
+#[test]
+fn graphics_3d_are_written_only_when_on() {
+    let mut spec = VmSpec::from_json(V2_LINUX_SERVER).unwrap();
+    assert!(!spec.graphics_3d);
+    assert!(!spec.to_json().unwrap().contains("graphics_3d"));
+    spec.graphics_3d = true;
+    let back = VmSpec::from_json(&spec.to_json().unwrap()).unwrap();
+    assert_eq!(back, spec);
+}
+
 const V3_LINUX_WORKSTATION: &str = include_str!("data/v3-linux-workstation.json");
 
 #[test]

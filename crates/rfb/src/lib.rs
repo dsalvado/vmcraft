@@ -7,9 +7,11 @@
 //! client keeps the screen itself, as RGBA ([`Client::framebuffer`]), so a front end
 //! only copies the parts that changed.
 //!
-//! It asks for 32-bit true colour and the encodings Raw, CopyRect, Hextile and ZRLE,
-//! with the pointer-shape (`Cursor`) and `DesktopSize` pseudo-encodings and QEMU's
-//! extended key events, which carry keys by their place on the keyboard (QEMU key
+//! It asks for 32-bit true colour and the encodings Raw, CopyRect, Hextile and ZRLE. Raw
+//! comes first: over a socket on the same computer, compressing a frame and undoing it
+//! costs far more than moving it. The pseudo-encodings are the pointer shape
+//! (`Cursor`), `DesktopSize` and its extended form, with which the client can ask for a
+//! screen size ([`Client::request_size`]), and QEMU's extended key events, which carry keys by their place on the keyboard (QEMU key
 //! numbers, as the D-Bus console uses). Only the "None" security type is offered: the
 //! client is meant for QEMU's VNC on a private Unix socket, never the network.
 //!
@@ -43,15 +45,17 @@ const HEXTILE: i32 = 5;
 const ZRLE: i32 = 16;
 const CURSOR: i32 = -239;
 const DESKTOP_SIZE: i32 = -223;
+const EXTENDED_DESKTOP_SIZE: i32 = -308;
 const QEMU_EXTENDED_KEY: i32 = -258;
 
 /// What the client asks for, best first.
-const ENCODINGS: [i32; 7] = [
+const ENCODINGS: [i32; 8] = [
+    RAW,
     ZRLE,
     HEXTILE,
     COPY_RECT,
-    RAW,
     CURSOR,
+    EXTENDED_DESKTOP_SIZE,
     DESKTOP_SIZE,
     QEMU_EXTENDED_KEY,
 ];
@@ -115,6 +119,11 @@ pub enum Event {
     CutText(String),
     /// The server takes keys by their place on the keyboard.
     ExtendedKeys,
+    /// The server takes requests for a screen size ([`Client::request_size`]).
+    Resizable,
+    /// The server can't give the size asked for (its code, never 0): the display
+    /// device doesn't change its size, say.
+    SizeRefused(u32),
 }
 
 /// Where the handshake stands.
@@ -163,6 +172,7 @@ pub struct Client {
     in_cut_text: bool,
     zlib: Decompress,
     extended_keys: bool,
+    resizable: bool,
     failed: Option<RfbError>,
 }
 
@@ -267,6 +277,7 @@ impl Client {
             in_cut_text: false,
             zlib: Decompress::new(true),
             extended_keys: false,
+            resizable: false,
             failed: None,
         }
     }
@@ -341,6 +352,30 @@ impl Client {
             .extend_from_slice(&u16::from(down).to_be_bytes());
         self.output.extend_from_slice(&0_u32.to_be_bytes());
         self.output.extend_from_slice(&qnum.to_be_bytes());
+        true
+    }
+
+    /// Asks the server for a screen of `width` × `height`, as one display. QEMU passes it
+    /// to the guest, which may follow. Sent only once the server said it takes such
+    /// requests ([`Event::Resizable`]); `false` when it wasn't sent.
+    pub fn request_size(&mut self, width: u32, height: u32) -> bool {
+        let sides = (u16::try_from(width), u16::try_from(height));
+        let (Ok(w), Ok(h)) = sides else {
+            return false;
+        };
+        if !self.ready() || !self.resizable || image_bytes(width, height).is_none_or(|n| n == 0) {
+            return false;
+        }
+        let (w, h) = (w.to_be_bytes(), h.to_be_bytes());
+        self.output.extend_from_slice(&[251, 0]);
+        self.output.extend_from_slice(&w);
+        self.output.extend_from_slice(&h);
+        // One screen, id 0, at the top left, no flags.
+        self.output.extend_from_slice(&[1, 0]);
+        self.output.extend_from_slice(&[0; 8]);
+        self.output.extend_from_slice(&w);
+        self.output.extend_from_slice(&h);
+        self.output.extend_from_slice(&[0; 4]);
         true
     }
 
@@ -704,6 +739,33 @@ impl Client {
                 self.done_rect(left);
                 Some(header)
             }
+            EXTENDED_DESKTOP_SIZE => {
+                let (Some(screens), Some(_)) = (r.u8(), r.bytes(3)) else {
+                    return Ok(None);
+                };
+                if r.bytes(usize::from(screens) * 16).is_none() {
+                    return Ok(None);
+                }
+                if !self.resizable {
+                    self.resizable = true;
+                    self.events.push(Event::Resizable);
+                }
+                // `x` says who asked (1: this client) and `y` the answer: 0 done, 4 the
+                // request passed on (QEMU's), anything else a refusal.
+                if rect.x == 1 && rect.y != 0 {
+                    if rect.y != 4 {
+                        self.events.push(Event::SizeRefused(rect.y));
+                    }
+                } else if (rect.width, rect.height) != (self.width, self.height) {
+                    self.resize(rect.width, rect.height)?;
+                    self.events.push(Event::Resized {
+                        width: self.width,
+                        height: self.height,
+                    });
+                }
+                self.done_rect(left);
+                Some(r.at)
+            }
             QEMU_EXTENDED_KEY => {
                 if !self.extended_keys {
                     self.extended_keys = true;
@@ -779,14 +841,30 @@ impl Client {
                     self.done_rect(left);
                     return Ok(Some(0));
                 }
-                let mut r = Reader::new(data);
-                let Some(bytes) = r.bytes(rect.width as usize * 4) else {
+                // As many whole rows as have come, straight into the screen.
+                let row_bytes = rect.width as usize * 4;
+                let rows = (data.len() / row_bytes).min((rect.height - row) as usize);
+                if rows == 0 {
                     return Ok(None);
-                };
-                let line: Vec<u8> = bytes.as_chunks::<4>().0.iter().flat_map(rgba).collect();
-                self.put_row(rect.x, rect.y + row, &line);
-                self.rect = Some(InRect::Raw { rect, row: row + 1 });
-                Ok(Some(r.at))
+                }
+                for (y, line) in (rect.y + row..).zip(data.chunks_exact(row_bytes).take(rows)) {
+                    let at = self.offset(rect.x, y);
+                    if let Some(target) = self.fb.get_mut(at..at + row_bytes) {
+                        for (to, from) in target
+                            .as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(line.as_chunks::<4>().0)
+                        {
+                            *to = rgba(from);
+                        }
+                    }
+                }
+                self.rect = Some(InRect::Raw {
+                    rect,
+                    row: row + rows as u32,
+                });
+                Ok(Some(rows * row_bytes))
             }
             InRect::Hextile { rect, tile, bg, fg } => {
                 let across = rect.width.div_ceil(16);

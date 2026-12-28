@@ -570,6 +570,10 @@ fn launch(
         |saved| saved.hyperv,
     );
     let layout = saved.map_or(cmdline::DEVICE_LAYOUT, |saved| saved.layout);
+    // A host that can't draw 3D runs the VM with the plain display, saying why in its log.
+    let graphics = (cmdline::uses_3d(spec) && !incoming).then(|| host.graphics_3d.clone());
+    let render_node = graphics.clone().and_then(Result::ok);
+    let dbus_display = host.dbus_display && render_node.is_none();
     let args = cmdline::qemu_args(&Launch {
         spec,
         disk_chains,
@@ -601,7 +605,8 @@ fn launch(
             .collect(),
         switch_dir: host.switch_dir(),
         qemu_version: host.qemu_version,
-        dbus_display: host.dbus_display,
+        dbus_display,
+        render_node,
         vdagent: host.vdagent,
         monitor_objects: host.monitor_objects,
         vhost_net: host.vhost_net,
@@ -635,6 +640,20 @@ fn launch(
             accel,
         },
     );
+
+    match &graphics {
+        Some(Ok(node)) => vm_log.write(
+            log::Level::Info,
+            crate::vm_log::Source::Vmcraft,
+            &format!("3D graphics on this computer's GPU ({})", node.display()),
+        ),
+        Some(Err(why)) => vm_log.write(
+            log::Level::Warn,
+            crate::vm_log::Source::Vmcraft,
+            &format!("no 3D graphics: {why}"),
+        ),
+        None => {}
+    }
 
     let qemu_log = runtime_dir.join("qemu.log");
     let log = File::create(&qemu_log).map_err(|e| io(&qemu_log, &e))?;
@@ -744,7 +763,7 @@ fn launch(
         disk_nodes,
         networks: named_networks(spec),
         connect_forwards: Vec::new(),
-        dbus_display: host.dbus_display,
+        dbus_display,
         log: vm_log,
         root: bundle.root().to_path_buf(),
         _lock: lock,

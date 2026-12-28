@@ -737,6 +737,7 @@ pub fn spec_of(
         displays: 1,
         tools_at_start,
         virtio_gpu: false,
+        graphics_3d: false,
         virtio_at_next_start: false,
         autostart: None,
         shared_folders: Vec::new(),

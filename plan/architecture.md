@@ -1704,8 +1704,9 @@ QEMU is treated as hostile (`console::frame`):
 
 Only plain 2D messages are used. The listener offers no optional interfaces, so QEMU
 never sends shared-memory frames (a file QEMU shrank under the mapping would crash the
-viewer with SIGBUS). It never sends GPU buffers either (QEMU runs without GL; importing
-them would need `unsafe`); any that arrive are closed and counted.
+viewer with SIGBUS). It never sends GPU buffers either (its D-Bus display runs without
+GL; importing them would need `unsafe`); any that arrive are closed and counted. VMs
+with 3D graphics use another path (see "3D graphics" below).
 
 The D-Bus side is vmcraft's fork of `qemu-display` 0.2.1 (MIT) in
 `third_party/qemu-display`, outside the workspace's lints and layers. USB redirection,
@@ -1838,6 +1839,27 @@ the browser). Each view keeps its own capture, retry and resize-to-window; closi
 window hides that head until Open Console is chosen again, and Ctrl+Alt+Enter in one
 makes that window alone full screen. VNC shows the first head only.
 
+### 3D graphics
+
+`VmSpec::graphics_3d` (GL.1, off unless turned on with `vm.graphics-3d` or Settings ›
+Hardware › Display, Linux guests only) gives the guest OpenGL drawn by the host's GPU.
+QEMU runs with virtio-vga-gl and `-display egl-headless,rendernode=…`: virglrenderer
+draws on the GPU inside QEMU, and QEMU copies each finished frame into ordinary memory,
+which its VNC server sends the console over the private socket. The D-Bus display can't do
+this: with GL it hands out only DMA-BUFs, and QEMU takes one `-display`.
+
+`Host::graphics_3d` holds the render node (the first in `/dev/dri` the user can open), or
+why there is none. The spec records intent only: a host that can't draws the plain
+display, says why in the VM's log, and shows it as a compatibility row (off, not a
+block). While on: one display, no clipboard sharing in the console, and no Suspend or
+snapshots with memory (`snapshot::memory_blocker`; QEMU refuses to migrate virgl).
+
+Each frame is copied from the GPU (`glReadPixels`, whole frames), compared and copied by
+QEMU's VNC server, sent, turned into RGBA by `rfb`, copied into the `Screen`, and made a
+texture. QEMU's VNC server looks for changes every 30 ms, so the console shows at most
+about 33 frames a second. `bench graphics` measures what this costs. The way past both
+limits is importing DMA-BUFs, which needs `unsafe`.
+
 ### VNC fallback
 
 Every VM also runs QEMU's VNC server (M3.10), on `vnc.sock` in its runtime folder
@@ -1853,8 +1875,9 @@ The `rfb` crate (low layer, `wasm = true`, so the web build can use it) is a VNC
 without I/O, written from RFC 6143: `Client::feed` takes the server's bytes in pieces of
 any size, `take_output` gives what to send, `take_events` what happened (ready,
 resized, damage, pointer shape, bell, cut text). It speaks RFB 3.3, 3.7 and 3.8 with
-security None only, and asks for 32-bit true colour and ZRLE, Hextile, CopyRect and
-Raw, with the Cursor and DesktopSize pseudo-encodings and QEMU's extended key events
+security None only, and asks for 32-bit true colour and Raw first (on one
+computer, compressing costs more than moving), then ZRLE, Hextile and CopyRect, with the
+Cursor, DesktopSize and ExtendedDesktopSize pseudo-encodings and QEMU's extended key events
 (keys by QEMU key number, as the D-Bus console sends them). It keeps the screen as RGBA
 and asks for the next incremental update after each one. The server is hostile: sizes
 are checked before anything is allocated (16,384 a side, 2^25 pixels, pointer shapes
@@ -1872,9 +1895,10 @@ pointer shape hides the pointer), one writes input. Keys go as extended key even
 buttons as VNC's mask (wheel bits 3 and 4; the side buttons have no bit and are
 counted as refused); absolute positions are clamped to the screen and remembered, so the
 pointer shape is drawn where it was sent, since VNC never says where the pointer is.
-Relative motion, room and clipboard requests have no VNC counterpart here:
-`Screen::absolute` is `true`, `resizes` and `clipboard` are `false`, so the window
-doesn't ask the guest to resize and says the display doesn't share its clipboard.
+A room goes out as VNC's SetDesktopSize once QEMU has said it takes one, and QEMU passes
+it to the guest (GL.1); `resizes` turns `false` when it can't. Relative motion and
+clipboard requests have no VNC counterpart here: `Screen::absolute` is `true` and
+`clipboard` is `false`, so the window says the display doesn't share its clipboard.
 Dropping the console shuts the socket down and joins both threads.
 
 Other VNC viewers of the user's can open the same socket (Remmina's VNC plugin takes a

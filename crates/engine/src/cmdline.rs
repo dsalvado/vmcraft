@@ -83,6 +83,9 @@ pub struct Launch<'a> {
     /// Whether QEMU has its D-Bus display ([`crate::host::Host::dbus_display`]): the
     /// console connects to it. Without it the VM runs headless with the same devices.
     pub dbus_display: bool,
+    /// The host GPU's render node that draws this VM's 3D graphics ([`uses_3d`]); `None`
+    /// gives it the plain display.
+    pub render_node: Option<PathBuf>,
     /// Whether QEMU has its clipboard agent ([`crate::host::Host::vdagent`]): without
     /// it the VM runs without clipboard sharing.
     pub vdagent: bool,
@@ -388,12 +391,15 @@ pub fn qemu_args(launch: &Launch<'_>) -> Result<Vec<OsString>, CmdlineError> {
     args.push("-msg");
     args.push("timestamp=on");
     // The console reaches the display over D-Bus, through a socket vmcraft hands QEMU
-    // over QMP (`add_client`), so QEMU opens no window and joins no bus.
+    // over QMP (`add_client`), so QEMU opens no window and joins no bus. With 3D
+    // graphics QEMU draws on the host's GPU without a window and copies each finished
+    // frame out, for its VNC server: its D-Bus display would hand out GPU buffers,
+    // which take `unsafe` code to read.
     args.push("-display");
-    args.push(if launch.dbus_display {
-        "dbus,p2p=yes"
-    } else {
-        "none"
+    args.push(match &launch.render_node {
+        Some(node) => format!("egl-headless,rendernode={}", escape(utf8(node)?)),
+        None if launch.dbus_display => "dbus,p2p=yes".into(),
+        None => "none".into(),
     });
     // Every viewer shares the screen: none can ask the others to be disconnected.
     args.push("-vnc");
@@ -758,10 +764,22 @@ pub fn multihead(spec: &VmSpec) -> bool {
     )
 }
 
+/// Whether the guest can have 3D graphics: Linux guests, whose Mesa has virtio-gpu's
+/// OpenGL driver (virgl). Windows has no such driver.
+pub fn can_have_3d(spec: &VmSpec) -> bool {
+    spec.guest.family == GuestFamily::Linux
+}
+
+/// Whether the VM is set to have 3D graphics.
+pub fn uses_3d(spec: &VmSpec) -> bool {
+    spec.graphics_3d && can_have_3d(spec)
+}
+
 /// The displays (heads) the VM gets: what the spec asks where the device can have
-/// several, else one.
+/// several, else one. One with 3D graphics: the console then reads QEMU's VNC server,
+/// which shows the first only.
 pub fn display_heads(spec: &VmSpec) -> u8 {
-    if multihead(spec) {
+    if multihead(spec) && !uses_3d(spec) {
         spec.displays.clamp(1, spec::MAX_DISPLAYS)
     } else {
         1
@@ -776,6 +794,9 @@ pub fn display_heads(spec: &VmSpec) -> u8 {
 /// USB tablet gives absolute pointing, so the guest's pointer follows the host's; Arm
 /// gets a USB keyboard too, having no PS/2.
 ///
+/// With 3D graphics it is the virtio display's GL twin (virtio-vga-gl), whose guest
+/// driver sends OpenGL to the host's GPU.
+///
 /// A VM with several displays gets them as virtio-gpu heads (`max_outputs`), each a
 /// console of QEMU's display, and a tablet for each head past the first bound to it
 /// (`display`, `head`): QEMU sends a head's pointer positions to its own tablet, so the
@@ -784,6 +805,8 @@ pub fn display_heads(spec: &VmSpec) -> u8 {
 fn display(args: &mut Args, launch: &Launch<'_>) {
     let spec = launch.spec;
     let device = match (spec.arch, &spec.guest.family) {
+        (Arch::Aarch64, _) if launch.render_node.is_some() => "virtio-gpu-gl-pci",
+        (Arch::X86_64, _) if launch.render_node.is_some() => "virtio-vga-gl",
         (Arch::Aarch64, _) => "virtio-gpu-pci",
         (Arch::X86_64, GuestFamily::Linux | GuestFamily::Bsd) => "virtio-vga",
         (Arch::X86_64, _) if spec.virtio_gpu => "virtio-vga",
@@ -1441,6 +1464,7 @@ mod tests {
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
+            render_node: None,
             vdagent: true,
             monitor_objects: false,
             vhost_net: false,
@@ -2167,6 +2191,48 @@ mod tests {
     }
 
     #[test]
+    fn graphics_3d_are_drawn_on_the_render_node_without_a_window() {
+        let spec = spec_with(|v| {
+            v["guest"]["family"] = json!("linux");
+            v["graphics_3d"] = json!(true);
+            v["displays"] = json!(3);
+        });
+        assert!(uses_3d(&spec));
+        assert_eq!(display_heads(&spec), 1);
+        let fw = firmware(true);
+        let shown = |node: Option<&str>| {
+            let mut launch = launch_for(&spec, &fw);
+            launch.render_node = node.map(PathBuf::from);
+            let args: Vec<String> = qemu_args(&launch)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect();
+            let gpu = json_values(&args, "-device")
+                .into_iter()
+                .find(|d| d["id"] == DISPLAY_DEVICE)
+                .unwrap();
+            assert!(gpu.get("max_outputs").is_none());
+            (
+                values(&args, "-display").join(" "),
+                gpu["driver"].as_str().unwrap().to_owned(),
+            )
+        };
+        assert_eq!(
+            shown(Some("/dev/dri/renderD128")),
+            (
+                "egl-headless,rendernode=/dev/dri/renderD128".into(),
+                "virtio-vga-gl".into()
+            )
+        );
+        // A host that can't draw them: the plain display.
+        assert_eq!(shown(None), ("dbus,p2p=yes".into(), "virtio-vga".into()));
+        // Windows has no driver for them, whatever its spec says.
+        let windows = spec_with(|v| v["graphics_3d"] = json!(true));
+        assert!(!uses_3d(&windows));
+    }
+
+    #[test]
     fn several_displays_are_virtio_gpu_heads_each_with_its_own_tablet() {
         let devices = |family: &str, displays: u8| {
             let mut spec = spec_with(|v| v["guest"]["family"] = json!(family));
@@ -2427,6 +2493,7 @@ mod tests {
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
+            render_node: None,
             vdagent: true,
             monitor_objects: false,
             vhost_net: false,
@@ -2531,6 +2598,7 @@ mod tests {
             switch_dir: "/run/vm,1/networks".into(),
             qemu_version: Some((8, 2)),
             dbus_display: true,
+            render_node: None,
             vdagent: true,
             monitor_objects: false,
             vhost_net: false,

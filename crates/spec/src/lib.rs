@@ -106,6 +106,11 @@ pub struct VmSpec {
     /// drivers are in. Written only when set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub virtio_gpu: bool,
+    /// 3D graphics: the guest's OpenGL is drawn by the host's GPU (virtio-gpu with
+    /// virgl). Intent only: a host that can't runs the VM with the plain display. Linux
+    /// guests only, whose Mesa has the driver. Written only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub graphics_3d: bool,
     /// The user chose virtio devices ([`VmSpec::switch_to_virtio`]); the next fresh start
     /// (not a resume, whose saved state needs the devices it was saved with) switches
     /// them and clears this. Written only when set.

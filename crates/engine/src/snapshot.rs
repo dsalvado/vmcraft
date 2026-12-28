@@ -350,6 +350,12 @@ pub fn memory_blocker(spec: &VmSpec, qemu_version: Option<(u32, u32)>) -> Option
             "This VM has shared folders. Their state (the files the guest has open) is kept by virtiofsd, outside the VM, so it can't be saved with the VM's memory. Shut the VM down instead, or remove its shared folders.".into(),
         );
     }
+    // The guest's OpenGL state is in the host's GPU driver ("virgl is not yet migratable").
+    if crate::cmdline::uses_3d(spec) {
+        return Some(
+            "3D graphics are on. The guest's 3D state is kept by this computer's GPU driver, so it can't be saved with the VM's memory. Shut the VM down instead, or turn 3D graphics off in its settings.".into(),
+        );
+    }
     // Devices passed through from the host whose drivers can't save their state block
     // this too ("Can't be suspended: <device> can't save its state"); the spec has no
     // passthrough devices yet.

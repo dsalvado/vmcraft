@@ -1029,7 +1029,8 @@ fn displays_are_set_where_the_display_device_has_heads() {
     let info = registry.run(&mut engine, "vm.info", &arguments).unwrap();
     assert_eq!(
         info["display"],
-        json!({"heads": 1, "multihead": true, "max": 4})
+        json!({"heads": 1, "multihead": true, "max": 4,
+            "graphics_3d": {"on": false, "guest_can": true, "why_not": "QEMU isn't installed."}})
     );
     let three = args(json!({"bundle": linux.to_str().unwrap(), "count": 3}));
     assert_eq!(
@@ -1066,8 +1067,45 @@ fn displays_are_set_where_the_display_device_has_heads() {
         .unwrap();
     assert_eq!(
         info["display"],
-        json!({"heads": 1, "multihead": false, "max": 4})
+        json!({"heads": 1, "multihead": false, "max": 4,
+            "graphics_3d": {"on": false, "guest_can": false, "why_not": "QEMU isn't installed."}})
     );
+}
+
+#[test]
+fn graphics_3d_are_for_linux_guests_and_stop_memory_from_being_saved() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = offline_engine(&dir);
+    let linux = create(&registry, &mut engine, &dir, json!({"name": "Linux"}));
+    let on = args(json!({"bundle": linux.to_str().unwrap(), "on": true}));
+    assert_eq!(
+        registry.run(&mut engine, "vm.graphics-3d", &on).unwrap(),
+        json!({"graphics_3d": true})
+    );
+    let blocker = || {
+        engine::snapshot::memory_blocker(
+            bundle::Bundle::open(&linux).unwrap().spec(),
+            Some((11, 2)),
+        )
+    };
+    assert!(blocker().unwrap().contains("3D graphics"));
+    let off = args(json!({"bundle": linux.to_str().unwrap(), "on": false}));
+    registry.run(&mut engine, "vm.graphics-3d", &off).unwrap();
+    assert!(blocker().is_none_or(|why| !why.contains("3D")));
+
+    let windows = create(
+        &registry,
+        &mut engine,
+        &dir,
+        json!({"name": "Windows", "guest": "windows"}),
+    );
+    let on = args(json!({"bundle": windows.to_str().unwrap(), "on": true}));
+    let refused = registry
+        .run(&mut engine, "vm.graphics-3d", &on)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("Linux guest"), "{refused}");
 }
 
 #[test]

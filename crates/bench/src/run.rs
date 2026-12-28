@@ -20,14 +20,14 @@ use serde_json::{Map, Value, json};
 pub const GUEST_SCRIPT: &str = include_str!("guest.py");
 /// The disc's volume label.
 const LABEL: &str = "VMCBENCH";
-const USER: &str = "bench";
+pub(crate) const USER: &str = "bench";
 /// How long the guest gets to show its login prompt, and the script to finish.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(1200);
 /// How long QEMU's CPU use is measured with the guest idle.
 const IDLE: Duration = Duration::from_secs(30);
 /// Linux's clock ticks per second in `/proc` (`USER_HZ`), fixed for user space.
-const USER_HZ: f64 = 100.0;
+pub(crate) const USER_HZ: f64 = 100.0;
 /// What the boot loader prints on the serial port first (GRUB's menu, or its
 /// "Welcome" line): the firmware is done.
 const LOADER_MARKS: [&str; 3] = ["GNU GRUB", "Welcome to GRUB", "Booting `"];
@@ -264,7 +264,7 @@ impl Lab {
 
     /// Starts the VM, measuring the start and the boot's parts, and logs in on its
     /// serial console.
-    fn boot(
+    pub(crate) fn boot(
         &mut self,
         vm: &Path,
         results: &mut Map<String, Value>,
@@ -435,7 +435,7 @@ pub(crate) fn round1(value: f64) -> f64 {
 }
 
 /// User and system CPU time of process `pid` and all its threads, in clock ticks.
-fn cpu_ticks(pid: u32) -> Result<u64, String> {
+pub(crate) fn cpu_ticks(pid: u32) -> Result<u64, String> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|e| e.to_string())?;
     // The name in parentheses may hold spaces: the fields after it are counted.
     let rest = text.rsplit_once(") ").map(|(_, rest)| rest).unwrap_or("");
@@ -594,7 +594,11 @@ fn write(serial: &mut UnixStream, text: &str) -> Result<(), String> {
 }
 
 /// Runs `line` in the guest's shell and waits for it to end; returns what it printed.
-fn command(serial: &mut UnixStream, line: &str, timeout: Duration) -> Result<String, String> {
+pub(crate) fn command(
+    serial: &mut UnixStream,
+    line: &str,
+    timeout: Duration,
+) -> Result<String, String> {
     // The marker is printed by arithmetic, so the echoed command line never matches it.
     write(serial, &format!("{line}; echo VMC-$((40+2))-DONE\r"))?;
     let mut seen = Vec::new();

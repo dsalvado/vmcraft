@@ -103,6 +103,14 @@ guest OS, power, snapshots, shared folders, guest tools, isolation and more. Set
 keeps your changes until you choose OK or Cancel. Most hardware changes need the VM to
 be shut down.
 
+### 3D graphics (Linux guests)
+
+**VM › Settings › Hardware › Display** has a **3D graphics** checkbox for Linux guests:
+the guest's OpenGL is then drawn by this computer's GPU. It is new and off unless you turn
+it on. While it is on, the VM has one display, can't be suspended or have snapshots with
+memory, and doesn't share the clipboard, and its screen shows about 30 frames a second at
+most. If the checkbox is greyed out, the reason is under it.
+
 ### Guest tools
 
 Install the guest tools from **VM › Install Guest Tools**. With the tools in, vmcraft
