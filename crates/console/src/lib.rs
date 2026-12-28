@@ -26,8 +26,9 @@
 //!
 //! Where QEMU has no D-Bus display, [`Console::connect_vnc`] reads its VNC server
 //! instead (on a socket in the VM's private runtime folder), through the `rfb` crate,
-//! into the same [`Screen`] and from the same [`Input`]. VNC gives no clipboard here and
-//! can't ask the guest to change its size.
+//! into the same [`Screen`] and from the same [`Input`]. VNC gives no clipboard here.
+//! VMs with 3D graphics use it too: QEMU then draws on the host's GPU and copies each
+//! finished frame out, which its D-Bus display can't do.
 
 pub mod frame;
 

@@ -13,6 +13,10 @@
 //!   <name>] [--evaluation] [--virtio-win <ISO>]`: the polish bar's Windows checks
 //!   (M9.7): an unattended install to a desktop with the guest tools, then a cold boot
 //!   to a desktop, in a throwaway VM; to `<folder>/windows-<time>.json`.
+//! - `bench graphics --image <cloud image> --out <folder>`: 3D graphics in a Linux guest,
+//!   off and on, and what copying the frames to the console costs; to
+//!   `<folder>/graphics-<time>.json`. Needs a GPU, and an image whose kernel has
+//!   virtio-gpu (Debian's "generic", Ubuntu's server image).
 //! - `bench compare <before.json> <after.json> [--again <run.json>] [--threshold 3]`: a
 //!   Markdown report of every measurement, marking drops (median worse by more than the
 //!   threshold, ranges apart, above a floor for small values). With `--again`, a second
@@ -23,6 +27,7 @@
 //! - `bench script`: prints `guest.py`.
 
 mod compare;
+mod graphics;
 mod run;
 mod serve;
 mod typing;
@@ -42,7 +47,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: bench run --image <cloud image> --out <folder> [--repeat <n>] [--host-only] [--trace]\n       bench windows --iso <Windows ISO> --os <catalog id> --out <folder> [--edition <name>] [--evaluation] [--virtio-win <ISO>]\n       bench compare <before.json> <after.json> [--again <run.json>] [--threshold <percent>]\n       bench serve [<address:port>]\n       bench script";
+const USAGE: &str = "usage: bench run --image <cloud image> --out <folder> [--repeat <n>] [--host-only] [--trace]\n       bench windows --iso <Windows ISO> --os <catalog id> --out <folder> [--edition <name>] [--evaluation] [--virtio-win <ISO>]\n       bench graphics --image <cloud image> --out <folder>\n       bench compare <before.json> <after.json> [--again <run.json>] [--threshold <percent>]\n       bench serve [<address:port>]\n       bench script";
 
 fn go(args: &[String]) -> Result<(), String> {
     let (command, rest) = args.split_first().ok_or(USAGE)?;
@@ -78,6 +83,24 @@ fn go(args: &[String]) -> Result<(), String> {
                 trace,
             };
             let file = run::run(&options)?;
+            println!("{}", file.display());
+            Ok(())
+        }
+        "graphics" => {
+            let mut image = None;
+            let mut out = None;
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--image" => image = words.next().map(PathBuf::from),
+                    "--out" => out = words.next().map(PathBuf::from),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            let file = graphics::run(&graphics::Options {
+                image: image.ok_or(USAGE)?,
+                out: out.ok_or(USAGE)?,
+            })?;
             println!("{}", file.display());
             Ok(())
         }

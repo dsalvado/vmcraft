@@ -29,6 +29,9 @@ pub struct Host {
     /// Debian and Ubuntu it comes in `qemu-system-modules-opengl`; without it VMs run
     /// headless.
     pub dbus_display: bool,
+    /// The render node of the GPU that draws VMs' 3D graphics ([`find_graphics_3d`]), or
+    /// why this computer can't.
+    pub graphics_3d: Result<PathBuf, String>,
     /// Whether QEMU has its clipboard agent (the `qemu-vdagent` chardev, built only
     /// with spice-protocol's headers): without it VMs run without clipboard sharing.
     pub vdagent: bool,
@@ -155,6 +158,13 @@ impl Host {
             machine_versions: machines.0,
             deprecated_machines: machines.1,
             dbus_display: qemu_x86_64.as_deref().is_some_and(has_dbus_display),
+            graphics_3d: find_graphics_3d(
+                qemu_x86_64
+                    .as_deref()
+                    .zip(devices.as_deref())
+                    .is_some_and(|(program, devices)| has_graphics_3d(program, devices)),
+                Path::new("/dev/dri"),
+            ),
             vdagent: qemu_x86_64.as_deref().is_some_and(has_vdagent),
             monitor_objects: qemu_x86_64.as_deref().is_some_and(has_monitor_objects),
             usb_host: devices.as_deref().is_some_and(lists_usb_host),
@@ -261,6 +271,7 @@ impl Host {
             machine_versions: Vec::new(),
             deprecated_machines: Vec::new(),
             dbus_display: false,
+            graphics_3d: Err("QEMU isn't installed.".into()),
             vdagent: false,
             monitor_objects: false,
             usb_host: false,
@@ -763,6 +774,58 @@ pub fn has_dbus_display(program: &Path) -> bool {
         .is_ok_and(|output| lists_dbus_display(&String::from_utf8_lossy(&output.stdout)))
 }
 
+/// Whether `program`, whose `-device help` is `devices`, can draw guests' OpenGL on the
+/// host's GPU: the virtio display with GL, and a GL display without a window. On Debian
+/// and Ubuntu both come in `qemu-system-modules-opengl`.
+fn has_graphics_3d(program: &Path, devices: &str) -> bool {
+    lists_gl_device(devices)
+        && Command::new(program)
+            .args(["-display", "help"])
+            .output()
+            .is_ok_and(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .any(|line| line.trim() == "egl-headless")
+            })
+}
+
+/// Whether `-device help`'s text lists the virtio display with GL.
+pub fn lists_gl_device(text: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim_start().starts_with("name \"virtio-vga-gl\""))
+}
+
+/// The first render node in `folder` (`/dev/dri`) this user can open, for 3D graphics:
+/// a GPU's drawing side, without its screens. Else why there is none.
+pub fn find_graphics_3d(qemu_can: bool, folder: &Path) -> Result<PathBuf, String> {
+    if !qemu_can {
+        return Err("This computer's QEMU has no 3D graphics (on Ubuntu and Debian they come in the package qemu-system-modules-opengl).".into());
+    }
+    let mut nodes: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("renderD"))
+        .map(|entry| entry.path())
+        .collect();
+    nodes.sort();
+    if nodes.is_empty() {
+        return Err("This computer has no GPU that vmcraft can draw with.".into());
+    }
+    nodes
+        .into_iter()
+        .find(|node| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(node)
+                .is_ok()
+        })
+        .ok_or_else(|| {
+            "Your account isn't allowed to use this computer's GPU: add it to the render group, then sign in again.".into()
+        })
+}
+
 /// Where QEMU plays the guests' sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Audio {
@@ -1039,6 +1102,29 @@ mod tests {
         );
         assert_eq!(parse_huge_pages("always madvise never"), None);
         assert_eq!(parse_huge_pages("[$(rm)]"), None);
+    }
+
+    #[test]
+    fn finds_a_render_node_for_3d_graphics_or_says_why_not() {
+        assert!(lists_gl_device(
+            "Display devices:\nname \"virtio-vga\", bus PCI\nname \"virtio-vga-gl\", bus PCI\n"
+        ));
+        assert!(!lists_gl_device(
+            "Display devices:\nname \"virtio-vga\", bus PCI\n"
+        ));
+        let dir = tempfile::TempDir::new().unwrap();
+        let why = find_graphics_3d(false, dir.path()).unwrap_err();
+        assert!(why.contains("QEMU"), "{why}");
+        std::fs::write(dir.path().join("card0"), "").unwrap();
+        let why = find_graphics_3d(true, dir.path()).unwrap_err();
+        assert!(why.contains("no GPU"), "{why}");
+        // A folder can't be opened for writing, whoever asks.
+        std::fs::create_dir(dir.path().join("renderD128")).unwrap();
+        let why = find_graphics_3d(true, dir.path()).unwrap_err();
+        assert!(why.contains("render group"), "{why}");
+        let second = dir.path().join("renderD129");
+        std::fs::write(&second, "").unwrap();
+        assert_eq!(find_graphics_3d(true, dir.path()), Ok(second));
     }
 
     #[test]

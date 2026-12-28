@@ -198,6 +198,22 @@ fn the_firmware_shows_on_the_console() {
 #[test]
 #[ignore = "needs QEMU; run with --ignored"]
 fn without_a_dbus_display_the_firmware_shows_over_vnc() {
+    firmware_over_vnc(false);
+}
+
+#[test]
+#[ignore = "needs QEMU with GL and a GPU; run with --ignored"]
+fn with_3d_graphics_the_firmware_shows_over_vnc() {
+    if let Err(why) = Host::detect().graphics_3d {
+        eprintln!("{why} Skipped");
+        return;
+    }
+    firmware_over_vnc(true);
+}
+
+/// A VM's firmware on the console over VNC: QEMU without its D-Bus display, or with the
+/// host's GPU drawing.
+fn firmware_over_vnc(graphics_3d: bool) {
     let dir = TempDir::new().unwrap();
     let mut value: Value = serde_json::from_str(SPEC).unwrap();
     value["memory_mib"] = json!(256);
@@ -207,14 +223,16 @@ fn without_a_dbus_display_the_firmware_shows_over_vnc() {
     value["firmware"] = json!({"type": "bios"});
     value["tpm"] = json!(false);
     value["guest"] = json!({"family": "linux"});
+    value["graphics_3d"] = json!(graphics_3d);
     let spec = VmSpec::from_json(&value.to_string()).unwrap();
     let mut host = Host::detect();
     host.runtime_root = dir.path().join("run");
     host.library = dir.path().join("library.json");
     host.networks = dir.path().join("networks.json");
-    host.dbus_display = false;
+    host.dbus_display = graphics_3d && host.dbus_display;
     let bundle = Bundle::create(&dir.path().join("Vnc.vmcraft"), spec).unwrap();
     let vm = launcher::start(&bundle, &host).unwrap();
+    assert!(!vm.has_display(), "the console is told to use VNC");
     let console = Console::connect_vnc(vm.open_vnc().unwrap(), || {}).unwrap();
 
     let started = Instant::now();
@@ -270,8 +288,22 @@ fn without_a_dbus_display_the_firmware_shows_over_vnc() {
         assert_eq!(screen.input_errors, 0, "{:?}", screen.last_input_error);
         assert_eq!(screen.pointer.map(|p| (p.x, p.y)), Some((20, 30)));
         assert_eq!(screen.absolute, Some(true));
-        assert_eq!(screen.resizes, Some(false));
     });
+    // The window's size goes to the guest over VNC too.
+    console.resize(console::Room {
+        width: 1024,
+        height: 768,
+        width_mm: 270,
+        height_mm: 203,
+    });
+    let started = Instant::now();
+    while console.with_screen(|screen| screen.resizes) != Some(true) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the size isn't taken"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     vm.power_off().unwrap();
     let started = Instant::now();
     while console.with_screen(|screen| screen.closed.is_none()) {

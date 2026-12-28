@@ -122,6 +122,23 @@ fn what_a_qemu_build_lacks_turns_off_instead_of_blocking() {
 }
 
 #[test]
+fn a_host_that_cant_draw_3d_runs_the_vm_without() {
+    let spec = spec_with(|v| {
+        v["guest"]["family"] = json!("linux");
+        v["graphics_3d"] = json!(true);
+    });
+    let mut host = full_host();
+    host.graphics_3d = Err("No GPU.".into());
+    let rows = check(&host, &spec, None, &Facts::default());
+    let graphics = row(&rows, "3D graphics");
+    assert_eq!(graphics.state, State::Off);
+    assert!(graphics.detail.starts_with("No GPU."), "{graphics:?}");
+    host.graphics_3d = Ok("/dev/dri/renderD128".into());
+    let rows = check(&host, &spec, None, &Facts::default());
+    assert_eq!(row(&rows, "3D graphics").state, State::Ok);
+}
+
+#[test]
 fn saved_memory_from_a_newer_qemu_is_named() {
     let mut host = full_host();
     host.qemu_version = Some((8, 2));

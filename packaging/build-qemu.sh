@@ -10,9 +10,10 @@
 # ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev liburing-dev
 # libcap-ng-dev libseccomp-dev flex bison libpipewire-0.3-dev libgbm-dev
 # libepoxy-dev libzstd-dev libgnutls28-dev libspice-protocol-dev libusb-1.0-0-dev
-# libpng-dev libnuma-dev gnupg curl xz-utils. libusb gives QEMU its usb-host device
+# libpng-dev libnuma-dev libvirglrenderer-dev gnupg curl xz-utils. libusb gives QEMU its usb-host device
 # (host USB passthrough); libpng its PNG screenshots (Capture Screen); libnuma its
-# NUMA binding (an isolated VM's memory kept on its cores' node).
+# NUMA binding (an isolated VM's memory kept on its cores' node); virglrenderer the
+# guests' 3D graphics, drawn on the host's GPU.
 # gnutls gives qemu-img disk encryption; spice-protocol's headers (only headers: no
 # SPICE server is built) give the clipboard agent, qemu-vdagent. configure stops when
 # either is missing, so the build matches what distributions ship.
@@ -46,7 +47,8 @@ cd build
 "../qemu-$version/configure" --prefix="$prefix" --target-list=x86_64-softmmu \
     --enable-kvm --enable-slirp --enable-linux-io-uring --enable-seccomp \
     --enable-cap-ng --enable-pipewire --enable-vnc --enable-dbus-display \
-    --enable-gnutls --enable-spice-protocol --enable-libusb --enable-png --enable-numa --disable-spice \
+    --enable-gnutls --enable-spice-protocol --enable-libusb --enable-png --enable-numa \
+    --enable-opengl --enable-virglrenderer --disable-spice \
     --enable-tools --disable-docs --disable-werror >configure.log
 make -j"$(nproc)" >make.log
 make install >install.log

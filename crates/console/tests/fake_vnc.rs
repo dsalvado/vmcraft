@@ -40,10 +40,10 @@ fn serve_hello(server: &mut UnixStream, width: u16, height: u16) {
     hello.extend_from_slice(&4_u32.to_be_bytes());
     hello.extend_from_slice(b"fake");
     server.write_all(&hello).unwrap();
-    // SetPixelFormat (20), SetEncodings (4 + 7 × 4), FramebufferUpdateRequest (10).
-    let mut setup = [0; 20 + 32 + 10];
+    // SetPixelFormat (20), SetEncodings (4 + 8 × 4), FramebufferUpdateRequest (10).
+    let mut setup = [0; 20 + 36 + 10];
     server.read_exact(&mut setup).unwrap();
-    assert_eq!(setup[52], 3, "a full update is asked for");
+    assert_eq!(setup[56], 3, "a full update is asked for");
 }
 
 fn rect(x: u16, y: u16, w: u16, h: u16, encoding: i32) -> Vec<u8> {
@@ -92,7 +92,7 @@ fn the_screen_comes_in_and_input_goes_out_as_vnc() {
         assert_eq!((screen.frame.width, screen.frame.height), (8, 4));
         assert_eq!(&screen.frame.rgba[4 * 10..4 * 11], &[255, 0, 0, 255]);
         assert_eq!(screen.absolute, Some(true));
-        assert_eq!(screen.resizes, Some(false));
+        assert_eq!(screen.resizes, None, "not asked yet");
         assert_eq!(screen.clipboard, Some(false));
         assert!(screen.take_changed().is_some());
     });
@@ -147,6 +147,54 @@ fn the_screen_comes_in_and_input_goes_out_as_vnc() {
     let closed = console.with_screen(|screen| screen.closed.clone()).unwrap();
     assert!(closed.contains("message type 99"), "{closed}");
     drop(console);
+}
+
+#[test]
+fn a_size_asked_for_goes_out_once_the_server_takes_it() {
+    let (stream, mut server) = UnixStream::pair().unwrap();
+    let serving = std::thread::spawn(move || {
+        serve_hello(&mut server, 8, 4);
+        server
+    });
+    let console = Console::connect_vnc(stream, || {}).unwrap();
+    let mut server = serving.join().unwrap();
+    let room = |width, height| console::Room {
+        width,
+        height,
+        width_mm: 0,
+        height_mm: 0,
+    };
+    // Too early: the server hasn't said it takes sizes.
+    console.resize(room(16, 9));
+    wait_for(&console, "the size kept for later", |screen| {
+        screen.resizes == Some(false)
+    });
+    // ExtendedDesktopSize, one screen: now it does.
+    let mut update = vec![0, 0, 0, 1];
+    update.extend_from_slice(&rect(0, 0, 8, 4, -308));
+    update.extend_from_slice(&[1, 0, 0, 0]);
+    update.extend_from_slice(&[0; 16]);
+    server.write_all(&update).unwrap();
+    let mut sent = [0; 10 + 24];
+    server.read_exact(&mut sent).unwrap();
+    assert_eq!(sent[0], 3, "the next update");
+    assert_eq!(
+        sent[10..],
+        [
+            251, 0, 0, 16, 0, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 9, 0, 0, 0, 0
+        ]
+    );
+    wait_for(&console, "the size asked for", |screen| {
+        screen.resizes == Some(true)
+    });
+    // The server's refusal (x 1: this client asked; y 3: it can't).
+    let mut update = vec![0, 0, 0, 1];
+    update.extend_from_slice(&rect(1, 3, 8, 4, -308));
+    update.extend_from_slice(&[0, 0, 0, 0]);
+    server.write_all(&update).unwrap();
+    wait_for(&console, "the refusal", |screen| {
+        screen.resizes == Some(false)
+    });
 }
 
 #[test]

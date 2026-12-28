@@ -15,7 +15,7 @@ done yet, so no row that needs one is marked met.
 | Drag a file into the VM | Works both guests | Settings › Options › Drag and drop is built (UI.8) | Not checked in a guest desktop |
 | Mouse | No capture needed; no lag visible in a 60 fps cursor test | Console input to frame: 23 ms on the D-Bus display, 4 ms on VNC (20 keys at a text console, M9.7) | The cursor test with a guest desktop not run |
 | Desktop frame rate (2D, Windows 11, window dragging) | At least 90% of VMware | Not measured | Waiting for the VMware run and a Windows 11 ISO |
-| Linux guest 3D (glmark2 or vkmark) | Runs; score recorded | Not measured (the v1.0 viewer is 2D) | Not run |
+| Linux guest 3D (glmark2 or vkmark) | Runs; score recorded | OpenGL through virgl works in a prototype (GL.1), off by default; tried with a software renderer only | `bench graphics` on a computer with a GPU |
 | Windows guest 3D | Not a v1.0 target | Not measured | Not a target |
 | Errors | Every error in the test pass has a mapped, plain message | None unmapped in the real tests on QEMU 11.2 and 8.2, nor in `bench run` (M9.7) | Met for the tests that run here |
 | First run on a fresh distribution | Ready to create a VM in under 5 minutes, including fixes | 116.5 s on a fresh Ubuntu 24.04 cloud image (2 processors, nested KVM): 83 s installing the deb with the packages it recommends, 2 s for the fixes vmcraft named (the `kvm` group, Install System Components, the background service, signing out and in); the first VM ran 0.4 s later | Met on the command line (`CHECKS=first-run packaging/linux/test-install.sh`); the window's Set Up screen runs the same commands, not timed apart |

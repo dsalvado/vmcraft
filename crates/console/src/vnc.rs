@@ -19,7 +19,10 @@ use crate::listener::{Console, Notify, Request, START_TIMEOUT, lock};
 use crate::{Button, ConsoleError, Input, Pointer, Screen};
 
 /// What the reading thread takes from the socket at once.
-const READ_SIZE: usize = 1 << 16;
+///
+/// Frames come uncompressed, so a full one is megabytes; the socket's buffer gives what
+/// it has each time.
+const READ_SIZE: usize = 1 << 20;
 
 fn lock_client(client: &Mutex<VncState>) -> MutexGuard<'_, VncState> {
     client.lock().unwrap_or_else(PoisonError::into_inner)
@@ -34,6 +37,8 @@ struct VncState {
     at: (u32, u32),
     /// Whether the guest's pointer shape is empty (hidden).
     hidden: bool,
+    /// The screen size asked for before the server said it takes such requests.
+    room: Option<(u32, u32)>,
 }
 
 impl Console {
@@ -50,7 +55,7 @@ impl Console {
 
         let screen = Arc::new(Mutex::new(Screen {
             absolute: Some(true),
-            resizes: Some(false),
+            resizes: None,
             clipboard: Some(false),
             ..Screen::default()
         }));
@@ -60,6 +65,7 @@ impl Console {
             buttons: 0,
             at: (0, 0),
             hidden: false,
+            room: None,
         }));
         apply(&state, &screen);
         let (inputs, inputs_rx) = channel::unbounded();
@@ -139,8 +145,14 @@ fn read(stream: &UnixStream, state: &Mutex<VncState>, screen: &Mutex<Screen>, no
                     break e.to_string();
                 }
                 drop(session);
-                apply(state, screen);
-                notify();
+                if apply(state, screen) {
+                    notify();
+                }
+                // A size asked for early goes out once the server takes it.
+                let late = lock_client(state).client.take_output();
+                if let Err(e) = stream.write_all(&late) {
+                    break e.to_string();
+                }
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => break e.to_string(),
@@ -150,10 +162,14 @@ fn read(stream: &UnixStream, state: &Mutex<VncState>, screen: &Mutex<Screen>, no
     notify();
 }
 
-/// Copies what the client's events say changed into the screen.
-fn apply(state: &Mutex<VncState>, screen: &Mutex<Screen>) {
+/// Copies what the client's events say changed into the screen; `false` when nothing
+/// did (part of a frame came).
+fn apply(state: &Mutex<VncState>, screen: &Mutex<Screen>) -> bool {
     let mut session = lock_client(state);
     let events = session.client.take_events();
+    if events.is_empty() {
+        return false;
+    }
     let mut screen = lock(screen);
     for event in events {
         match event {
@@ -181,10 +197,17 @@ fn apply(state: &Mutex<VncState>, screen: &Mutex<Screen>) {
                     pointer.visible = !session.hidden;
                 }
             }
+            rfb::Event::Resizable => {
+                if let Some((width, height)) = session.room.take() {
+                    screen.resizes = Some(session.client.request_size(width, height));
+                }
+            }
+            rfb::Event::SizeRefused(_) => screen.resizes = Some(false),
             // The clipboard isn't shared over VNC, and the bell has nowhere to ring.
             rfb::Event::Bell | rfb::Event::CutText(_) | rfb::Event::ExtendedKeys => {}
         }
     }
+    true
 }
 
 /// Copies `rect` of the client's screen into the console's.
@@ -239,9 +262,25 @@ fn write(
 ) {
     let mut stream = stream;
     while let Some(request) = futures::executor::block_on(inputs.next()) {
-        let Request::Input(input) = request else {
-            // Room and clipboard requests have no VNC counterpart here.
-            continue;
+        let input = match request {
+            Request::Input(input) => input,
+            Request::Resize(room) => {
+                let mut session = lock_client(state);
+                let asked = session.client.request_size(room.width, room.height);
+                if !asked {
+                    session.room = Some((room.width, room.height));
+                }
+                let sent = stream.write_all(&session.client.take_output());
+                drop(session);
+                lock(screen).resizes = Some(asked);
+                if sent.is_err() {
+                    break;
+                }
+                notify();
+                continue;
+            }
+            // Clipboard requests have no VNC counterpart here.
+            _ => continue,
         };
         let mut session = lock_client(state);
         let refused = match input {

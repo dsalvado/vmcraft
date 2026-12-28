@@ -95,7 +95,7 @@ pub struct SoundRow {
 }
 
 /// The VM's displays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayRow {
     /// How many it has.
     pub heads: u8,
@@ -103,6 +103,11 @@ pub struct DisplayRow {
     pub multihead: bool,
     /// The most it can have.
     pub max: u8,
+    /// Whether its guest can have 3D graphics, and whether it has them.
+    pub can_3d: bool,
+    pub on_3d: bool,
+    /// Why this computer can't draw them, if it can't.
+    pub why_no_3d: Option<String>,
 }
 
 /// Whether the VM starts with this computer, and how.
@@ -268,6 +273,8 @@ pub struct NetworkSettings {
     pub microphone_wanted: bool,
     /// The VM's displays, as `vm.info` reports them.
     pub display: Option<DisplayRow>,
+    /// The 3D graphics checkbox.
+    pub graphics_3d_wanted: bool,
     /// The displays picked.
     pub displays_wanted: u8,
     /// The new forward's fields.
@@ -721,10 +728,16 @@ impl NetworkSettings {
                     .and_then(|n| u8::try_from(n).ok())
             };
             let max = number("max")?.clamp(1, 16);
+            let graphics = |key: &str| display.get("graphics_3d")?.get(key);
             Some(DisplayRow {
                 heads: number("heads")?.clamp(1, max),
                 multihead: display.get("multihead")?.as_bool()?,
                 max,
+                can_3d: graphics("guest_can").and_then(Value::as_bool) == Some(true),
+                on_3d: graphics("on").and_then(Value::as_bool) == Some(true),
+                why_no_3d: graphics("why_not")
+                    .and_then(Value::as_str)
+                    .map(|why| why.chars().take(MAX_TEXT).collect()),
             })
         });
         let spec = info.get("spec").cloned().unwrap_or(Value::Null);
@@ -815,7 +828,8 @@ impl NetworkSettings {
             share_name: String::new(),
             share_read_only: false,
             usb_rules: usb_rules(&spec),
-            displays_wanted: display.map_or(1, |d| d.heads),
+            displays_wanted: display.as_ref().map_or(1, |d| d.heads),
+            graphics_3d_wanted: display.as_ref().is_some_and(|d| d.on_3d),
             display,
             microphone_wanted: sound.as_ref().is_some_and(|s| s.microphone),
             sound,
@@ -1852,15 +1866,42 @@ impl NetworkSettings {
         ))
     }
 
-    /// The Display section: how many displays the VM has; what the choice asks, when it
-    /// changed.
+    /// Turns the VM's 3D graphics on or off, as the checkbox says.
+    pub fn set_graphics_3d(&self) -> Result<Outcome, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        Ok(run(
+            "vm.graphics-3d",
+            json!({"bundle": self.target.bundle, "on": self.graphics_3d_wanted}),
+        ))
+    }
+
+    /// The Display section: 3D graphics and how many displays the VM has; what the
+    /// choice asks, when it changed.
     fn display_section(
         &mut self,
         ui: &mut Ui,
         changeable: bool,
     ) -> Option<Result<Outcome, String>> {
-        let display = self.display?;
+        let display = self.display.clone()?;
         look::section(ui, "Display");
+        if display.can_3d {
+            let before = self.graphics_3d_wanted;
+            craft::ui::choice::Checkbox::new(Bind::bound(&mut self.graphics_3d_wanted))
+                .label("3D graphics")
+                // On a computer that can't, they can still be turned off.
+                .enabled(changeable && (display.why_no_3d.is_none() || display.on_3d))
+                .show(ui);
+            let words = display.why_no_3d.clone().unwrap_or_else(|| "The guest's OpenGL is drawn by this computer's GPU. While on, the VM has one display, can't be suspended or have snapshots with memory, and doesn't share the clipboard.".into());
+            Text::new(words).shade(Shade::Faint).show(ui);
+            if self.graphics_3d_wanted != before {
+                return Some(self.set_graphics_3d());
+            }
+            if display.on_3d {
+                return None;
+            }
+        }
         if !display.multihead {
             Text::new("This VM has one display: Windows and other guests use the standard VGA until vmcraft's guest tools install virtio-gpu drivers.")
                 .shade(Shade::Faint)
@@ -2535,7 +2576,10 @@ mod tests {
             Some(DisplayRow {
                 heads: 2,
                 multihead: true,
-                max: 4
+                max: 4,
+                can_3d: false,
+                on_3d: false,
+                why_no_3d: None,
             })
         );
         assert_eq!(dialog.displays_wanted, 2);
@@ -2557,6 +2601,32 @@ mod tests {
             None,
         );
         assert_eq!(dialog.display, None, "a max that isn't a byte is refused");
+    }
+
+    #[test]
+    fn graphics_3d_are_asked_for_and_why_not_is_said() {
+        let mut info = info();
+        info["display"] = json!({"heads": 1, "multihead": true, "max": 4,
+            "graphics_3d": {"on": false, "guest_can": true, "why_not": "No GPU."}});
+        let mut dialog = NetworkSettings::new(
+            target(false),
+            Ok(info),
+            Ok(networks()),
+            Ok(helper(true)),
+            None,
+        );
+        let display = dialog.display.clone().unwrap();
+        assert!(display.can_3d && !display.on_3d);
+        assert_eq!(display.why_no_3d.as_deref(), Some("No GPU."));
+        assert!(!dialog.graphics_3d_wanted);
+        dialog.graphics_3d_wanted = true;
+        let Ok(Outcome::Run { id, arguments }) = dialog.set_graphics_3d() else {
+            panic!("no command");
+        };
+        assert_eq!(
+            (id.as_str(), &arguments["on"]),
+            ("vm.graphics-3d", &json!(true))
+        );
     }
 
     #[test]

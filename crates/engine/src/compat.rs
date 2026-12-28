@@ -99,6 +99,16 @@ pub fn check(host: &Host, spec: &VmSpec, networks: Option<&Networks>, facts: &Fa
             )
         });
     }
+    if cmdline::uses_3d(spec) {
+        rows.push(match &host.graphics_3d {
+            Ok(_) => Row::new("3D graphics", State::Ok, "Drawn by this computer's GPU."),
+            Err(why) => Row::new(
+                "3D graphics",
+                State::Off,
+                format!("{why} The VM runs without them."),
+            ),
+        });
+    }
     if !spec.usb.is_empty() {
         rows.push(if host.usb_host {
             Row::new("USB devices", State::Ok, "This QEMU passes host USB devices through.")

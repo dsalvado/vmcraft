@@ -703,13 +703,10 @@ impl ConsoleView {
             let size = [screen.frame.width, screen.frame.height];
             let picture = if screen.surface != surface || whole {
                 (size[0] > 0 && size[1] > 0)
-                    .then(|| Picture::Whole(size, screen.frame.rgba.clone()))
+                    .then(|| Picture::Whole(size, color_image(size, &screen.frame.rgba)))
             } else {
                 changed.and_then(|rect| {
-                    screen
-                        .frame
-                        .region(rect)
-                        .map(|rgba| Picture::Part(rect, rgba))
+                    region_image(&screen.frame, rect).map(|image| Picture::Part(rect, image))
                 })
             };
             let pointer = screen
@@ -745,8 +742,7 @@ impl ConsoleView {
             });
         }
         match picture {
-            Some(Picture::Whole(size, rgba)) => {
-                let image = color_image(size, &rgba);
+            Some(Picture::Whole(size, image)) => {
                 match &mut self.texture {
                     Some(texture) => texture.set(image, TextureOptions::LINEAR),
                     None => {
@@ -760,9 +756,8 @@ impl ConsoleView {
                 self.surface = surface;
                 self.size = size;
             }
-            Some(Picture::Part(rect, rgba)) if size == self.size => {
+            Some(Picture::Part(rect, image)) if size == self.size => {
                 if let Some(texture) = &mut self.texture {
-                    let image = color_image([rect.width, rect.height], &rgba);
                     let at = [rect.x, rect.y].map(|n| usize::try_from(n).unwrap_or(0));
                     texture.set_partial(at, image, TextureOptions::LINEAR);
                 }
@@ -888,9 +883,9 @@ impl ConsoleView {
 #[cfg(target_os = "linux")]
 enum Picture {
     /// A new surface, or the first picture.
-    Whole([u32; 2], Vec<u8>),
+    Whole([u32; 2], ColorImage),
     /// A changed rectangle of the current one.
-    Part(console::frame::Rect, Vec<u8>),
+    Part(console::frame::Rect, ColorImage),
 }
 
 /// Which of QEMU's displays the console reads.
@@ -944,6 +939,30 @@ fn color_image(size: [u32; 2], rgba: &[u8]) -> ColorImage {
     ColorImage::new([width, height], pixels)
 }
 
+/// The part `rect` of `frame` as an opaque image, straight from the frame (moving
+/// pictures come here many times a second); `None` when it isn't wholly inside.
+#[cfg(target_os = "linux")]
+fn region_image(frame: &console::frame::Frame, rect: console::frame::Rect) -> Option<ColorImage> {
+    let fits = rect.x.checked_add(rect.width)? <= frame.width
+        && rect.y.checked_add(rect.height)? <= frame.height;
+    if !fits || rect.width == 0 || rect.height == 0 {
+        return None;
+    }
+    let [x, y, width, height, across] = [rect.x, rect.y, rect.width, rect.height, frame.width]
+        .map(|n| usize::try_from(n).unwrap_or(0));
+    let mut pixels = Vec::with_capacity(width.checked_mul(height)?);
+    for row in frame.rgba.chunks_exact(across * 4).skip(y).take(height) {
+        let line = row.get(x * 4..(x + width) * 4)?;
+        pixels.extend(
+            line.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|[r, g, b, _]| Color32::from_rgb(*r, *g, *b)),
+        );
+    }
+    (pixels.len() == width * height).then(|| ColorImage::new([width, height], pixels))
+}
+
 fn full_uv() -> Rect {
     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
 }
@@ -972,6 +991,32 @@ fn color_image_alpha(size: [u32; 2], rgba: &[u8]) -> ColorImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_changed_part_comes_straight_from_the_frame() {
+        let frame = console::frame::Frame {
+            width: 3,
+            height: 2,
+            rgba: (0..24).collect(),
+        };
+        let rect = |x, y, width, height| console::frame::Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let part = region_image(&frame, rect(1, 0, 2, 2)).unwrap();
+        assert_eq!(part.size, [2, 2]);
+        let reds: Vec<u8> = part.pixels.iter().map(|p| p.r()).collect();
+        assert_eq!(reds, [4, 8, 16, 20]);
+        assert!(
+            region_image(&frame, rect(2, 0, 2, 1)).is_none(),
+            "past the side"
+        );
+        assert!(region_image(&frame, rect(u32::MAX, 0, 2, 1)).is_none());
+        assert!(region_image(&frame, rect(0, 0, 0, 1)).is_none());
+    }
 
     #[test]
     fn fit_keeps_the_shape_and_fills_one_side() {

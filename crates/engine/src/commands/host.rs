@@ -333,6 +333,7 @@ fn info(engine: &mut Engine, _params: &Params) -> Output {
             "shared_memory": crate::host::huge_pages(std::path::Path::new("/sys/kernel/mm/transparent_hugepage/shmem_enabled")),
         },
         "dbus_display": host.dbus_display,
+        "graphics_3d": host.graphics_3d.is_ok(),
         "audio": host.audio.as_str(),
         "firmware": host.firmware.iter().map(|f| json!({
             "name": f.name,

@@ -65,8 +65,9 @@ fn the_handshake_asks_for_true_colour_and_the_encodings_it_reads() {
     assert_eq!(rest[0], 0, "SetPixelFormat");
     assert_eq!(&rest[4..8], &[32, 24, 0, 1]);
     let rest = &rest[20..];
-    assert_eq!(&rest[..4], &[2, 0, 0, 7], "SetEncodings, seven of them");
-    let rest = &rest[4 + 7 * 4..];
+    assert_eq!(&rest[..4], &[2, 0, 0, 8], "SetEncodings, eight of them");
+    assert_eq!(rest[4..8], RAW.to_be_bytes(), "uncompressed first");
+    let rest = &rest[4 + 8 * 4..];
     assert_eq!(rest, &[3, 0, 0, 0, 0, 0, 2, 128, 1, 224], "a full update");
     assert_eq!(
         client.take_events(),
@@ -105,6 +106,65 @@ fn older_servers_and_refusals_are_handled() {
         client.feed(b"HTTP/1.1 200").unwrap_err(),
         RfbError::NotVnc(_)
     ));
+}
+
+#[test]
+fn raw_rows_split_anywhere_are_drawn_whole() {
+    let pixels: Vec<[u8; 3]> = (0..12_u8).map(|n| [n, n + 100, 200 - n]).collect();
+    let mut raw = header(1, 1, 3, 4, RAW);
+    for [r, g, b] in &pixels {
+        raw.extend_from_slice(&px(*r, *g, *b));
+    }
+    let bytes = update(&[raw]);
+    for size in 1..bytes.len() {
+        let mut client = ready(5, 6);
+        for piece in bytes.chunks(size) {
+            client.feed(piece).unwrap();
+        }
+        for (n, [r, g, b]) in (0_u32..).zip(&pixels) {
+            assert_eq!(
+                pixel_at(&client, 1 + n % 3, 1 + n / 3),
+                [*r, *g, *b, 255],
+                "pixel {n} in pieces of {size}"
+            );
+        }
+        assert_eq!(pixel_at(&client, 0, 1), [0, 0, 0, 255], "outside it");
+        assert_eq!(pixel_at(&client, 4, 4), [0, 0, 0, 255], "outside it");
+        assert_eq!(client.take_events().len(), 1);
+    }
+}
+
+#[test]
+fn a_size_is_asked_for_and_followed() {
+    let mut client = ready(8, 4);
+    assert!(!client.request_size(16, 9), "the server hasn't offered it");
+    let extended = |x, y, w, h| {
+        let mut rect = header(x, y, w, h, EXTENDED_DESKTOP_SIZE);
+        rect.extend_from_slice(&[1, 0, 0, 0]);
+        rect.extend_from_slice(&[0; 16]);
+        update(&[rect])
+    };
+    client.feed(&extended(0, 0, 8, 4)).unwrap();
+    assert_eq!(client.take_events(), [Event::Resizable]);
+    client.take_output();
+    assert!(client.request_size(16, 9));
+    assert_eq!(client.take_output().len(), 24);
+    assert!(!client.request_size(0, 9), "nothing to show");
+    assert!(!client.request_size(70_000, 9), "past the protocol");
+    // QEMU passes it on, then the guest follows.
+    client.feed(&extended(1, 4, 8, 4)).unwrap();
+    assert_eq!(client.take_events(), []);
+    client.feed(&extended(0, 0, 16, 9)).unwrap();
+    assert_eq!(
+        client.take_events(),
+        [Event::Resized {
+            width: 16,
+            height: 9
+        }]
+    );
+    client.feed(&extended(1, 3, 16, 9)).unwrap();
+    assert_eq!(client.take_events(), [Event::SizeRefused(3)]);
+    assert!(client.feed(&extended(0, 0, u16::MAX, u16::MAX)).is_err());
 }
 
 #[test]

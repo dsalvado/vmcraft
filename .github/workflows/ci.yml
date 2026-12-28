@@ -59,7 +59,7 @@ jobs:
           key: qemu-${{ matrix.qemu }}-${{ hashFiles('packaging/build-qemu.sh') }}
       - if: matrix.qemu != 'system' && steps.qemu-cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get install -y --no-install-recommends python3-venv ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev liburing-dev libcap-ng-dev libseccomp-dev flex bison libpipewire-0.3-dev libgbm-dev libepoxy-dev libzstd-dev libgnutls28-dev libspice-protocol-dev libusb-1.0-0-dev libpng-dev libnuma-dev gnupg xz-utils
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev liburing-dev libcap-ng-dev libseccomp-dev flex bison libpipewire-0.3-dev libgbm-dev libepoxy-dev libzstd-dev libgnutls28-dev libspice-protocol-dev libusb-1.0-0-dev libpng-dev libnuma-dev libvirglrenderer-dev gnupg xz-utils
           packaging/build-qemu.sh "${{ matrix.qemu }}" "$RUNNER_TEMP/qemu-${{ matrix.qemu }}"
       - if: matrix.qemu != 'system'
         run: |
