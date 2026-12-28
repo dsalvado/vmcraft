@@ -366,6 +366,9 @@ pub struct NewVmForm {
     /// The shared NAT network new VMs join when none is chosen, once `network.list`
     /// answered; none when they get their own NAT.
     pub default_network: Option<String>,
+    /// Whether the user picked the NAT network (or the VM's own NAT) themselves, so the
+    /// default no longer changes it.
+    pub network_picked: bool,
     /// This computer's logical processors (0 when unknown) and memory.
     pub threads: u64,
     pub host_memory_mib: Option<u64>,
@@ -645,6 +648,7 @@ impl NewVmForm {
             networks: None,
             networks_error: None,
             default_network: None,
+            network_picked: false,
             threads: info
                 .get("threads")
                 .and_then(Value::as_u64)
@@ -1014,6 +1018,19 @@ impl NewVmForm {
                 "nat" => "NAT",
                 _ => name,
             })
+    }
+
+    /// Sets the NAT network a new VM gets unless the user picked one: the shared network,
+    /// or the VM's own NAT when it is isolated, since VMs on the shared network can reach
+    /// each other.
+    pub fn settle_network(&mut self) {
+        if self.network_kind == "nat" && !self.network_picked {
+            self.network = if self.isolated() {
+                String::new()
+            } else {
+                self.default_network.clone().unwrap_or_default()
+            };
+        }
     }
 
     /// What `vm.create`'s `network` gets; none leaves the choice to it.
@@ -1419,9 +1436,7 @@ impl NewVmForm {
                             .map(|t| t.chars().take(64).collect())
                     };
                     self.default_network = text(&listed, "default");
-                    if self.network_kind == "nat" && self.network.is_empty() {
-                        self.network = self.default_network.clone().unwrap_or_default();
-                    }
+                    self.settle_network();
                     self.networks = Some(
                         listed
                             .get("networks")

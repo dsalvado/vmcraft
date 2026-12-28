@@ -918,7 +918,8 @@ never asks for a password and falls back to the VM's own NAT, saying why in
 `network_note`, when the network or its bridge is missing, the helper is older than
 protocol 9 (`nat.status`: other firewalls' chains that drop forwarded traffic), the
 subnet overlaps a network the host is on, or the host has no DNS server a VM can reach.
-Imports and `vm.nic` keep the VM's own NAT. NAT networks' leases last 600 s and the
+An isolated VM gets its own NAT unless a network is given, since VMs on the shared
+network reach each other. Imports and `vm.nic` keep the VM's own NAT. NAT networks' leases last 600 s and the
 host's DNS servers are read again every 10 s, so guests follow a computer that moves.
 
 Forwards on a NAT network (`engine::forwards`) are user-space relays in the process that

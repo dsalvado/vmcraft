@@ -370,6 +370,28 @@ fn new_vms_join_the_shared_network_and_forwards_reach_them() {
         );
     }
 
+    // An isolated VM keeps its own NAT, unless a network is given.
+    let mut isolated = |name: &str, network: Option<&str>| {
+        let mut arguments = json!({
+            "name": name, "folder": folder, "disk-gib": 0,
+            "isolation": "isolated", "partial": true, "cpus": 1, "memory-mib": 512,
+        });
+        if let Some(network) = network {
+            arguments["network"] = json!(network);
+        }
+        let made = run("vm.create", arguments);
+        let bundle = Bundle::open(Path::new(made["bundle"].as_str().unwrap())).unwrap();
+        let joined = bundle.spec().nics[0].network.network().map(str::to_owned);
+        (joined, made)
+    };
+    let (joined, made) = isolated("Apart", None);
+    assert_eq!(joined, None);
+    let note = made["network_note"].as_str().unwrap();
+    assert!(note.contains("It is isolated"), "{note}");
+    let (joined, made) = isolated("Chosen", Some(&network.name));
+    assert_eq!(joined.as_deref(), Some(network.name.as_str()));
+    assert!(made.get("network_note").is_none(), "{made}");
+
     // Another firewall drops forwarded traffic: the next VM gets its own NAT.
     command("nft", &["add", "table", "ip", "filter"]);
     let drops = "{ type filter hook forward priority 0; policy drop; }";

@@ -20,6 +20,10 @@ works on Linux hosts only.
 - **Later**: shut the VM down and open **VM › Settings › Options › Resource
   isolation**.
 
+A VM made Isolated starts on its [own NAT](networks.md#when-new-vms-get-their-own-nat), so
+other VMs can't reach it over the network. Making an existing VM Isolated doesn't change
+its network: choose **NAT** under **Connected to** in Settings for the same.
+
 The VM page's **Isolation** line shows which one a VM is.
 
 ## What an isolated VM gets

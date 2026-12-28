@@ -197,7 +197,7 @@ const CREATE_PARAMS: &[ParamSpec] = &[
     ParamSpec::optional(
         "network",
         ParamKind::Text { max_len: 64 },
-        "What the VM's network adapter connects to: nat (its own NAT), disconnected (no network), or one of this host's networks by name (network.list). Without it, the fast shared network where host.setup made it and it works here, else nat; network_note in the result then says why.",
+        "What the VM's network adapter connects to: nat (its own NAT), disconnected (no network), or one of this host's networks by name (network.list). Without it, the fast shared network where host.setup made it and it works here, else nat, and always nat for an isolated VM; network_note in the result then says why.",
     ),
     ParamSpec::with_default(
         "firmware",
@@ -1015,10 +1015,15 @@ fn create(engine: &mut Engine, params: &Params) -> Output {
         ));
     }
     // The fast shared NAT network where the setup made it and it works, else the VM's
-    // own NAT, with the reason in the result.
+    // own NAT, with the reason in the result. An isolated VM keeps its own NAT, since
+    // VMs on the shared network reach each other.
     let mut own_nat_because = None;
     let network = match params.text("network") {
         Some(wanted) => super::network::attachment(engine, wanted, None)?,
+        None if params.text("isolation") == Some("isolated") => {
+            own_nat_because = Some(ISOLATED_NETWORK.to_owned());
+            super::network::attachment(engine, "nat", None)?
+        }
         None => match crate::default_network::ready(&engine.host) {
             Ok(name) => super::network::attachment(engine, &name, None)?,
             Err(problem) => {
@@ -1250,6 +1255,10 @@ fn downloaded_image(
         os.id
     )))
 }
+
+/// Why an isolated VM doesn't join the shared network by default.
+const ISOLATED_NETWORK: &str =
+    "It is isolated, and VMs on the shared network can reach each other.";
 
 /// Why a Windows VM made without virtio-win has a SATA disk and an e1000e adapter.
 pub const STANDARD_DEVICES: &str = "This computer has no virtio-win ISO, so the VM gets a SATA disk and an e1000e network adapter, which Windows has drivers for. With virtio-win (installed with craft-launcher), new Windows VMs get the faster virtio disk and adapter, with their drivers in the tools drive for Setup.";

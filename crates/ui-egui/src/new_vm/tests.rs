@@ -477,6 +477,18 @@ fn custom_s_processors_network_and_disk_reach_vm_create() {
         Ok(json!({"networks": [{"name": "shared-nat", "mode": "nat"}], "default": "shared-nat"})),
     );
     assert_eq!(arguments(&form)["network"], "shared-nat");
+    // An isolated VM gets its own NAT, unless the user picks a network.
+    form.sharing = "isolated".into();
+    form.settle_network();
+    assert_eq!(arguments(&form)["network"], "nat");
+    form.network = "shared-nat".into();
+    form.network_picked = true;
+    form.settle_network();
+    assert_eq!(arguments(&form)["network"], "shared-nat");
+    form.network_picked = false;
+    form.sharing = "regular".into();
+    form.settle_network();
+    assert_eq!(arguments(&form)["network"], "shared-nat");
     form.network = String::new();
     assert_eq!(arguments(&form)["network"], "nat");
     form.network_kind = "none".into();

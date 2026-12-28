@@ -591,14 +591,13 @@ impl NewVmForm {
             );
         });
         if self.network_kind != before {
-            self.network = if self.network_kind == "nat" {
-                self.default_network.clone().unwrap_or_default()
-            } else {
-                self.networks_of_kind()
-                    .first()
-                    .map(|network| network.name.clone())
-                    .unwrap_or_default()
-            };
+            self.network_picked = false;
+            self.network = self
+                .networks_of_kind()
+                .first()
+                .map(|network| network.name.clone())
+                .unwrap_or_default();
+            self.settle_network();
         }
         if self.network_kind == "none" {
             return;
@@ -629,9 +628,16 @@ impl NewVmForm {
             .shade(Shade::Faint)
             .show(ui);
         } else {
+            let before = self.network.clone();
             Field::new("Network").show(ui, |ui, _| {
                 Select::new("Network", Bind::bound(&mut self.network), &entries).show(ui)
             });
+            self.network_picked |= self.network != before;
+            if self.network_kind == "nat" && self.isolated() {
+                Text::new("An isolated VM starts on its own NAT, where other VMs can't reach it. A shared network is faster, but its VMs can reach each other.")
+                    .shade(Shade::Faint)
+                    .show(ui);
+            }
         }
         if let Some(why) = &self.networks_error {
             Text::new(format!("This computer's networks couldn't be read: {why}"))
@@ -873,6 +879,9 @@ impl NewVmForm {
                 });
             },
         );
+        if self.isolated() != isolated {
+            self.settle_network();
+        }
         if !self.isolated() {
             return;
         }

@@ -32,8 +32,11 @@ Each network adapter of a VM connects to one network. You choose it in **VM › 
 
 ## When new VMs get their own NAT
 
-vmcraft checks the shared network each time it makes a VM, and gives the VM its own NAT
-when the shared one wouldn't work:
+An **Isolated** VM starts on its own NAT, because VMs on the shared network can reach each
+other. You can still pick the shared network for it, in the wizard or in Settings.
+
+For other VMs, vmcraft checks the shared network each time it makes one, and gives the VM
+its own NAT when the shared one wouldn't work:
 
 - **It isn't set up yet.** Choose **Help › Check This Computer**, then **Fix with One
   Password…** (**Fast network for new VMs** in the list).
