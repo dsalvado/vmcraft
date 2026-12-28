@@ -534,8 +534,8 @@ impl ConsoleView {
         })
     }
 
-    /// Sends the keyboard and pointer to the guest (Grab Input), until Ctrl+Alt, or
-    /// for a guest taking absolute positions until the pointer leaves the screen.
+    /// Sends the keyboard and pointer to the guest (Grab Input), until Ctrl+Alt or the
+    /// window losing focus; the pointer stays on the console meanwhile.
     pub fn grab_input(&mut self) {
         #[cfg(target_os = "linux")]
         if matches!(self.state, State::Open(_)) && self.size().is_some() {
@@ -563,10 +563,16 @@ impl ConsoleView {
         }
     }
 
-    /// Locks and hides the host's pointer while a relative pointer is captured.
+    /// Locks and hides the host's pointer while captured, so it stays on the console;
+    /// once let go, an absolute pointer's comes back where the guest's was held.
     fn update_lock(&mut self) {
-        let lock = self.captured() && !self.absolute;
+        let lock = self.captured();
         if lock != self.locked {
+            #[cfg(target_os = "linux")]
+            if !lock && let Some(at) = self.capture.take_left_at() {
+                self.ctx
+                    .send_viewport_cmd(egui::ViewportCommand::CursorPosition(at));
+            }
             let grab = if lock {
                 egui::CursorGrab::Locked
             } else {
@@ -838,6 +844,11 @@ impl ConsoleView {
         #[cfg(target_os = "linux")]
         self.take_input(ui, rect.intersect(clip));
         self.take_drops(ui, rect.intersect(clip));
+        // Before a click captures it, the host's pointer over the screen is a thin
+        // crosshair, so the guest's own arrow under it doesn't look like a second one.
+        if self.absolute && !self.captured() && ui.rect_contains_pointer(rect.intersect(clip)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
         self.paint_pointer(ui, &painter, rect);
     }
 

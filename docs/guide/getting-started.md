@@ -88,8 +88,12 @@ Each VM has a tab with its summary page:
 
 - **Power On** (Ctrl+B), and the power menu beside it: Shut Down, Suspend, Restart,
   Power Off, Reset, Pause.
-- The screen preview. Click it to open the console, where keyboard and mouse go to the
-  guest. Press **Ctrl+G** to grab input, and **Ctrl+Alt** to release it.
+- The screen preview. Click it to open the console. Click the console's screen (or
+  press **Ctrl+G**) and the keyboard and mouse go to the guest; the pointer stays on
+  the screen until you press and release **Ctrl+Alt**.
+- In the console, the screen is scaled to fit the tab. Once the guest tools are in,
+  the guest also takes the tab's size (View › Resize Guest to Window); until then it
+  keeps its own, so an installer's screen is never cut off.
 - **Devices**: click one to change it in Settings.
 - **Network**: the guest's IP addresses with copy buttons, and **Connect Now**
   (Ctrl+Shift+C), which opens SSH for Linux and BSD guests and Remote Desktop for

@@ -4,11 +4,12 @@
 //! A click on the screen captures them. While captured, every key goes to the guest
 //! (the window's shortcuts are gated off, see `Vmcraft::command_input`), by where it
 //! sits on the keyboard ([`crate::keys`]). Pressing Ctrl and Alt together, with no
-//! other key, and letting go releases the capture; so do the window losing focus and,
-//! with an absolute pointer (a USB tablet the guest drives), the pointer leaving the
-//! screen. With a relative pointer the host's pointer is locked to the window and
-//! hidden while captured, and only its motion goes to the guest. Whatever was pressed
-//! in the guest is released when the capture ends, so no key stays down.
+//! other key, and letting go releases the capture; so does the window losing focus.
+//! While captured the host's pointer is locked and hidden, so it stays on the console:
+//! with a relative pointer only its motion goes to the guest; with an absolute pointer
+//! (a USB tablet the guest drives) its motion moves a held position across the screen,
+//! stopping at its edges, and that position goes to the guest. Whatever was pressed in
+//! the guest is released when the capture ends, so no key stays down.
 
 use console::{Button, Input};
 use egui::{Event, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2};
@@ -39,9 +40,11 @@ pub struct Capture {
     motion: Vec2,
     /// Ctrl+Alt+Enter asked for full screen (or out of it).
     full_screen: bool,
-    /// Grab Input took the keyboard while the pointer may be off the screen (on the
-    /// menu): an absolute pointer keeps the capture until it first comes onto it.
-    grabbed_off_screen: bool,
+    /// Where an absolute pointer is held while captured, in points; the screen's middle
+    /// until it moves, after Grab Input.
+    held: Option<Pos2>,
+    /// Where the held pointer was when the capture ended, for the host's to come back.
+    left_at: Option<Pos2>,
 }
 
 /// Where the screen is and what the guest takes.
@@ -56,6 +59,16 @@ pub struct Area {
 }
 
 impl Area {
+    /// `pos` moved onto the screen, at its nearest edge if off it.
+    pub fn clamp(&self, pos: Pos2) -> Pos2 {
+        Pos2::new(
+            pos.x
+                .clamp(self.rect.min.x, self.rect.max.x.max(self.rect.min.x)),
+            pos.y
+                .clamp(self.rect.min.y, self.rect.max.y.max(self.rect.min.y)),
+        )
+    }
+
     /// The guest pixel under `pos`, if `pos` is on the screen.
     pub fn pixel(&self, pos: Pos2) -> Option<(u32, u32)> {
         if !self.rect.contains(pos) || self.rect.width() <= 0.0 || self.rect.height() <= 0.0 {
@@ -86,7 +99,21 @@ impl Capture {
     pub fn grab(&mut self) {
         self.captured = true;
         self.release_chord = false;
-        self.grabbed_off_screen = true;
+        self.held = None;
+    }
+
+    /// Where the held pointer was when the capture last ended, once.
+    pub fn take_left_at(&mut self) -> Option<Pos2> {
+        self.left_at.take()
+    }
+
+    /// Where the held pointer is on `area`'s screen.
+    fn held_at(&self, area: Area) -> Pos2 {
+        let at = self
+            .held
+            .filter(|at| at.is_finite())
+            .unwrap_or(area.rect.center());
+        area.clamp(at)
     }
 
     /// Whether Ctrl+Alt+Enter was pressed since the last call: the window's, never the
@@ -106,8 +133,10 @@ impl Capture {
             button,
             down: false,
         }));
+        if self.captured {
+            self.left_at = self.held.take();
+        }
         self.captured = false;
-        self.grabbed_off_screen = false;
         self.ctrl.clear();
         self.alt.clear();
         self.release_chord = false;
@@ -121,22 +150,23 @@ impl Capture {
         let mut out = Vec::new();
         for event in events {
             match event {
-                Event::PointerMoved(pos) => match area.pixel(*pos) {
-                    Some((x, y)) if area.absolute => {
-                        self.grabbed_off_screen = false;
+                // Hovering an absolute screen moves the guest's pointer; once captured,
+                // the host's pointer is locked and only its motion counts.
+                Event::PointerMoved(pos) if area.absolute && !self.captured => {
+                    if let Some((x, y)) = area.pixel(*pos) {
                         out.push(Input::Absolute { x, y });
                     }
-                    None if area.absolute && self.captured && !self.grabbed_off_screen => {
-                        out.extend(self.release())
-                    }
-                    _ => {}
-                },
-                Event::PointerGone
-                    if area.absolute && self.captured && !self.grabbed_off_screen =>
-                {
-                    out.extend(self.release());
                 }
                 Event::WindowFocused(false) if self.captured => out.extend(self.release()),
+                Event::MouseMoved(delta) if self.captured && area.absolute => {
+                    if delta.is_finite() {
+                        let at = area.clamp(self.held_at(area) + *delta);
+                        self.held = Some(at);
+                        if let Some((x, y)) = area.pixel(at) {
+                            out.push(Input::Absolute { x, y });
+                        }
+                    }
+                }
                 Event::MouseMoved(delta) if self.captured && !area.absolute => {
                     self.motion += *delta;
                     let whole = Vec2::new(self.motion.x.trunc(), self.motion.y.trunc());
@@ -234,11 +264,14 @@ impl Capture {
             if !area.absolute {
                 return;
             }
+            self.held = Some(pos);
         }
-        if pressed && on_screen.is_none() && area.absolute {
-            out.extend(self.release());
-            return;
-        }
+        // Captured, an absolute pointer's buttons act where it is held.
+        let on_screen = if area.absolute {
+            area.pixel(self.held_at(area))
+        } else {
+            on_screen
+        };
         let button = match button {
             PointerButton::Primary => Button::Left,
             PointerButton::Secondary => Button::Right,
@@ -434,37 +467,67 @@ mod tests {
     }
 
     #[test]
-    fn an_absolute_pointer_leaving_the_screen_releases() {
+    fn a_captured_absolute_pointer_stays_on_the_screen_until_ctrl_alt() {
         let mut capture = Capture::default();
         capture.handle(&[click(200.0, 200.0, true)], area(true));
-        capture.handle(&[key(Key::W, true)], area(true));
-        let out = capture.handle(&[Event::PointerMoved(Pos2::new(50.0, 50.0))], area(true));
+        // Motion moves the held pointer: 10 points right is 20 guest pixels here.
+        let moved = capture.handle(&[Event::MouseMoved(Vec2::new(10.0, 0.0))], area(true));
+        assert_eq!(moved, [Input::Absolute { x: 220, y: 200 }]);
+        // Far past the edge, it stops there; the host's position no longer counts.
+        let pushed = capture.handle(
+            &[
+                Event::MouseMoved(Vec2::new(-1000.0, -1000.0)),
+                Event::PointerMoved(Pos2::new(50.0, 50.0)),
+                Event::PointerGone,
+            ],
+            area(true),
+        );
+        assert!(capture.captured(), "the pointer can't leave");
+        assert_eq!(pushed, [Input::Absolute { x: 0, y: 0 }]);
+        // A click lands where the pointer is held, wherever the host says it is.
+        let clicked = capture.handle(&[click(450.0, 50.0, true)], area(true));
+        assert!(capture.captured());
+        assert_eq!(clicked.first(), Some(&Input::Absolute { x: 0, y: 0 }));
+        let out = capture.handle(
+            &[
+                key(Key::ControlLeft, true),
+                key(Key::AltLeft, true),
+                key(Key::AltLeft, false),
+            ],
+            area(true),
+        );
         assert!(!capture.captured());
-        assert!(out.contains(&Input::Key {
-            qnum: 0x11,
+        assert!(out.contains(&Input::Button {
+            button: Button::Left,
             down: false
         }));
+        assert_eq!(capture.take_left_at(), Some(Pos2::new(100.0, 100.0)));
+        assert_eq!(capture.take_left_at(), None, "taken once");
     }
 
     #[test]
-    fn grab_input_holds_until_the_pointer_has_been_on_the_screen() {
+    fn grab_input_holds_the_pointer_from_the_screens_middle() {
         let mut capture = Capture::default();
         capture.grab();
         assert!(capture.captured());
-        // The pointer is still on the menu that asked.
-        capture.handle(&[Event::PointerMoved(Pos2::new(50.0, 50.0))], area(true));
-        assert!(capture.captured(), "a grab from the menu holds");
-        let out = capture.handle(&[key(Key::W, true)], area(true));
-        assert!(out.contains(&Input::Key {
-            qnum: 0x11,
-            down: true
-        }));
-        capture.handle(&[Event::PointerMoved(Pos2::new(200.0, 200.0))], area(true));
-        capture.handle(&[Event::PointerMoved(Pos2::new(50.0, 50.0))], area(true));
-        assert!(
-            !capture.captured(),
-            "then leaving the screen releases, as before"
+        // The host's pointer is still on the menu that asked: it doesn't count.
+        let out = capture.handle(
+            &[
+                Event::PointerMoved(Pos2::new(50.0, 50.0)),
+                key(Key::W, true),
+            ],
+            area(true),
         );
+        assert!(capture.captured(), "a grab from the menu holds");
+        assert_eq!(
+            out,
+            [Input::Key {
+                qnum: 0x11,
+                down: true
+            }]
+        );
+        let moved = capture.handle(&[Event::MouseMoved(Vec2::new(0.0, 5.0))], area(true));
+        assert_eq!(moved, [Input::Absolute { x: 400, y: 310 }]);
     }
 
     #[test]

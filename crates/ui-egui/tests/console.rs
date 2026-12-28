@@ -250,6 +250,8 @@ struct Canned {
     /// The fake display's heads, and where listeners of the heads past the first go.
     heads: Arc<AtomicU32>,
     head_listeners: mpsc::Sender<Connection>,
+    /// The guest tools are in (so the guest follows the window's size).
+    tools: Arc<AtomicBool>,
 }
 
 /// A fake VNC server for a 4 × 2 screen: the handshake, then one update with a red
@@ -294,6 +296,11 @@ impl Backend for Canned {
                 *self.consoles.borrow_mut() += 1;
                 Ok(json!({"display": "dbus"}))
             }
+            "vm.tools" => Ok(json!({"state": if self.tools.load(Ordering::SeqCst) {
+                "installed"
+            } else {
+                "missing"
+            }})),
             "vm.send-ctrl-alt-del" => {
                 self.log.lock().unwrap().push("ctrl-alt-del".into());
                 Ok(json!({}))
@@ -406,6 +413,7 @@ struct Setup {
     clipboard_stuck: Rc<RefCell<bool>>,
     vnc_closed: mpsc::Receiver<UnixStream>,
     head_listeners: mpsc::Receiver<Connection>,
+    tools: Arc<AtomicBool>,
 }
 
 fn setup() -> Setup {
@@ -415,6 +423,11 @@ fn setup() -> Setup {
 /// The window on the fake VM; `vnc` when its QEMU has no D-Bus display, with `heads`
 /// displays.
 fn setup_with(vnc: bool, heads: u32) -> Setup {
+    setup_full(vnc, heads, true)
+}
+
+/// As [`setup_with`], with the guest tools in or not.
+fn setup_full(vnc: bool, heads: u32, tools: bool) -> Setup {
     let running = Arc::new(AtomicBool::new(true));
     let (displays_tx, displays) = mpsc::channel();
     let (listeners_tx, listeners) = mpsc::channel();
@@ -427,9 +440,11 @@ fn setup_with(vnc: bool, heads: u32) -> Setup {
     let clipboard_stuck = Rc::new(RefCell::new(false));
     let (vnc_closed_tx, vnc_closed) = mpsc::channel();
     let (head_listeners_tx, head_listeners) = mpsc::channel();
+    let tools = Arc::new(AtomicBool::new(tools));
     let backend = Canned {
         heads: Arc::new(AtomicU32::new(heads)),
         head_listeners: head_listeners_tx,
+        tools: Arc::clone(&tools),
         vnc: Arc::new(AtomicBool::new(vnc)),
         vnc_closed: vnc_closed_tx,
         log: Arc::clone(&log),
@@ -482,6 +497,7 @@ fn setup_with(vnc: bool, heads: u32) -> Setup {
         clipboard_stuck,
         vnc_closed,
         head_listeners,
+        tools,
     }
 }
 
@@ -746,6 +762,8 @@ fn a_click_hands_the_keyboard_to_the_guest_and_ctrl_alt_takes_it_back() {
     setup.fixture.frame(vec![egui::Event::PointerMoved(at)]);
     logged(&mut setup, &["at 3,0"]);
     assert!(!setup.app.borrow().context().console_captured);
+    // The host's pointer is a crosshair over the screen, apart from the guest's arrow.
+    assert_eq!(setup.fixture.cursor_icon(), egui::CursorIcon::Crosshair);
     let press = |pressed| egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,
@@ -1435,4 +1453,70 @@ fn grab_input_and_stretch_freely() {
     // Fit to Window takes the screen back to its shape.
     setup.app.borrow_mut().fire("view.fit-console");
     assert!(setup.app.borrow().context().console_fit);
+}
+
+#[test]
+fn without_guest_tools_the_console_scales_and_leaves_the_guests_size() {
+    let mut setup = setup_full(false, 1, false);
+    setup.fixture.idle(1);
+    let _display = setup
+        .displays
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let listener = setup
+        .listeners
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    send(
+        &listener,
+        "Scanout",
+        &(4_u32, 2_u32, 16_u32, XRGB, vec![0_u8; 32]),
+    );
+    setup.app.borrow_mut().fire("vm.console");
+    until(&mut setup, "the screen is drawn", |app| {
+        app.console().is_some_and(|view| view.drawn().is_some())
+    });
+    // Longer than the room takes to settle: the guest is never asked to resize.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1500) {
+        setup.fixture.idle(1);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        setup
+            .app
+            .borrow()
+            .console()
+            .and_then(|view| view.room_asked()),
+        None
+    );
+    assert!(
+        setup
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|l| !l.starts_with("room"))
+    );
+    assert!(
+        setup
+            .fixture
+            .texts()
+            .iter()
+            .any(|t| t.text == ui_egui::app::GUEST_KEEPS_SIZE),
+        "the console says why"
+    );
+    // The screen still fills the room, keeping its shape.
+    let rect = setup.app.borrow().console().unwrap().drawn().unwrap();
+    assert!(
+        (rect.width() / rect.height() - 2.0).abs() < 0.01,
+        "{rect:?}"
+    );
+
+    // The tools come in: seen within the recheck, and then the guest follows.
+    setup.tools.store(true, Ordering::SeqCst);
+    setup.fixture.advance(11.0);
+    until(&mut setup, "the guest is asked to resize", |app| {
+        app.console().and_then(|view| view.room_asked()).is_some()
+    });
 }

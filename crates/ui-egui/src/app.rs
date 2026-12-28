@@ -69,6 +69,8 @@ use crate::settings::NetworkSettings;
 /// How often the Network panel looks again while an adapter waits for an address, in
 /// seconds.
 const NETWORK_REFRESH: f64 = 5.0;
+/// How often the console looks again whether the guest tools are in, to resize the guest.
+const TOOLS_RECHECK: f64 = 10.0;
 /// The note a copy leaves; notes starting so are never read as errors.
 const COPIED_PREFIX: &str = "Copied ";
 /// The note a long copy leaves.
@@ -228,6 +230,8 @@ fn matches_search(vm: &VmTab, search: &str) -> bool {
         || vm.bundle.to_lowercase().contains(&search)
 }
 
+/// What the console says while Autofit Guest waits for the guest tools.
+pub const GUEST_KEEPS_SIZE: &str = "The console scales the VM's screen to fit. The guest takes the tab's size once its guest tools are running.";
 /// The height kept under the console for the device bar.
 const BAR_HEIGHT: f32 = 40.0;
 /// The room the guest tools banner takes under the console.
@@ -878,6 +882,34 @@ impl Vmcraft {
         self.tools
             .as_ref()
             .and_then(|panel| panel.report.as_ref().ok())
+    }
+
+    /// Whether the guest of the VM in front follows a new screen size: only once its
+    /// guest tools are in. A guest without them may switch its display to the size asked
+    /// and keep drawing at the old one (the Linux text console does), losing its bottom.
+    /// Until then the report is read again every [`TOOLS_RECHECK`] seconds.
+    fn guest_follows_room(&mut self, ctx: &egui::Context) -> bool {
+        let Some(bundle) = self.current().map(|tab| tab.bundle.clone()) else {
+            return false;
+        };
+        let now = ctx.input(|input| input.time);
+        if self.tools.as_ref().map(|panel| &panel.bundle) != Some(&bundle) {
+            self.refresh_tools();
+        }
+        let follows = self
+            .tools_report()
+            .is_some_and(|report| report.state == "installed");
+        if !follows && let Some(panel) = &mut self.tools {
+            let read_at = *panel.read_at.get_or_insert(now);
+            if now - read_at >= TOOLS_RECHECK {
+                self.refresh_tools();
+                if let Some(panel) = &mut self.tools {
+                    panel.read_at = Some(now);
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(TOOLS_RECHECK));
+        }
+        follows
     }
 
     /// Reads the Guest tools panel's report for the VM in front again.
@@ -2487,7 +2519,7 @@ impl Vmcraft {
             return false;
         }
         let scale = self.scale;
-        let autofit = self.autofit;
+        let autofit = self.autofit && self.guest_follows_room(ui.ctx());
         let mut toggle = false;
         let mut dropped = Vec::new();
         Stack::new().pad(Pad::Regular).show(ui, |ui, _| {
@@ -3167,16 +3199,19 @@ impl Vmcraft {
             }
         });
         let scale = self.scale;
+        let follows = self.autofit && scale == Scale::Fit && self.guest_follows_room(ui.ctx());
         if self.autofit
             && let Some(why) = self.console.as_ref().and_then(ConsoleView::fit_refused)
         {
             Text::new(why).shade(Shade::Faint).show(ui);
+        } else if self.autofit && scale == Scale::Fit && !follows && self.console.is_some() {
+            Text::new(GUEST_KEEPS_SIZE).shade(Shade::Faint).show(ui);
         }
         if let Some(why) = self.clipboard_hint(ui.ctx()) {
             Text::new(why).shade(Shade::Faint).show(ui);
         }
         self.copies_line(ui);
-        let autofit = self.autofit;
+        let autofit = follows;
         let mut toggle = false;
         let banner = self.tools_banner_due();
         // The console fills what the device bar (and the tools banner) leave.

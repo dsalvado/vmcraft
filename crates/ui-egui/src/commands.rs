@@ -91,7 +91,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     (
         "view.autofit-guest",
         "Resize Guest to Window",
-        "Asks the guest to change its screen size to fill the console, as the window's size changes. Guests follow with virtio-gpu drivers or spice-vdagent.",
+        "Asks the guest to change its screen size to fill the console, as the window's size changes, once its guest tools are in; until then the console scales the screen.",
         None,
         None,
     ),
