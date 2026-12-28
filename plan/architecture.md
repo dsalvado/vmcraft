@@ -115,6 +115,10 @@ it over the REST API later.
   craft's `AppSizes`), given to every frame through the root env (`Vmcraft::root_env`,
   which tests hand to their fixture): library rows 19, menu rows 22, lists 21, body text
   12.5. The toolbar draws its icons in craft's tool role (`size.icon.md`).
+- `ui-egui::look::tabs` (UI.15): the VM tabs as folder tabs, painted around craft's
+  tab strip from its `tab_rects`: the tabs not shown grey and outlined, the tab shown
+  white with the accent along its top and open into the page; the strip draws in
+  `look::theme::tabs_scope` (the theme with `surface.panel` white).
 - `ui-egui::frame` (UI.10b): the window's top row, vmcraft's mark and the power button's
   glyphs (drawn in code, `Glyph`); the row itself is `Vmcraft::menu_ui` and `toolbar`,
   from `menus::TOOLBAR_POWER`, `TOOLBAR` and `TOOLBAR_END`.

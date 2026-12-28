@@ -4,7 +4,9 @@
 
 use std::sync::{Arc, OnceLock};
 
-use craft::theme::{Appearance, Contrast, Mode, Size, TextSize, ThemeDef};
+use craft::theme::{
+    Appearance, ColorToken, ColorTokens, Contrast, Mode, Rgba, Size, TextSize, ThemeDef,
+};
 use craft::ui::runtime::env::ThemeScope;
 
 /// The theme file, kept beside this module.
@@ -30,28 +32,55 @@ pub fn scope() -> ThemeScope {
     }
 }
 
+/// The scope the VM tabs draw in (UI.15): the window's theme with the panel colour
+/// white, so the tab shown takes the page's white and joins the page under it, as the
+/// mockup's folder tabs do. craft fills the shown tab with `surface.panel`, the grey
+/// the rest of the window uses.
+pub fn tabs_scope() -> ThemeScope {
+    static DEF: OnceLock<Option<Arc<ThemeDef>>> = OnceLock::new();
+    let def = DEF.get_or_init(|| {
+        let mut def = def()?.as_ref().clone();
+        let panel = ColorToken::from_path("surface.panel")?;
+        def.pins
+            .light
+            .colors
+            .insert(panel, Rgba([0xff, 0xff, 0xff, 0xff]));
+        Some(Arc::new(def))
+    });
+    match def {
+        Some(def) => ThemeScope::new().theme(Arc::clone(def)),
+        None => scope(),
+    }
+}
+
+/// A colour of the theme, resolved in light mode at the standard contrast, for the few
+/// things egui draws itself in it. The theme is light only and its colours don't depend
+/// on the size set.
+fn light(pick: fn(&ColorTokens) -> Rgba) -> Option<egui::Color32> {
+    let def = def()?;
+    let appearance = Appearance {
+        mode: Mode::Light,
+        contrast: Contrast::Standard,
+        size: Size::default(),
+        text_size: TextSize::default(),
+        reduced_motion: false,
+    };
+    let [r, g, b, a] = pick(&craft::theme::resolve(&def, appearance, None).tokens.color).0;
+    Some(egui::Color32::from_rgba_unmultiplied(r, g, b, a))
+}
+
 /// The colour the theme gives accent text (`accent.text`: section titles in the accent
-/// tone), for the few things egui draws itself in it (the VM page's title). The theme is
-/// light only and its colours don't depend on the size set, so it is resolved once.
+/// tone), for the VM page's title.
 pub fn accent_text() -> Option<egui::Color32> {
     static COLOR: OnceLock<Option<egui::Color32>> = OnceLock::new();
-    *COLOR.get_or_init(|| {
-        let def = def()?;
-        let appearance = Appearance {
-            mode: Mode::Light,
-            contrast: Contrast::Standard,
-            size: Size::default(),
-            text_size: TextSize::default(),
-            reduced_motion: false,
-        };
-        let [r, g, b, a] = craft::theme::resolve(&def, appearance, None)
-            .tokens
-            .color
-            .accent
-            .text
-            .0;
-        Some(egui::Color32::from_rgba_unmultiplied(r, g, b, a))
-    })
+    *COLOR.get_or_init(|| light(|c| c.accent.text))
+}
+
+/// The theme's solid accent (`accent.solid`: the selection's blue), for the bar over the
+/// VM tab shown.
+pub fn accent_solid() -> Option<egui::Color32> {
+    static COLOR: OnceLock<Option<egui::Color32>> = OnceLock::new();
+    *COLOR.get_or_init(|| light(|c| c.accent.solid))
 }
 
 #[cfg(test)]
@@ -62,5 +91,6 @@ mod tests {
         assert!(parsed.is_ok(), "{:?}", parsed.err());
         assert!(super::def().is_some());
         assert!(super::accent_text().is_some());
+        assert!(super::accent_solid().is_some());
     }
 }

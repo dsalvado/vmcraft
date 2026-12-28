@@ -2864,12 +2864,38 @@ impl Vmcraft {
             .chain(self.tabs.iter().map(|tab| tab.name.clone()))
             .collect();
         let shown = self.selected;
-        let out = TabStrip::new("VMs")
-            .shown(shown)
-            .show_items(ui, &source, &mut |key, _| {
-                let title = titles.get(*key).cloned().unwrap_or_default();
-                Tab::new(title).closable(*key != 0)
+        // UI.15: the tabs as folder tabs, so a change of tab is plain to see. Their
+        // grey goes under the strip (this shape, set once the strip says where the tabs
+        // are), their outlines and the accent over it.
+        let backs = ui.painter().add(egui::Shape::Noop);
+        let mut strip = None;
+        Stack::new()
+            .theme(look::theme::tabs_scope())
+            .fill_width()
+            .show(ui, |ui, _| {
+                strip = Some(TabStrip::new("VMs").shown(shown).show_items(
+                    ui,
+                    &source,
+                    &mut |key, _| {
+                        let title = titles.get(*key).cloned().unwrap_or_default();
+                        Tab::new(title).closable(*key != 0)
+                    },
+                ));
             });
+        let Some(out) = strip else {
+            return;
+        };
+        let tab_rects = out.tab_rects.clone();
+        // The page starts right under the strip.
+        let foot = ui.available_rect_before_wrap().top();
+        look::tabs::backs(ui.painter(), backs, &tab_rects, &shown, foot);
+        if let Some(accent) = look::theme::accent_solid() {
+            look::tabs::edges(ui.painter(), &tab_rects, &shown, foot, accent);
+        }
+        let shown_rect = tab_rects
+            .iter()
+            .find(|(key, _)| *key == shown)
+            .map(|(_, rect)| *rect);
         let (picked, closed) = look::tab_picked(out);
         if let Some(key) = picked.filter(|key| *key != shown) {
             self.selected = key;
@@ -2895,7 +2921,11 @@ impl Vmcraft {
             view.release_input();
         }
         if page.is_none() {
-            home::page(ui.painter(), ui.available_rect_before_wrap());
+            let sheet = ui.available_rect_before_wrap();
+            home::page(ui.painter(), sheet);
+            if let Some(tab) = shown_rect {
+                look::tabs::join(ui.painter(), sheet, tab);
+            }
         }
         match (tab, page) {
             (None, _) => self.home(ui),

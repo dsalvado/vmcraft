@@ -1,4 +1,4 @@
-//! The window's own sizes (UI.14): library rows 19 pixels apart, menu rows 22, Settings'
+//! The window's own sizes (UI.14) and its folder tabs (UI.15): library rows 19 pixels apart, menu rows 22, Settings'
 //! lists 21, and nothing cut short by them: no text elided or clipped on Home, the VM
 //! page, the VM menu and Settings, in a window tall enough that nothing scrolls.
 
@@ -167,5 +167,80 @@ fn settings_lists_have_21_pixel_rows_and_nothing_cut() {
         let fixture = fixture(&app);
         assert_eq!(gap(&fixture, rows.0, rows.1), 21.0, "{view}");
         assert_nothing_cut(&fixture, view);
+    }
+}
+
+/// The fills of the rectangles the next frame paints.
+fn fills(fixture: &mut Fixture) -> Vec<(egui::Rect, egui::Color32)> {
+    fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) => Some((rect.rect, rect.fill)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where the strip drew the tab titled `title`: its title's text, above the page.
+fn tab_title(fixture: &Fixture, title: &str) -> egui::Rect {
+    fixture
+        .texts()
+        .iter()
+        .find(|t| t.text == title && t.rect.top() < 70.0)
+        .unwrap_or_else(|| panic!("the tab {title}: {:?}", fixture.texts()))
+        .rect
+}
+
+/// Whether a rectangle of `fill` lies under the title `text`, behind it.
+fn behind(painted: &[(egui::Rect, egui::Color32)], fill: egui::Color32, text: egui::Rect) -> bool {
+    painted
+        .iter()
+        .any(|(rect, c)| *c == fill && rect.contains(text.center()))
+}
+
+/// Whether a thin rectangle of `fill` runs along the top of the tab titled at `text`.
+fn bar_over(
+    painted: &[(egui::Rect, egui::Color32)],
+    fill: egui::Color32,
+    text: egui::Rect,
+) -> bool {
+    painted.iter().any(|(rect, c)| {
+        *c == fill
+            && rect.height() <= 3.0
+            && rect.bottom() <= text.top()
+            && rect.top() >= text.top() - 16.0
+            && rect.left() <= text.center().x
+            && rect.right() >= text.center().x
+    })
+}
+
+#[test]
+fn the_tab_shown_is_marked_and_the_others_grey() {
+    // UI.15: the tab shown carries the accent along its top; the others stand grey.
+    let dir = TempDir::new().unwrap();
+    let app = app(dir.path());
+    let accent = ui_egui::look::theme::accent_solid().unwrap();
+    let grey = ui_egui::look::tabs::IDLE;
+    for (shown, other) in [
+        ("Fedora Build Server", "Home"),
+        ("Home", "Fedora Build Server"),
+    ] {
+        if shown == "Home" {
+            app.borrow_mut().fire("view.home");
+        }
+        let mut drawn = fixture(&app);
+        let (on, off) = (tab_title(&drawn, shown), tab_title(&drawn, other));
+        let painted = fills(&mut drawn);
+        assert!(
+            bar_over(&painted, accent, on),
+            "{shown}, shown, has the accent bar"
+        );
+        assert!(
+            !bar_over(&painted, accent, off),
+            "{other}, not shown, has none"
+        );
+        assert!(behind(&painted, grey, off), "{other}, not shown, is grey");
+        assert!(!behind(&painted, grey, on), "{shown}, shown, isn't grey");
     }
 }
