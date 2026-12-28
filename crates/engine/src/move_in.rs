@@ -31,6 +31,10 @@ use crate::jobs::Ticket;
 use crate::library::{Entry, Library};
 use crate::linked::{CloneRecord, recorded_clones, save_clones};
 
+/// `to:nat`: the VM's own NAT, which needs nothing of this computer. No network can have
+/// the name ([`net::RESERVED_NAMES`]).
+const OWN_NAT: &str = "nat";
+
 /// What one of the package's networks becomes here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -38,7 +42,7 @@ pub enum Action {
     Keep,
     /// Made here from the package's definition.
     Create,
-    /// Another network here.
+    /// Another network here, or the VM's own NAT ([`OWN_NAT`]).
     To(String),
     /// The adapters on it are disconnected.
     Disconnect,
@@ -135,7 +139,7 @@ fn check_action(
         Action::Create if defined.is_none() => Err(format!(
             "The package doesn't define the network {name}, so it can't be made here: choose another, or disconnect it."
         )),
-        Action::To(target) if here.get(target).is_none() => {
+        Action::To(target) if target != OWN_NAT && here.get(target).is_none() => {
             Err(format!("There is no network {target} here."))
         }
         _ => Ok(()),
@@ -160,13 +164,21 @@ fn for_this_host(network: &Network, sysfs: &Path) -> (Network, bool) {
 /// What a network's adapters are attached to once it is decided.
 fn attachment(name: &str, action: &Action, here: &Networks) -> Option<NetworkAttachment> {
     let target = match action {
+        Action::To(own) if own == OWN_NAT => {
+            return Some(NetworkAttachment::Nat {
+                forwards: Vec::new(),
+            });
+        }
         Action::Keep | Action::Create => name,
         Action::To(target) => target.as_str(),
         Action::Disconnect => return Some(NetworkAttachment::Disconnected {}),
     };
     let network = target.to_owned();
     Some(match here.get(target)?.mode {
-        Mode::Nat => NetworkAttachment::NatNetwork { network },
+        Mode::Nat => NetworkAttachment::NatNetwork {
+            network,
+            forwards: Vec::new(),
+        },
         Mode::HostOnly => NetworkAttachment::HostOnly { network },
         Mode::Private => NetworkAttachment::Private { network },
         Mode::Bridged => NetworkAttachment::Bridged { network },
@@ -513,11 +525,13 @@ fn remap(spec: &mut VmSpec, attachments: &BTreeMap<String, NetworkAttachment>) -
         let Some(name) = nic.network.network() else {
             continue;
         };
-        if let Some(attachment) = attachments.get(name)
-            && *attachment != nic.network
-        {
-            nic.network = attachment.clone();
-            changed = true;
+        if let Some(attachment) = attachments.get(name) {
+            // Its port forwards stay where the new network has them too.
+            let attachment = attachment.clone().keeping_forwards(&nic.network);
+            if attachment != nic.network {
+                nic.network = attachment;
+                changed = true;
+            }
         }
     }
     changed

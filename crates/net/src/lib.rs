@@ -68,7 +68,10 @@ impl Mode {
     /// The adapter attachment for a network of this mode named `network`.
     pub fn attachment(self, network: String) -> NetworkAttachment {
         match self {
-            Self::Nat => NetworkAttachment::NatNetwork { network },
+            Self::Nat => NetworkAttachment::NatNetwork {
+                network,
+                forwards: Vec::new(),
+            },
             Self::HostOnly => NetworkAttachment::HostOnly { network },
             Self::Private => NetworkAttachment::Private { network },
             Self::Bridged => NetworkAttachment::Bridged { network },
@@ -78,7 +81,7 @@ impl Mode {
     /// The mode of the named network `attachment` attaches to, with its name.
     pub fn of(attachment: &NetworkAttachment) -> Option<(Self, &str)> {
         match attachment {
-            NetworkAttachment::NatNetwork { network } => Some((Self::Nat, network)),
+            NetworkAttachment::NatNetwork { network, .. } => Some((Self::Nat, network)),
             NetworkAttachment::HostOnly { network } => Some((Self::HostOnly, network)),
             NetworkAttachment::Private { network } => Some((Self::Private, network)),
             NetworkAttachment::Bridged { network } => Some((Self::Bridged, network)),

@@ -52,7 +52,7 @@ fn the_status_explains_each_item_and_why_setup_cant_run() {
     assert_eq!(status["can_set_up"], false);
     assert!(status["why_not"].as_str().unwrap().contains("vmcraft-netd"));
     let items = status["items"].as_array().unwrap();
-    assert_eq!(items.len(), 4);
+    assert_eq!(items.len(), 5);
     assert!(
         items
             .iter()
@@ -124,12 +124,28 @@ fn setup_runs_a_copy_of_the_helper_through_pkexec() {
     let result = run(&mut engine, "host.setup").unwrap();
     assert_eq!(
         result,
-        json!({"installed": true, "steps": ["installed /opt/vmcraft/bin/vmcraft-netd"]})
+        json!({
+            "installed": true,
+            "steps": ["installed /opt/vmcraft/bin/vmcraft-netd"],
+            // The script made nothing, so there is no network to join.
+            "warning": result["warning"],
+        })
+    );
+    assert!(
+        result["warning"]
+            .as_str()
+            .unwrap()
+            .contains("new VMs get their own NAT")
     );
     let copy = engine.host.runtime_root.join("setup").join("vmcraft-netd");
-    assert_eq!(
-        std::fs::read_to_string(&log).unwrap().trim(),
-        format!("{} install", copy.display())
+    let ran = std::fs::read_to_string(&log).unwrap();
+    let bridge = net::interfaces::bridge("shared-nat");
+    assert!(
+        ran.starts_with(&format!(
+            "{} install --shared-nat {bridge} 192.168.",
+            copy.display()
+        )),
+        "{ran}"
     );
     assert!(!copy.exists(), "the copy is removed afterwards");
 }

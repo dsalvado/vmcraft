@@ -592,7 +592,7 @@ impl NewVmForm {
         });
         if self.network_kind != before {
             self.network = if self.network_kind == "nat" {
-                String::new()
+                self.default_network.clone().unwrap_or_default()
             } else {
                 self.networks_of_kind()
                     .first()
@@ -611,7 +611,10 @@ impl NewVmForm {
         };
         let mut entries: Vec<Entry<String>> = Vec::new();
         if self.network_kind == "nat" {
-            entries.push(Entry::new(String::new(), "This VM's own NAT".to_owned()));
+            entries.push(Entry::new(
+                String::new(),
+                "This VM's own NAT (slower)".to_owned(),
+            ));
         }
         entries.extend(
             self.networks_of_kind()

@@ -8,14 +8,19 @@ Each network adapter of a VM connects to one network. You choose it in **VM › 
 
 | Kind | The VM reaches | This computer reaches the VM | Needs the network helper |
 | --- | --- | --- | --- |
-| **NAT** (the VM's own) | the outside world, through this computer | only through port forwards | no |
-| **NAT network** (shared) | other VMs on it, this computer and the outside world | yes | yes |
+| **NAT** (the VM's own, slower) | the outside world, through this computer | only through port forwards | no |
+| **NAT network** (shared, fast) | other VMs on it, this computer and the outside world | yes | yes |
 | **Host-only network** | other VMs on it and this computer, nothing beyond | yes | yes |
 | **Bridged network** | the physical network, as a computer of its own | no | yes |
 | **Private network** | only the other VMs on it | no | no |
 
-- **NAT** is the default for new VMs. It works without any setup: QEMU gives the VM a
-  private address and shares this computer's connection.
+- **New VMs join the shared network** that Set Up This Computer makes, a NAT network
+  named `shared-nat`. Linux itself moves its traffic, which is many times faster than a
+  VM's own NAT. Its VMs can reach each other; choose another network for a VM that
+  shouldn't.
+- **A VM's own NAT** needs no setup: QEMU gives the VM a private address and shares this
+  computer's connection. It is slower, because QEMU handles every packet itself. See
+  [when new VMs get it](#when-new-vms-get-their-own-nat).
 - **NAT networks** and **host-only networks** are bridges that vmcraft's network helper
   makes on this computer. vmcraft hands out addresses on them itself (DHCP).
 - **Bridged networks** put the VM on the same network as this computer, so it gets an
@@ -24,6 +29,26 @@ Each network adapter of a VM connects to one network. You choose it in **VM › 
   itself can't reach a bridged VM. Use a host-only network as well when you need both.
 - **Private networks** connect VMs to each other only, for example to test a cluster
   with no way out.
+
+## When new VMs get their own NAT
+
+vmcraft checks the shared network each time it makes a VM, and gives the VM its own NAT
+when the shared one wouldn't work:
+
+- **It isn't set up yet.** Choose **Help › Check This Computer**, then **Fix with One
+  Password…** (**Fast network for new VMs** in the list).
+- **Another firewall drops its traffic.** Docker and ufw often do. Allow forwarding for
+  the interfaces named `vmcb-*` in that firewall.
+- **This computer is on a network with the same addresses**, or its DNS servers are ones
+  a VM can't reach.
+
+VMs you already have keep their network. To move one, shut it down and choose the shared
+network under **Connected to**; its port forwards come along. A VPN that only allows
+traffic from this computer's own programs may work with a VM's own NAT and not with the
+shared network, which also carries IPv4 only.
+
+When this computer moves to another network, running VMs learn its new DNS servers
+within about five minutes, or as soon as they reconnect.
 
 ## The Virtual Network Editor
 
@@ -46,10 +71,13 @@ Components**.
 
 ## Port forwards
 
-An adapter on the VM's own NAT can forward ports, so programs on this computer reach a
+An adapter on the VM's own NAT or on a NAT network can forward ports, so programs on this computer reach a
 service in the guest. Open the adapter's page in Settings › Hardware. Under **Port
 forwards**, give the **Port on this computer** and the **Port in the guest** (tick
 **UDP** for UDP), then choose **Add Forward**.
+
+On a NAT network, forwards work while the VM runs and need vmcraft's DHCP, or an address
+the guest has used since, to find the VM.
 
 Forwards listen on 127.0.0.1, so only this computer reaches them. The command line can
 use another address: `vmcraft-cli vm forward-add`.

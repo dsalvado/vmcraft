@@ -198,6 +198,9 @@ pub struct RunningVm {
     disk_nodes: Vec<(String, String)>,
     /// The named networks (private, host-only, ...) the VM's adapters are on.
     networks: Vec<String>,
+    /// The port forwards of its adapters on shared NAT networks; they end with the VM.
+    #[cfg(target_os = "linux")]
+    _forwards: crate::forwards::Forwards,
     /// Port forwards Connect now added to the running VM's own NAT, as (adapter, guest
     /// port, host port); they last as long as this QEMU.
     connect_forwards: Vec<(String, u16, u16)>,
@@ -294,6 +297,10 @@ fn named_networks(spec: &VmSpec) -> Vec<String> {
 pub struct AdapterDevices {
     pub fds: Vec<(String, OwnedFd)>,
     pub functions: Option<crate::isolation::sr_iov::Functions>,
+    /// The port forwards of its adapters on shared NAT networks, listening
+    /// ([`crate::forwards`]).
+    #[cfg(target_os = "linux")]
+    pub forwards: crate::forwards::Forwards,
 }
 
 /// What preparing a VM's networks gave ([`crate::Engine::prepare_networks`]): warnings
@@ -419,6 +426,9 @@ fn launch(
     // A saved state has its bridged adapters, never a virtual function: any given go
     // back. Otherwise they are given back if the start fails, or once the VM stops.
     let functions = devices.functions.take().filter(|_| !incoming);
+    // Listening since before QEMU starts; the ports go back if the start fails.
+    #[cfg(target_os = "linux")]
+    let forwards = std::mem::take(&mut devices.forwards);
     let spec = bundle.spec();
     let uefi = matches!(spec.firmware, SpecFirmware::Uefi { .. });
     let to_firmware = boot == Boot::Firmware && !incoming;
@@ -719,6 +729,8 @@ fn launch(
         cache_group: None,
         host_cores_kept: None,
         functions,
+        #[cfg(target_os = "linux")]
+        _forwards: forwards,
         qemu,
         swtpm: guard.0.take(),
         virtiofsd: std::mem::take(&mut shares.0),

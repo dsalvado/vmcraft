@@ -9,7 +9,9 @@
 //! - [`disk`]: creating disk images.
 //! - [`library`]: the VMs the user has opened or made.
 //! - [`switches`]: the switches of private networks.
-//! - [`bridges`]: host-only networks' bridges, taps and DHCP.
+//! - [`bridges`]: host-only and shared NAT networks' bridges, taps and DHCP.
+//! - [`forwards`]: port forwards into VMs on shared NAT networks.
+//! - [`default_network`]: the network new VMs join when none is chosen.
 //! - [`autostart`]: starting VMs with the host, in order.
 //! - [`virtiofs`]: shared folders' virtiofsd.
 //! - [`transfer`]: files copied into a running guest (drag-and-drop on the console).
@@ -29,12 +31,16 @@ pub mod cmdline;
 pub mod commands;
 pub mod compat;
 pub mod connect;
+#[cfg(unix)]
+pub mod default_network;
 pub mod delete;
 pub mod disk;
 pub mod download;
 pub mod encryption;
 pub mod export_ova;
 pub mod firmware;
+#[cfg(target_os = "linux")]
+pub mod forwards;
 pub mod guest_tools;
 pub mod host;
 pub mod host_sound;
@@ -295,6 +301,8 @@ mod engine_state {
                 let mut warnings = self.bridges.ensure(&self.host, spec)?;
                 let (devices, more) = crate::bridges::attach_bridged(&self.host, spec, functions)?;
                 warnings.extend(more);
+                let mut devices = devices;
+                devices.forwards = crate::bridges::forward_ports(&self.host, spec)?;
                 Ok(crate::launcher::Prepared { warnings, devices })
             }
             #[cfg(not(target_os = "linux"))]
@@ -463,6 +471,8 @@ mod engine_state {
                 .flat_map(|vm| vm.networks().iter().cloned())
                 .collect();
             self.switches.stop_idle(&in_use);
+            #[cfg(target_os = "linux")]
+            self.bridges.refresh_dns();
             self.give_back_pages();
             self.settle_jobs();
             // What the stopped VMs' options ask for, then the running VMs' schedule.

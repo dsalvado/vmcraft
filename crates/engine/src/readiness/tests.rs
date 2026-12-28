@@ -41,6 +41,7 @@ fn complete() -> (Host, Probe) {
         kvm_group_listed: false,
         free_bytes: Some(500 * 1024 * 1024 * 1024),
         helper: Ok(()),
+        shared_network: Ok("shared-nat".into()),
         service: true,
         appimage: None,
         iommu: true,
@@ -56,7 +57,7 @@ fn find<'a>(items: &'a [Item], id: &str) -> &'a Item {
 fn a_complete_computer_is_ready_with_every_item_ok() {
     let (host, probe) = complete();
     let items = check(&host, &probe);
-    assert_eq!(items.len(), 11);
+    assert_eq!(items.len(), 12);
     for item in &items {
         assert_eq!(item.state, State::Ok, "{item:?}");
         assert_eq!(item.fix, None, "{item:?}");
@@ -134,13 +135,14 @@ fn what_the_system_setup_fixes_is_marked_so() {
     let (mut host, mut probe) = complete();
     host.swtpm_rules_missing = true;
     probe.helper = Err("no such file".into());
+    probe.shared_network = Err(crate::default_network::NotReady::SetUp("no helper".into()));
     let items = check(&host, &probe);
     let by_setup: Vec<&str> = items
         .iter()
         .filter(|item| item.fix == Some(Fix::Setup))
         .map(|item| item.id)
         .collect();
-    assert_eq!(by_setup, ["network-helper", "swtpm"]);
+    assert_eq!(by_setup, ["network-helper", "shared-network", "swtpm"]);
     // Recommended only: VMs still run.
     assert!(ready(&items));
 }

@@ -72,7 +72,7 @@ pub fn commands() -> Vec<Command> {
         Command {
             id: "network.list",
             label: "Networks",
-            description: "Lists this host's networks, with the VMs in the library that use each.",
+            description: "Lists this host's networks, with the VMs in the library that use each. default is the network new VMs join when none is chosen, or null when they get their own NAT, with default_problem saying why.",
             shortcut: None,
             params: &[],
             enabled: always,
@@ -296,8 +296,12 @@ fn users(engine: &Engine) -> Result<Vec<User>, CommandError> {
 fn list(engine: &mut Engine, _params: &Params) -> Output {
     let networks = Networks::load(&engine.host.networks).map_err(CommandError::failed)?;
     let users = users(engine)?;
+    let default = crate::default_network::ready(&engine.host);
     Ok(json!({
         "networks": networks.list().iter().map(|n| describe(n, &users)).collect::<Vec<_>>(),
+        // The network new VMs join; none: each its own NAT, and why.
+        "default": default.as_ref().ok(),
+        "default_problem": default.as_ref().err().map(crate::default_network::NotReady::why),
     }))
 }
 
@@ -435,19 +439,19 @@ fn delete(engine: &mut Engine, params: &Params) -> Output {
     Ok(result)
 }
 
-/// What `wanted` connects an adapter to: `nat` (its own NAT, keeping the forwards
-/// `current` has), `disconnected`, or one of this host's networks by name.
+/// What `wanted` connects an adapter to: `nat` (its own NAT), `disconnected`, or one of this host's networks by name. The forwards `current` has stay when the
+/// new network is NAT too.
 pub(super) fn attachment(
     engine: &Engine,
     wanted: &str,
     current: Option<&NetworkAttachment>,
 ) -> Result<NetworkAttachment, CommandError> {
     Ok(match (wanted, current) {
-        // Its own NAT again keeps its port forwards.
-        ("nat", Some(NetworkAttachment::Nat { forwards })) => NetworkAttachment::Nat {
-            forwards: forwards.clone(),
+        // Moving between NAT networks keeps the port forwards.
+        ("nat", Some(current)) => NetworkAttachment::Nat {
+            forwards: current.forwards().to_vec(),
         },
-        ("nat", _) => NetworkAttachment::Nat {
+        ("nat", None) => NetworkAttachment::Nat {
             forwards: Vec::new(),
         },
         ("disconnected", _) => NetworkAttachment::Disconnected {},
@@ -458,7 +462,11 @@ pub(super) fn attachment(
                     "This host has no network named {name}; see network.list."
                 ))
             })?;
-            network.mode.attachment(network.name.clone())
+            let attached = network.mode.attachment(network.name.clone());
+            match current {
+                Some(current) => attached.keeping_forwards(current),
+                None => attached,
+            }
         }
     })
 }
@@ -500,18 +508,21 @@ fn change_forwards(
         .iter_mut()
         .find(|nic| match wanted {
             Some(id) => nic.id == id,
-            None => matches!(nic.network, NetworkAttachment::Nat { .. }),
+            None => matches!(
+                nic.network,
+                NetworkAttachment::Nat { .. } | NetworkAttachment::NatNetwork { .. }
+            ),
         })
         .ok_or_else(|| match wanted {
             Some(id) => CommandError::Disabled(format!("The VM has no network adapter {id}.")),
             None => CommandError::Disabled(
-                "The VM has no NAT adapter; port forwards belong to its own NAT.".into(),
+                "The VM has no NAT adapter; port forwards belong to NAT adapters.".into(),
             ),
         })?;
     let adapter = nic.id.clone();
-    let NetworkAttachment::Nat { forwards } = &mut nic.network else {
+    let Some(forwards) = nic.network.forwards_mut() else {
         return Err(CommandError::Disabled(format!(
-            "The adapter {adapter} isn't on the VM's own NAT; port forwards belong to NAT adapters."
+            "The adapter {adapter} isn't on a NAT network; port forwards belong to NAT adapters."
         )));
     };
     let mut result = change(forwards)?;

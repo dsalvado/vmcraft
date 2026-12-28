@@ -497,6 +497,11 @@ pub const SETUP_ITEMS: &[(&str, &str, &str)] = &[
         "A polkit policy: connecting your VMs to networks needs no password, while changing this computer's virtual networks asks for an administrator's password, remembered for a few minutes.",
     ),
     (
+        "shared-network",
+        "Shared network",
+        "A network of its own that new VMs join (a bridge sharing this computer's connection), much faster than the NAT inside each VM. VMs on it see each other and this computer; nothing outside reaches them unless you forward a port. It turns on IP forwarding.",
+    ),
+    (
         "tpm-rules",
         "TPM rules",
         "Where AppArmor confines swtpm (the program that gives VMs their TPM), a few lines added to its profile's local additions (/etc/apparmor.d/local/usr.bin.swtpm), so it may make its socket in your runtime folder and keep a VM's TPM in the VM's folder, wherever you keep VMs. Only files you own; anything else in that file stays.",
@@ -602,11 +607,19 @@ fn setup(engine: &mut Engine, _params: &Params) -> Output {
     std::fs::copy(program, &copy)
         .and_then(|_| std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o700)))
         .map_err(|e| CommandError::failed(format!("{}: {e}", copy.display())))?;
-    let output = Process::new(pkexec)
-        .arg(&copy)
-        .arg("install")
-        .stdin(Stdio::null())
-        .output();
+    // The shared network new VMs join is made with the same password.
+    #[cfg(target_os = "linux")]
+    let shared = crate::default_network::plan(host);
+    let mut installer = Process::new(pkexec);
+    installer.arg(&copy).arg("install");
+    #[cfg(target_os = "linux")]
+    if let Some((network, subnet)) = shared.as_ref().and_then(|n| Some((n, n.subnet?))) {
+        installer
+            .arg("--shared-nat")
+            .arg(net::interfaces::bridge(&network.name))
+            .arg(format!("{}/{}", subnet.host(), subnet.prefix()));
+    }
+    let output = installer.stdin(Stdio::null()).output();
     let _ = std::fs::remove_file(&copy);
     let output = output.map_err(|e| CommandError::failed(format!("can't run pkexec: {e}")))?;
     if output.status.success() {
@@ -614,7 +627,22 @@ fn setup(engine: &mut Engine, _params: &Params) -> Output {
             .lines()
             .map(str::to_owned)
             .collect();
-        return Ok(json!({"installed": true, "steps": installed}));
+        let mut result = json!({"installed": true, "steps": installed});
+        // VMs run without it, so a problem with it is told, not fatal.
+        #[cfg(target_os = "linux")]
+        if let Some(network) = &shared
+            && let Err(why) = crate::default_network::adopt(host, network)
+            && let Some(object) = result.as_object_mut()
+        {
+            log::warn!("the shared network isn't set up: {why}");
+            object.insert(
+                "warning".into(),
+                json!(format!(
+                    "The fast shared network couldn't be set up ({why}), so new VMs get their own NAT."
+                )),
+            );
+        }
+        return Ok(result);
     }
     if output.status.code() == Some(PKEXEC_REFUSED) {
         return Err(CommandError::Failed(

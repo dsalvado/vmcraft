@@ -59,7 +59,11 @@ fn networks_are_made_listed_changed_and_deleted() {
     let mut engine = engine(&dir);
     assert_eq!(
         run(&registry, &mut engine, "network.list", json!({})),
-        json!({"networks": []})
+        json!({
+            "networks": [],
+            "default": null,
+            "default_problem": "The fast shared network isn't set up on this computer yet.",
+        })
     );
 
     let lab = run(
@@ -239,13 +243,54 @@ fn adapters_connect_to_networks_and_keep_them_in_use() {
     assert_eq!(
         Bundle::open(&bundle).unwrap().spec().nics[0].network,
         NetworkAttachment::NatNetwork {
-            network: "lab".into()
+            network: "lab".into(),
+            forwards: vec![],
         }
+    );
+
+    // A NAT network has port forwards too, and they move with the adapter between it
+    // and the VM's own NAT.
+    let forward = json!({"protocol": "tcp", "host_address": "127.0.0.1", "host_port": 2222, "guest_port": 22});
+    let added = run(
+        &registry,
+        &mut engine,
+        "vm.forward-add",
+        json!({"bundle": bundle, "host-port": 2222, "guest-port": 22}),
+    );
+    assert_eq!(added["forwards"], json!([forward]));
+    for (network, expected) in [
+        ("nat", json!({"mode": "nat", "forwards": [forward]})),
+        (
+            "lab",
+            json!({"mode": "nat-network", "network": "lab", "forwards": [forward]}),
+        ),
+    ] {
+        let attached = run(
+            &registry,
+            &mut engine,
+            "vm.network",
+            json!({"bundle": bundle, "network": network}),
+        );
+        assert_eq!(attached["network"], expected);
+    }
+    run(
+        &registry,
+        &mut engine,
+        "vm.forward-remove",
+        json!({"bundle": bundle, "host-port": 2222}),
     );
 
     let listed = run(&registry, &mut engine, "network.list", json!({}));
     assert_eq!(listed["networks"][0]["used_by"][0]["name"], "Web");
     assert_eq!(listed["networks"][0]["used_by"][0]["adapter"], "net0");
+    // No setup here: new VMs get their own NAT, and the list says why.
+    assert_eq!(listed["default"], json!(null));
+    assert!(
+        listed["default_problem"]
+            .as_str()
+            .unwrap()
+            .contains("isn't set up")
+    );
     let why = refused(
         &registry,
         &mut engine,
@@ -435,5 +480,5 @@ fn port_forwards_are_added_and_removed_on_nat_adapters() {
         "vm.forward-add",
         json!({"bundle": bundle, "host-port": 8080, "guest-port": 80, "adapter": "net0"}),
     );
-    assert!(why.contains("isn't on the VM's own NAT"), "{why}");
+    assert!(why.contains("isn't on a NAT network"), "{why}");
 }

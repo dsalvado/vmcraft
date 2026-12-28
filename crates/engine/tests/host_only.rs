@@ -282,3 +282,197 @@ fn without_the_helper_a_host_only_start_says_how_to_get_it() {
     let error = engine.prepare_networks(&spec).unwrap_err().to_string();
     assert!(error.contains("doesn't exist"), "{error}");
 }
+
+/// The network helper as its service runs it, minus polkit, on `dir`'s socket.
+fn serve_helper(dir: &TempDir) {
+    let listener = UnixListener::bind(dir.path().join("netd.sock")).unwrap();
+    let service = Arc::new(Service::new(
+        Box::new(SystemRunner),
+        Box::new(AllowAll),
+        "/sys",
+    ));
+    std::thread::spawn(move || {
+        netd::server::serve(
+            &listener,
+            &service,
+            Path::new("/proc"),
+            &AtomicBool::new(false),
+        );
+    });
+}
+
+fn command(program: &str, args: &[&str]) {
+    let output = Command::new(program).args(args).output().unwrap();
+    assert!(output.status.success(), "{program} {args:?}: {output:?}");
+}
+
+/// The setup's shared network becomes the one new VMs join; a firewall that drops its
+/// traffic sends new VMs back to their own NAT; and a forward, TCP and UDP, reaches a
+/// guest on it. A second network namespace stands for the guest.
+#[test]
+#[ignore = "needs unshare, nsenter, ip and nft; works in its own namespace"]
+fn new_vms_join_the_shared_network_and_forwards_reach_them() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream, UdpSocket};
+
+    if std::env::var_os(IN_NAMESPACE).is_none() {
+        return in_namespace("new_vms_join_the_shared_network_and_forwards_reach_them");
+    }
+    let dir = TempDir::new().unwrap();
+    command("ip", &["link", "set", "lo", "up"]);
+    // DNS servers a VM can reach, whatever the test's computer uses.
+    let resolv = dir.path().join("resolv.conf");
+    std::fs::write(&resolv, "nameserver 192.0.2.53\n").unwrap();
+    command(
+        "mount",
+        &["--bind", resolv.to_str().unwrap(), "/etc/resolv.conf"],
+    );
+    serve_helper(&dir);
+    let mut host = host_in(&dir);
+    host.settings = dir.path().join("settings.json");
+    host.vm_folder = dir.path().join("vms");
+    let network = engine::default_network::plan(&host).unwrap();
+    assert!(engine::default_network::ready(&host).is_err(), "not set up");
+    let subnet = network.subnet.unwrap();
+    let bridge = interfaces::bridge(&network.name);
+    let address = format!("{}/{}", subnet.host(), subnet.prefix());
+    // Twice, as a setup run again does.
+    for _ in 0..2 {
+        netd::install::share(&host.netd_socket, &bridge, &address).unwrap();
+    }
+    engine::default_network::adopt(&host, &network).unwrap();
+    assert_eq!(
+        engine::default_network::ready(&host),
+        Ok(network.name.clone())
+    );
+
+    let mut engine = Engine::new(host);
+    let registry = engine::commands::Registry::default();
+    let folder = dir.path().join("vms").to_string_lossy().into_owned();
+    let mut run = |id: &str, arguments: Value| {
+        registry
+            .run(&mut engine, id, arguments.as_object().unwrap())
+            .unwrap()
+    };
+    let made = run(
+        "vm.create",
+        json!({"name": "Fast", "folder": folder, "disk-gib": 0}),
+    );
+    assert!(made.get("network_note").is_none(), "{made}");
+    let bundle = made["bundle"].clone();
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    drop(tcp);
+    for protocol in ["tcp", "udp"] {
+        run(
+            "vm.forward-add",
+            json!({"bundle": bundle, "host-port": port, "guest-port": 7, "protocol": protocol}),
+        );
+    }
+
+    // Another firewall drops forwarded traffic: the next VM gets its own NAT.
+    command("nft", &["add", "table", "ip", "filter"]);
+    let drops = "{ type filter hook forward priority 0; policy drop; }";
+    command("nft", &["add", "chain", "ip", "filter", "FORWARD", drops]);
+    let slow = run(
+        "vm.create",
+        json!({"name": "Blocked", "folder": folder, "disk-gib": 0}),
+    );
+    let note = slow["network_note"].as_str().unwrap();
+    assert!(note.contains("ip filter FORWARD"), "{note}");
+    command("nft", &["delete", "table", "ip", "filter"]);
+
+    // The "guest": a namespace joined to the bridge, with the VM's MAC and a lease.
+    let spec = Bundle::open(Path::new(bundle.as_str().unwrap()))
+        .unwrap()
+        .spec()
+        .clone();
+    assert_eq!(spec.nics[0].network.network(), Some(network.name.as_str()));
+    let mac = spec.nics[0].mac.to_string();
+    let guest_ip = Ipv4Addr::from(u32::from(subnet.host()) + 1);
+    let mut guest = Command::new("unshare")
+        .args(["--net", "sleep", "120"])
+        .spawn()
+        .unwrap();
+    let pid = guest.id().to_string();
+    std::thread::sleep(Duration::from_millis(500));
+    command(
+        "ip",
+        &["link", "add", "vh", "type", "veth", "peer", "name", "vg"],
+    );
+    command("ip", &["link", "set", "vg", "address", &mac]);
+    command("ip", &["link", "set", "vg", "netns", &pid]);
+    command("ip", &["link", "set", "vh", "master", &bridge, "up"]);
+    let inside = |args: &[&str]| {
+        let mut all = vec!["-t", pid.as_str(), "--net"];
+        all.extend(args);
+        command("nsenter", &all);
+    };
+    let guest_address = format!("{guest_ip}/24");
+    inside(&["ip", "addr", "add", &guest_address, "dev", "vg"]);
+    inside(&["ip", "link", "set", "vg", "up"]);
+    switch::save_leases(
+        &engine.host.leases_path(&network.name),
+        &[dhcp::LeaseRecord {
+            mac,
+            ip: guest_ip,
+            expires: u64::MAX,
+            bound: true,
+        }],
+    )
+    .unwrap();
+    let (ready, started) = std::sync::mpsc::channel();
+    let ns = std::fs::File::open(format!("/proc/{pid}/ns/net")).unwrap();
+    std::thread::spawn(move || {
+        nix::sched::setns(&ns, nix::sched::CloneFlags::CLONE_NEWNET).unwrap();
+        let tcp = TcpListener::bind((guest_ip, 7)).unwrap();
+        let udp = UdpSocket::bind((guest_ip, 7)).unwrap();
+        ready.send(()).unwrap();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 2048];
+            while let Ok((length, from)) = udp.recv_from(&mut buffer) {
+                udp.send_to(&buffer[..length], from).unwrap();
+            }
+        });
+        for stream in tcp.incoming() {
+            let mut stream = stream.unwrap();
+            let mut text = Vec::new();
+            stream.read_to_end(&mut text).unwrap();
+            stream.write_all(&text).unwrap();
+        }
+    });
+    started.recv().unwrap();
+
+    let forwards = engine::bridges::forward_ports(&engine.host, &spec).unwrap();
+    let sent = vec![b'x'; 64 << 20];
+    let start = Instant::now();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut writer = client.try_clone().unwrap();
+    let copy = sent.clone();
+    let writing = std::thread::spawn(move || {
+        writer.write_all(&copy).unwrap();
+        writer.shutdown(std::net::Shutdown::Write).unwrap();
+    });
+    let mut back = Vec::new();
+    client.read_to_end(&mut back).unwrap();
+    writing.join().unwrap();
+    assert!(back == sent, "{} bytes came back", back.len());
+    eprintln!("64 MiB each way through a forward in {:?}", start.elapsed());
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    udp.send_to(b"ping", ("127.0.0.1", port)).unwrap();
+    let mut answer = [0; 16];
+    let (length, _) = udp.recv_from(&mut answer).unwrap();
+    assert_eq!(&answer[..length], b"ping");
+
+    // The VM stops: open connections end and the port is free again.
+    let mut open = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    open.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(forwards);
+    assert!(matches!(open.read(&mut answer), Ok(0) | Err(_)));
+    drop(open);
+    TcpListener::bind(("127.0.0.1", port)).unwrap();
+    guest.kill().unwrap();
+    guest.wait().unwrap();
+}

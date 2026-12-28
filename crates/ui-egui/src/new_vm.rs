@@ -363,6 +363,9 @@ pub struct NewVmForm {
     /// This host's networks, once `network.list` answered.
     pub networks: Option<Vec<NetworkView>>,
     pub networks_error: Option<String>,
+    /// The shared NAT network new VMs join when none is chosen, once `network.list`
+    /// answered; none when they get their own NAT.
+    pub default_network: Option<String>,
     /// This computer's logical processors (0 when unknown) and memory.
     pub threads: u64,
     pub host_memory_mib: Option<u64>,
@@ -641,6 +644,7 @@ impl NewVmForm {
             network: String::new(),
             networks: None,
             networks_error: None,
+            default_network: None,
             threads: info
                 .get("threads")
                 .and_then(Value::as_u64)
@@ -1012,10 +1016,14 @@ impl NewVmForm {
             })
     }
 
-    /// What `vm.create`'s `network` gets, when not its own NAT.
+    /// What `vm.create`'s `network` gets; none leaves the choice to it.
     pub fn network_argument(&self) -> Option<String> {
         match self.network_kind.as_str() {
             "none" => Some("disconnected".into()),
+            // Its own NAT, chosen over the network new VMs join.
+            "nat" if self.network.trim().is_empty() && self.default_network.is_some() => {
+                Some("nat".into())
+            }
             _ if self.network.trim().is_empty() => None,
             _ => Some(self.network.trim().to_owned()),
         }
@@ -1410,6 +1418,10 @@ impl NewVmForm {
                             .and_then(Value::as_str)
                             .map(|t| t.chars().take(64).collect())
                     };
+                    self.default_network = text(&listed, "default");
+                    if self.network_kind == "nat" && self.network.is_empty() {
+                        self.network = self.default_network.clone().unwrap_or_default();
+                    }
                     self.networks = Some(
                         listed
                             .get("networks")

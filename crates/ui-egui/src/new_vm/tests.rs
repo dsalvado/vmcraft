@@ -468,6 +468,19 @@ fn custom_s_processors_network_and_disk_reach_vm_create() {
     form.network_kind = "none".into();
     assert_eq!(arguments(&form)["network"], "disconnected");
 
+    // The shared network new VMs join is picked by itself; the VM's own NAT is still
+    // there to choose.
+    form.network_kind = "nat".into();
+    form.network = String::new();
+    form.answer(
+        "network.list",
+        Ok(json!({"networks": [{"name": "shared-nat", "mode": "nat"}], "default": "shared-nat"})),
+    );
+    assert_eq!(arguments(&form)["network"], "shared-nat");
+    form.network = String::new();
+    assert_eq!(arguments(&form)["network"], "nat");
+    form.network_kind = "none".into();
+
     // The disk's bus, and its room taken now.
     form.disk_bus = "nvme".into();
     form.allocate = true;

@@ -359,6 +359,9 @@ impl NetworkChoice {
         for other in networks_here.iter().filter(|n| **n != self.name) {
             entries.push((format!("to:{other}"), format!("Connect to {other} instead")));
         }
+        if self.mode.as_deref() == Some("nat") {
+            entries.push(("to:nat".to_owned(), "Use the VM's own NAT".to_owned()));
+        }
         entries.push((
             "disconnect".to_owned(),
             "Leave its adapters unplugged".to_owned(),

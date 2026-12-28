@@ -12,6 +12,7 @@ logging and the console's device bar, LOG.1 to LOG.6 with HW.1; LOG.1 to LOG.6 a
 
 | Task | State |
 | --- | --- |
+| PERF.7 The fast network by default (`engine::default_network`, `engine::forwards`, `engine/tests/host_only.rs`) | Done 28 Dec 2026: the system setup makes a shared NAT network (`shared-nat`) with the password it asks for anyway, and new VMs join it, since the kernel moves its packets (vhost-net) where a VM's own NAT goes through QEMU. Where it isn't set up or can't work (another firewall drops forwarded traffic, overlapping addresses, no DNS server a VM can reach), new VMs keep their own NAT and the result says why. Adapters on NAT networks have port forwards, relayed by the agent without root. Existing VMs and imports are unchanged. Tested in throwaway network namespaces; not yet timed with a real guest. |
 | S0.1 Cargo workspace, lints (never-crash, no `unsafe`), toolchain file | Done |
 | S0.2 `cargo xtask ci`: fmt, clippy, tests, assets, layers, cargo-deny, wasm build | Done |
 | S0.3 `vm-core` with the `branding` module | Done |

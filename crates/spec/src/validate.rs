@@ -560,9 +560,11 @@ fn check_devices(p: &mut Problems, spec: &VmSpec) {
                 "only an adapter on a bridged network can use a virtual function",
             );
         }
-        if let NetworkAttachment::Nat { forwards } = &nic.network {
-            check_forwards(p, &format!("nics[{i}].network.forwards"), forwards);
-        }
+        check_forwards(
+            p,
+            &format!("nics[{i}].network.forwards"),
+            nic.network.forwards(),
+        );
     }
 }
 
