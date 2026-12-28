@@ -19,7 +19,7 @@ use craft::ui::contract::{
     ShowCollection as _, ShowContainer as _, Tracked,
 };
 use craft::ui::display::{Divider, Icon, Shade, Text};
-use craft::ui::layout::{CellAlign, GridFit};
+use craft::ui::layout::GridFit;
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
@@ -230,6 +230,20 @@ fn matches_search(vm: &VmTab, search: &str) -> bool {
         || vm.bundle.to_lowercase().contains(&search)
 }
 
+/// Where the open VM tabs are kept between launches (UI.20).
+const TABS_KEY: SaveKey = SaveKey::new("ui_egui.tabs");
+/// Where the kept tabs' last `vm.info` reads are kept between launches (UI.20).
+const INFO_KEY: SaveKey = SaveKey::new("ui_egui.vm_info");
+/// At most this many tabs come back.
+const MAX_KEPT_TABS: usize = 64;
+
+/// The VM tabs kept between launches: their bundles in order, and the one in front.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct KeptTabs {
+    open: Vec<String>,
+    shown: Option<String>,
+}
+
 /// What the console says while Autofit Guest waits for the guest tools.
 pub const GUEST_KEEPS_SIZE: &str = "The console scales the VM's screen to fit. The guest takes the tab's size once its guest tools are running.";
 /// The height kept under the console for the device bar.
@@ -314,6 +328,14 @@ pub struct Vmcraft {
     /// `vm.info` of the VM in front, by bundle, for its device list; read again after
     /// a dialog changed something.
     hardware: Option<(String, Value)>,
+    /// The last `vm.info` read for each VM, drawn at once when its page shows while
+    /// the engine is asked again on the next frame (UI.20); kept between launches
+    /// for the kept tabs.
+    info_cache: std::collections::HashMap<String, Value>,
+    /// A VM whose page drew from the cache and is read afresh on the next frame.
+    info_due: Option<String>,
+    /// The cache changed since it was last saved.
+    info_changed: bool,
     /// The summary page's Compatibility section shows the needs that are met in full.
     compat_expanded: bool,
     /// The status bar's line about the VM in front's USB devices and shared folders.
@@ -350,6 +372,11 @@ pub struct Vmcraft {
     full_screen_applied: bool,
     /// The open tabs' VMs last seen running, to notice when they stop (UI.8).
     seen_running: std::collections::HashSet<String>,
+    /// The VM tabs come back at launch and are kept as they change (the desktop app
+    /// turns it on; UI.20). `None` until the first frame has restored them.
+    remember_tabs: bool,
+    tabs_restored: bool,
+    tabs_kept: Option<KeptTabs>,
     /// Files dropped on a console, on their way into the guest.
     copies: crate::copies::Copies,
     /// VMs started with Power On and Connect, waiting for their guest to answer.
@@ -480,6 +507,12 @@ impl Vmcraft {
             full_screen: false,
             full_screen_applied: false,
             seen_running: std::collections::HashSet::new(),
+            remember_tabs: false,
+            info_cache: std::collections::HashMap::new(),
+            info_due: None,
+            info_changed: false,
+            tabs_restored: false,
+            tabs_kept: None,
             copies: crate::copies::Copies::default(),
             connect_after: Vec::new(),
             jobs: crate::jobs::Jobs::default(),
@@ -1218,6 +1251,70 @@ impl Vmcraft {
         self.dialog = Some(Open::FirstRun(Box::new(crate::first_run::FirstRun::new(
             readiness, setup,
         ))));
+    }
+
+    /// Brings back the VM tabs open when the window last closed, and keeps them as they
+    /// change (UI.20). The desktop app asks for it; tests and scripts don't.
+    pub fn with_kept_tabs(mut self) -> Self {
+        self.remember_tabs = true;
+        self
+    }
+
+    /// Restores the kept tabs on the first frame (those whose VMs are still in the
+    /// library, the one in front again in front), then saves them whenever they change.
+    fn keep_tabs(&mut self, ctx: &egui::Context) {
+        if !self.remember_tabs {
+            return;
+        }
+        if !self.tabs_restored {
+            self.tabs_restored = true;
+            let kept: KeptTabs = craft::ui::runtime::memory::saved_value(ctx, &TABS_KEY);
+            let cached: std::collections::HashMap<String, Value> =
+                craft::ui::runtime::memory::saved_value(ctx, &INFO_KEY);
+            for (bundle, info) in cached {
+                if kept.open.contains(&bundle) && info.is_object() {
+                    self.info_cache.entry(bundle).or_insert(info);
+                }
+            }
+            let mut shown = None;
+            for bundle in kept.open.iter().take(MAX_KEPT_TABS) {
+                let Some(vm) = self.library.iter().find(|vm| &vm.bundle == bundle).cloned() else {
+                    continue;
+                };
+                if !self.tabs.iter().any(|tab| tab.bundle == vm.bundle) {
+                    self.tabs.push(vm);
+                }
+                if kept.shown.as_ref() == Some(bundle) {
+                    shown = Some(self.tabs.len());
+                }
+            }
+            if let Some(at) = shown {
+                self.selected = at;
+            }
+            self.refresh_status();
+        }
+        let now = KeptTabs {
+            open: self.tabs.iter().map(|tab| tab.bundle.clone()).collect(),
+            shown: self.current().map(|tab| tab.bundle.clone()),
+        };
+        if self.tabs_kept.as_ref() != Some(&now) {
+            craft::ui::runtime::memory::set_saved_value(ctx, &TABS_KEY, now.clone());
+            self.tabs_kept = Some(now);
+            self.info_changed = true;
+        }
+        // The last reads of the kept tabs' VMs, for their pages at the next launch.
+        if std::mem::take(&mut self.info_changed) {
+            let kept: std::collections::HashMap<String, Value> = self
+                .tabs
+                .iter()
+                .filter_map(|tab| {
+                    self.info_cache
+                        .get(&tab.bundle)
+                        .map(|info| (tab.bundle.clone(), info.clone()))
+                })
+                .collect();
+            craft::ui::runtime::memory::set_saved_value(ctx, &INFO_KEY, kept);
+        }
     }
 
     /// Opens Set Up This Computer at launch when it wasn't seen yet, or while something
@@ -2439,6 +2536,8 @@ impl Vmcraft {
 
     /// Shows the window.
     pub fn ui(&mut self, ui: &mut Ui) {
+        self.keep_tabs(ui.ctx());
+        self.read_due_info(ui.ctx());
         self.sync_menu_tabs();
         self.poll_picker();
         if let Some(folder) = self.to_reveal.take() {
@@ -2890,6 +2989,14 @@ impl Vmcraft {
     }
 
     fn body(&mut self, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
+        // The shell measures its regions in an invisible sizing pass on their first
+        // frames. The body fills whatever room it gets, so it only claims that room
+        // there: drawing the page too would put its widgets' ids on the screen twice
+        // in one frame (egui's red "ID clash" warnings, UI.20).
+        if ui.is_sizing_pass() {
+            ui.allocate_space(ui.available_size());
+            return;
+        }
         let keys: Vec<usize> = (0..=self.tabs.len()).collect();
         let source = keyed(&keys, |key: &usize| *key);
         let titles: Vec<String> = std::iter::once("Home".to_owned())
@@ -3574,11 +3681,27 @@ impl Vmcraft {
                     Icon::new(library::vm_icon(running)).show(ui);
                     vm_name(ui, &tab.name);
                 });
-                Grid::new(SUMMARY_COLUMNS)
-                    .gap(Gap::Section)
-                    .cells(CellAlign::Top)
-                    .fill_width()
-                    .show(ui, |ui, _| {
+                // Two equal columns, split here rather than by craft's grid: the grid
+                // lays its cells out more than once on its first frame to choose an
+                // arrangement, which puts the sections' ids at two places in one
+                // frame (egui's red "ID clash" warnings, UI.20).
+                let gap = Gap::Section.points(ui);
+                let column = ((ui.available_width() - gap) / 2.0).max(0.0);
+                let spacing = ui.spacing().item_spacing;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let half = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui)| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(column, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = spacing;
+                                ui.set_width(column);
+                                body(ui);
+                            },
+                        );
+                    };
+                    half(ui, &mut |ui| {
                         Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
                             Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
                                 // Only what can run now, each with its icon, as the
@@ -3649,6 +3772,9 @@ impl Vmcraft {
                             });
                             copy_password = self.password_panel(ui, &info, &tab.bundle);
                         });
+                    });
+                    ui.add_space(gap);
+                    half(ui, &mut |ui| {
                         Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
                             if !needs.is_empty() {
                                 crate::compat_view::banner(ui, &needs, "This VM");
@@ -3709,6 +3835,7 @@ impl Vmcraft {
                             }
                         });
                     });
+                });
             });
         self.compat_expanded = compat_expanded;
         if let Some(id) = compat_fire {
@@ -4218,9 +4345,6 @@ fn last_screen_ui(ui: &mut Ui, texture: &egui::TextureHandle, size: [u32; 2], wi
 /// Said when a console password was copied.
 const PASSWORD_COPIED: &str = "Password copied. Store it in your password manager now: this was a one-time offer, and vmcraft no longer keeps it.";
 
-/// The summary page's two columns: devices and details, then console, network and
-/// guest tools.
-const SUMMARY_COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 /// A device line: its icon, what it is, what it has.
 const DEVICE_COLUMNS: &[ColumnWidth] = &[
     // The 15-point icon and the gap after it.
@@ -4242,6 +4366,17 @@ impl Vmcraft {
         {
             return info.clone();
         }
+        // What was read last time, at once; the engine is asked on the next frame.
+        if let Some(cached) = self.info_cache.get(bundle) {
+            self.info_due = Some(bundle.to_owned());
+            return cached.clone();
+        }
+        self.read_hardware(bundle)
+    }
+
+    /// Reads `vm.info` (with the snapshots and the compatibility summary) of the VM
+    /// at `bundle` from the engine, for its page and the cache.
+    fn read_hardware(&mut self, bundle: &str) -> Value {
         let mut arguments = Map::new();
         arguments.insert("bundle".into(), Value::String(bundle.to_owned()));
         let mut info = self
@@ -4258,8 +4393,26 @@ impl Vmcraft {
         {
             object.insert("compatibility".into(), compatibility);
         }
+        // An engine that can't answer yet leaves the last answer on the page.
+        if info.is_null()
+            && let Some(cached) = self.info_cache.get(bundle)
+        {
+            info = cached.clone();
+        } else if !info.is_null() {
+            self.info_cache.insert(bundle.to_owned(), info.clone());
+            self.info_changed = true;
+        }
         self.hardware = Some((bundle.to_owned(), info.clone()));
         info
+    }
+
+    /// Reads afresh the VM whose page last drew from the cache, and asks for a frame
+    /// to show it.
+    fn read_due_info(&mut self, ctx: &egui::Context) {
+        if let Some(bundle) = self.info_due.take() {
+            self.read_hardware(&bundle);
+            ctx.request_repaint();
+        }
     }
 
     /// The Guest tools panel: the badge, why, an install's progress, and Install or

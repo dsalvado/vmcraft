@@ -44,10 +44,13 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, body: impl FnOnce(&m
                 .label(title.to_owned())
                 .show(ui);
             let text = title_text(ui, title).rect;
-            if ui
-                .interact(text, id.with("title"), egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
+            // Not in a measuring pass: the title's click area has a fixed id, which
+            // the real pass then registers again (an egui "ID clash", UI.20).
+            if !ui.is_sizing_pass()
+                && ui
+                    .interact(text, id.with("title"), egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
             {
                 open = !open;
             }

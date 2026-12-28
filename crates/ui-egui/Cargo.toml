@@ -16,6 +16,8 @@ wasm = true
 vm-core.workspace = true
 craft = { workspace = true, features = ["ui", "menu", "keymap"] }
 egui.workspace = true
+# Keeps the open VM tabs in craft's saved state (UI.20).
+serde.workspace = true
 serde_json.workspace = true
 vt100.workspace = true
 # Wipes a password typed into the New VM wizard once the form goes.

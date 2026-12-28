@@ -87,7 +87,8 @@ fn main() -> ExitCode {
                 .with_picker(Box::new(backend::NativePicker::new(ctx)))
                 .with_host_clipboard(Box::new(backend::SystemClipboard::default()))
                 .with_window_opener(Box::new(backend::open_window))
-                .with_first_run(),
+                .with_first_run()
+                .with_kept_tabs(),
         )
     }) {
         Ok(()) => ExitCode::SUCCESS,
