@@ -138,10 +138,20 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           prerelease=
-          case "$version" in 0.*) prerelease=--prerelease ;; esac
+          beta=
+          case "$version" in
+            0.*)
+              prerelease=--prerelease
+              beta="This is a beta, for trying vmcraft before 1.0. Please report what goes wrong in the repository's issues (security problems privately, as SECURITY.md says)."
+              ;;
+          esac
           cat > notes.md <<EOF
           vmcraft $version for Linux (x86_64): an AppImage, a deb and an rpm, built on
           Ubuntu 24.04 (glibc 2.39 or newer), from ${GITHUB_SHA::12}, reproducibly.
+
+          $beta
+
+          The user guide: https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/guide/README.md
 
           QEMU, OVMF and swtpm come from your distribution: the deb and rpm recommend them.
           After installing, vmcraft's Set Up This Computer shows anything still missing.

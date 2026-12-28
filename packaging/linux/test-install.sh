@@ -11,7 +11,9 @@
 # serial port (the first is the console) and power the VM off; this script prints them and exits 0 only if the
 # last says PASS. Needs qemu-system-x86_64, qemu-img and python3; KVM when it can.
 #
-# Settings: TIMEOUT (seconds, default 1200), KEEP=1 keeps the work folder.
+# Settings: TIMEOUT (seconds, default 1200), KEEP=1 keeps the work folder, and
+# CHECKS=first-run runs packaging/linux/first-run-checks.sh instead, which times a first
+# run on the fresh system (M9.12).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGE="$(realpath "${1:?usage: test-install.sh <package.deb|.rpm> <cloud-image>}")"
@@ -36,7 +38,11 @@ trap cleanup EXIT
 SERVE="$WORK/serve"
 mkdir -p "$SERVE"
 cp "$PACKAGE" "$SERVE/$(basename "$PACKAGE")"
-install -m644 "$HERE/test-install-checks.sh" "$SERVE/checks.sh"
+case "${CHECKS:-install}" in
+  install) install -m644 "$HERE/test-install-checks.sh" "$SERVE/checks.sh" ;;
+  first-run) install -m644 "$HERE/first-run-checks.sh" "$SERVE/checks.sh" ;;
+  *) echo "error: CHECKS is install or first-run, not $CHECKS" >&2; exit 2 ;;
+esac
 PORT="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 URL="http://10.0.2.2:$PORT"
 cat >"$SERVE/meta-data" <<EOF

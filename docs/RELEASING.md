@@ -61,6 +61,12 @@ packaging/linux/test-install.sh dist/vmcraft-*-linux-x86_64.deb "$CLOUD_IMAGE"
 `KEEP=1` keeps the work folder with the VM's console log; `TIMEOUT` (seconds) changes
 the 20-minute limit.
 
+`CHECKS=first-run` runs `packaging/linux/first-run-checks.sh` in the VM instead: it
+times a first run on the fresh system, from installing the deb with the packages it
+recommends, through the fixes `host readiness` names, to a first VM running (the polish
+bar's "ready in under 5 minutes"; the numbers are in `docs/polish-bar.md`). Run it on
+the deb of each release before tagging.
+
 ## What a release contains
 
 - The packages, built by `packaging/linux/package.sh` (see BUILDING.md):
