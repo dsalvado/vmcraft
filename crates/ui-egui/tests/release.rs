@@ -135,5 +135,6 @@ fn done_marks_are_read_from_the_plan() {
     assert!(!done("| X | Done soon. |"));
     let plan = plan();
     assert!(done(row(&plan, "M9.6").unwrap()));
-    assert!(!done(row(&plan, "M9.12").unwrap()));
+    // A task that waits on craft-libs, so stays open for now.
+    assert!(!done(row(&plan, "M9.6c").unwrap()));
 }
