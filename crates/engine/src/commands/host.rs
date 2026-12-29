@@ -361,6 +361,8 @@ fn readiness(engine: &mut Engine, _params: &Params) -> Output {
         .is_ok_and(|settings| settings.first_run_done);
     Ok(json!({
         "ready": ready(&items),
+        // This computer's family of distributions, whose install commands come first.
+        "family": crate::readiness::Family::of_this_computer().map(crate::readiness::Family::id),
         "first_run_done": first_run_done,
         "items": items,
         // What one host.setup fixes, and whether it can run here.

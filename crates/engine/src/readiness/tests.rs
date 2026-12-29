@@ -121,12 +121,75 @@ fn qemu_missing_or_too_old_blocks() {
     host.qemu_img = None;
     let items = check(&host, &probe);
     assert_eq!(find(&items, "qemu").state, State::Missing);
+    let Some(Fix::Install { package, .. }) = &find(&items, "qemu-img").fix else {
+        panic!("qemu-img should be installed");
+    };
+    assert_eq!(package, "qemu-utils");
+}
+
+#[test]
+fn the_family_comes_from_os_release() {
+    let ubuntu = "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n";
+    assert_eq!(Family::from_os_release(ubuntu), Some(Family::Debian));
+    let fedora = "NAME=\"Fedora Linux\"\nID=fedora\n";
+    assert_eq!(Family::from_os_release(fedora), Some(Family::Fedora));
+    let alma = "ID=\"almalinux\"\nID_LIKE=\"rhel centos fedora\"\n";
+    assert_eq!(Family::from_os_release(alma), Some(Family::Fedora));
+    let tumbleweed = "ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n";
+    assert_eq!(Family::from_os_release(tumbleweed), Some(Family::Suse));
+    let mint = "ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n";
+    assert_eq!(Family::from_os_release(mint), Some(Family::Debian));
+    assert_eq!(Family::from_os_release("ID=arch\n"), None);
+    assert_eq!(Family::from_os_release(""), None);
+    assert_eq!(Family::from_os_release("\u{0}\u{ffff}=\n=ID"), None);
+}
+
+#[test]
+fn an_install_names_the_command_for_each_family() {
+    let Fix::Install {
+        commands,
+        guide,
+        download,
+        ..
+    } = install("qemu", "qemu-system-x86")
+    else {
+        panic!("an install");
+    };
+    let lines: Vec<(&str, &str)> = commands
+        .iter()
+        .map(|c| (c.family, c.command.as_str()))
+        .collect();
     assert_eq!(
-        find(&items, "qemu-img").fix,
-        Some(Fix::Install {
-            package: "qemu-utils".into()
-        })
+        lines,
+        [
+            ("debian", "sudo apt install qemu-system-x86"),
+            ("fedora", "sudo dnf install qemu-kvm"),
+            ("suse", "sudo zypper install qemu-x86"),
+        ]
     );
+    assert!(guide.ends_with("getting-started.md#getting-the-parts-vmcraft-uses"));
+    assert_eq!(download, None);
+
+    let Fix::Install {
+        commands, download, ..
+    } = install("swtpm", "swtpm")
+    else {
+        panic!("an install");
+    };
+    assert_eq!(commands[0].command, "sudo apt install swtpm swtpm-tools");
+    assert_eq!(download, None);
+}
+
+#[test]
+fn virtio_win_comes_from_its_publishers_page() {
+    let Fix::Install {
+        commands, download, ..
+    } = install("virtio-win", "virtio-win")
+    else {
+        panic!("an install");
+    };
+    assert!(commands.is_empty());
+    assert_eq!(download.as_deref(), Some(VIRTIO_WIN_DOWNLOADS));
 }
 
 #[test]
@@ -194,6 +257,14 @@ fn items_serialize_for_the_command() {
     assert_eq!(value["state"], "missing");
     assert_eq!(value["fix"]["kind"], "install");
     assert_eq!(value["fix"]["package"], "qemu-utils");
+    assert_eq!(value["fix"]["commands"][0]["family"], "debian");
+    assert_eq!(
+        value["fix"]["commands"][0]["command"],
+        "sudo apt install qemu-utils"
+    );
+    assert_eq!(value["fix"]["commands"][1]["systems"], "Fedora");
+    assert!(value["fix"]["guide"].is_string());
+    assert!(value["fix"]["download"].is_null());
 }
 
 #[test]

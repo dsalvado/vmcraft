@@ -1,6 +1,8 @@
 //! Set Up This Computer (M9.3) over a real engine: it opens at launch on a computer
 //! that lacks what VMs need, Later records it seen, Help opens it again, and on a ready
-//! computer it goes straight to the New Virtual Machine wizard.
+//! computer it goes straight to the New Virtual Machine wizard. A missing part names
+//! the command for this computer's distribution (Copy) and the others', with links to
+//! the guide and, where nothing packages it, the publisher's page (UI.17).
 
 #![cfg(unix)]
 #![allow(
@@ -106,7 +108,10 @@ fn a_bare_computer_gets_the_screen_until_it_can_run_vms() {
     let mut fixture = fixture(&app);
     assert!(shows(&fixture, "VMs can't run here yet"));
     // No QEMU in the test's host: named with the package that gives it.
-    assert!(shows(&fixture, "Install qemu-system-x86"));
+    // Whichever distribution runs the test, Ubuntu's command is on the screen.
+    assert!(shows(&fixture, "sudo apt install qemu-system-x86"));
+    assert!(shows(&fixture, "sudo dnf install qemu-kvm"));
+    assert!(fixture.by_label("How to Get It").is_some());
     // The network helper isn't answering: the setup fixes it, explained first.
     assert!(shows(&fixture, "Fixed with one password"));
     assert!(shows(
@@ -177,4 +182,93 @@ fn once_seen_on_a_ready_computer_it_stays_closed() {
     let dir = TempDir::new().unwrap();
     let (app, _) = launch(&dir, ready_computer(true));
     assert!(!screen_open(&app));
+}
+
+/// Three missing parts on a Fedora computer: QEMU, packaged; virtio-win, from its
+/// publisher.
+fn fedora_lacking_parts() -> Value {
+    let guide = "https://example.org/guide/getting-started.md#getting-the-parts-vmcraft-uses";
+    let virtio = "https://example.org/virtio-win";
+    json!({
+        "host.readiness": {
+            "ready": false, "first_run_done": false, "can_set_up": true, "why_not": null,
+            "family": "fedora", "setup_fixes": [],
+            "items": [
+                {"id": "qemu", "title": "QEMU", "level": "required", "state": "missing",
+                 "detail": "qemu-system-x86_64 wasn't found.", "needed_for": "Running every VM.",
+                 "fix": {"kind": "install", "package": "qemu-system-x86", "guide": guide,
+                         "download": null, "commands": [
+                    {"family": "debian", "systems": "Ubuntu and Debian",
+                     "command": "sudo apt install qemu-system-x86"},
+                    {"family": "fedora", "systems": "Fedora",
+                     "command": "sudo dnf install qemu-kvm"},
+                    {"family": "suse", "systems": "openSUSE",
+                     "command": "sudo zypper install qemu-x86"}]}},
+                {"id": "virtio-win", "title": "Windows drivers (virtio-win)",
+                 "level": "optional", "state": "missing", "detail": "No virtio-win ISO.",
+                 "needed_for": "Installing Windows.",
+                 "fix": {"kind": "install", "package": "virtio-win", "guide": guide,
+                         "download": virtio, "commands": []}},
+            ],
+        },
+    })
+}
+
+fn opened(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .opened()
+        .iter()
+        .filter_map(|request| match request {
+            craft::ui::runtime::open::OpenRequest::Url { url, .. } => Some(url.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Presses `label` and gives the last page opened (the fixture keeps every request).
+fn press_and_open(fixture: &mut Fixture, label: &str) -> Option<String> {
+    let before = opened(fixture).len();
+    press(fixture, label);
+    fixture.idle(4);
+    let pages = opened(fixture);
+    assert!(pages.len() > before, "{label} opens a page");
+    pages.last().cloned()
+}
+
+#[test]
+fn a_missing_part_says_how_to_install_it_here_and_elsewhere() {
+    let dir = TempDir::new().unwrap();
+    let (app, _) = launch(&dir, fedora_lacking_parts());
+    let mut fixture = fixture(&app);
+    // This computer's command in the item, the others under it.
+    assert!(shows(
+        &fixture,
+        "Install it with: sudo dnf install qemu-kvm"
+    ));
+    assert!(shows(
+        &fixture,
+        "On Ubuntu and Debian: sudo apt install qemu-system-x86"
+    ));
+    assert!(shows(&fixture, "On openSUSE: sudo zypper install qemu-x86"));
+    assert!(!shows(&fixture, "On Fedora:"));
+    // virtio-win comes from its publisher, then Preferences.
+    assert!(shows(&fixture, "get it from its publisher's page"));
+
+    press(&mut fixture, "Copy Command");
+    let command = "sudo dnf install qemu-kvm".to_owned();
+    let mut copied = fixture.copied().contains(&command);
+    for _ in 0..4 {
+        fixture.frame(Vec::new());
+        copied |= fixture.copied().contains(&command);
+    }
+    assert!(copied, "this computer's command is copied");
+
+    let pages = press_and_open(&mut fixture, "Download Page");
+    assert_eq!(pages.as_deref(), Some("https://example.org/virtio-win"));
+    let pages = press_and_open(&mut fixture, "How to Get It");
+    assert_eq!(
+        pages.as_deref(),
+        Some("https://example.org/guide/getting-started.md#getting-the-parts-vmcraft-uses")
+    );
+    assert!(screen_open(&app), "links leave the screen open");
 }

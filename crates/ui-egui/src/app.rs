@@ -1647,6 +1647,9 @@ impl Vmcraft {
                 if let Some(command) = dialog.take_copy() {
                     self.to_copy.push(command);
                 }
+                if let Some(page) = dialog.take_open() {
+                    self.to_open = Some(page);
+                }
                 answer
             }
             Some(Open::Problem(dialog)) => {

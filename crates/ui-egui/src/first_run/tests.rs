@@ -14,6 +14,7 @@ fn readiness(ready: bool, done: bool) -> Value {
         "ready": ready,
         "first_run_done": done,
         "can_set_up": true,
+        "family": "fedora",
         "why_not": null,
         "setup_fixes": ["network-helper"],
         "items": [
@@ -33,7 +34,14 @@ fn readiness(ready: bool, done: bool) -> Value {
              "needed_for": "Shared NAT networks.", "fix": {"kind": "setup"}},
             {"id": "virtiofsd", "title": "Shared folders (virtiofsd)", "level": "optional",
              "state": "missing", "detail": "virtiofsd wasn't found.",
-             "needed_for": "Sharing folders.", "fix": {"kind": "install", "package": "virtiofsd"}},
+             "needed_for": "Sharing folders.", "fix": {"kind": "install", "package": "virtiofsd",
+                     "commands": [
+                         {"family": "debian", "systems": "Ubuntu and Debian",
+                          "command": "sudo apt install virtiofsd"},
+                         {"family": "fedora", "systems": "Fedora",
+                          "command": "sudo dnf install virtiofsd"}],
+                     "guide": "https://example.org/guide#parts",
+                     "download": null}},
             {"id": "qemu", "title": "QEMU", "level": "required", "state": "ok",
              "detail": "QEMU 8.2.", "needed_for": "Running every VM.", "fix": null},
         ],
@@ -57,7 +65,23 @@ fn the_items_are_read_most_important_first() {
             then: "Sign out and in again.".into()
         }
     );
-    assert_eq!(screen.checks[4].fix, Fix::Install("virtiofsd".into()));
+    let Fix::Install(install) = &screen.checks[4].fix else {
+        panic!("virtiofsd is installed");
+    };
+    assert_eq!(install.package, "virtiofsd");
+    assert_eq!(install.commands.len(), 2);
+    assert_eq!(
+        install.guide.as_deref(),
+        Some("https://example.org/guide#parts")
+    );
+    assert_eq!(install.download, None);
+    assert_eq!(screen.family.as_deref(), Some("fedora"));
+    assert_eq!(
+        install.command_for(screen.family.as_deref()),
+        Some("sudo dnf install virtiofsd")
+    );
+    assert_eq!(install.command_for(Some("suse")), None);
+    assert_eq!(install.command_for(None), None);
     assert_eq!(screen.checks[1].fix, Fix::None);
     let by_setup: Vec<&str> = screen.by_setup().iter().map(|c| c.id.as_str()).collect();
     assert_eq!(by_setup, ["network-helper"]);
@@ -110,6 +134,11 @@ fn hostile_answers_are_bounded_and_odd_items_left_out() {
                "fix": {"kind": "teleport"}}),
         json!({"id": "e", "title": "E", "level": "optional", "state": "missing",
                "fix": {"kind": "install"}}),
+        json!({"id": "f", "title": "F", "level": "optional", "state": "missing",
+               "fix": {"kind": "install", "package": "p",
+                       "guide": "javascript:alert(1)", "download": "http://plain.example",
+                       "commands": (0..50).map(|n| json!({"family": format!("f{n}"),
+                           "systems": "S", "command": "c"})).collect::<Vec<_>>()}}),
         json!("not an object"),
     ];
     items.extend(
@@ -126,6 +155,13 @@ fn hostile_answers_are_bounded_and_odd_items_left_out() {
             .all(|c| !["b", "c", "d", "e"].contains(&c.id.as_str()))
     );
     assert!(screen.checks.len() <= MAX_ITEMS);
+    let f = screen.checks.iter().find(|c| c.id == "f").unwrap();
+    let Fix::Install(install) = &f.fix else {
+        panic!("f is an install");
+    };
+    assert_eq!(install.guide, None, "only https pages are opened");
+    assert_eq!(install.download, None, "only https pages are opened");
+    assert_eq!(install.commands.len(), MAX_FAMILIES);
     assert!(!screen.ready, "only true is ready");
     assert!(screen.setup_explained.is_empty());
 }

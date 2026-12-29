@@ -5,11 +5,13 @@
 //! Built from `host.readiness` (every item, its level, state and fix) and
 //! `host.setup-status` (what the system setup installs, explained before the
 //! administrator's password is asked for). What the setup fixes is fixed with one
-//! password; packages are named; commands come with a Copy button; the rest says what
-//! to do. Then straight to the New Virtual Machine wizard.
+//! password; packages are named, with the command for this computer's distribution
+//! (Copy) and the others', a link to the guide, and the publisher's download page where
+//! there's no package (UI.17); commands come with a Copy button; the rest says what to
+//! do. Then straight to the New Virtual Machine wizard.
 
 use craft::behavior::IconId;
-use craft::theme::variant::Tone;
+use craft::theme::variant::{Emphasis, Tone, Variant};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::Dialog;
@@ -27,6 +29,8 @@ use crate::dialogs::Outcome;
 
 /// Most items read from one answer; the engine sends about a dozen.
 const MAX_ITEMS: usize = 32;
+/// Most install commands read for one part.
+const MAX_FAMILIES: usize = 8;
 /// Longest text kept from one field.
 const MAX_TEXT: usize = 600;
 /// The screen's width: one column, as a wizard page.
@@ -57,7 +61,7 @@ pub enum Fix {
     /// The system setup fixes it.
     Setup,
     /// A package to install.
-    Install(String),
+    Install(Install),
     /// A command to run, then what else to do.
     Command {
         command: String,
@@ -65,6 +69,31 @@ pub enum Fix {
     },
     /// Something only the user can do.
     Manual(String),
+}
+
+/// How to install a missing part.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Install {
+    /// Its package on Ubuntu and Debian.
+    pub package: String,
+    /// The command for each family of distributions: its id (`debian`, `fedora`,
+    /// `suse`), the distributions it is for, and the command.
+    pub commands: Vec<(String, String, String)>,
+    /// The guide's section on getting the parts.
+    pub guide: Option<String>,
+    /// The publisher's download page, where no distribution packages it.
+    pub download: Option<String>,
+}
+
+impl Install {
+    /// The command for `family`, if it has one.
+    pub fn command_for(&self, family: Option<&str>) -> Option<&str> {
+        let family = family?;
+        self.commands
+            .iter()
+            .find(|(id, _, _)| id == family)
+            .map(|(_, _, command)| command.as_str())
+    }
 }
 
 /// One thing checked.
@@ -104,8 +133,12 @@ pub struct FirstRun {
     /// What the setup installs: its title and what it is for.
     pub setup_explained: Vec<(String, String)>,
     pub error: Option<String>,
+    /// This computer's family of distributions (`debian`, `fedora`, `suse`), if known.
+    pub family: Option<String>,
     /// A command whose Copy was pressed, for the window to put on the clipboard.
     to_copy: Option<String>,
+    /// A web page a link asked for, for the window to open.
+    to_open: Option<String>,
     open: bool,
 }
 
@@ -114,6 +147,34 @@ fn text(value: &Value, key: &str) -> Option<String> {
         .get(key)
         .and_then(Value::as_str)
         .map(|t| t.chars().take(MAX_TEXT).collect())
+}
+
+/// A web address from an answer: only `https://` ones are kept.
+fn web_page(value: &Value, key: &str) -> Option<String> {
+    text(value, key).filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
+}
+
+fn install(fix: &Value) -> Option<Install> {
+    let commands = fix
+        .get("commands")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_FAMILIES)
+        .filter_map(|line| {
+            Some((
+                text(line, "family")?,
+                text(line, "systems")?,
+                text(line, "command")?,
+            ))
+        })
+        .collect();
+    Some(Install {
+        package: text(fix, "package")?,
+        commands,
+        guide: web_page(fix, "guide"),
+        download: web_page(fix, "download"),
+    })
 }
 
 fn check(item: &Value) -> Option<Check> {
@@ -133,7 +194,7 @@ fn check(item: &Value) -> Option<Check> {
     let fix = match fix.and_then(|f| f.get("kind")).and_then(Value::as_str) {
         None => Fix::None,
         Some("setup") => Fix::Setup,
-        Some("install") => Fix::Install(fix.and_then(|f| text(f, "package"))?),
+        Some("install") => Fix::Install(fix.and_then(install)?),
         Some("command") => Fix::Command {
             command: fix.and_then(|f| text(f, "command"))?,
             then: fix.and_then(|f| text(f, "then")).unwrap_or_default(),
@@ -155,6 +216,10 @@ fn check(item: &Value) -> Option<Check> {
 impl FirstRun {
     /// The screen from `host.readiness` and `host.setup-status`.
     pub fn new(readiness: Result<Value, String>, setup: Result<Value, String>) -> Self {
+        let family = readiness
+            .as_ref()
+            .ok()
+            .and_then(|answer| text(answer, "family"));
         let (checks, ready, can_set_up, why_not, error) = match &readiness {
             Ok(answer) => {
                 let mut checks: Vec<Check> = answer
@@ -193,7 +258,9 @@ impl FirstRun {
             why_not,
             setup_explained,
             error,
+            family,
             to_copy: None,
+            to_open: None,
             open: true,
         }
     }
@@ -220,6 +287,11 @@ impl FirstRun {
     /// A command whose Copy was pressed.
     pub fn take_copy(&mut self) -> Option<String> {
         self.to_copy.take()
+    }
+
+    /// A web page a link asked for.
+    pub fn take_open(&mut self) -> Option<String> {
+        self.to_open.take()
     }
 
     /// The line under the title.
@@ -276,6 +348,9 @@ impl FirstRun {
             .cloned()
             .collect();
         let mut copy = None;
+        let mut page = None;
+        let family = self.family.clone();
+        let family = family.as_deref();
         let shown = Dialog::new("Set Up This Computer")
             .opened(Bind::bound(&mut open))
             .buttons(buttons)
@@ -300,15 +375,20 @@ impl FirstRun {
                             Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
                                 // What blocks VMs first, then what one password fixes,
                                 // then the rest.
-                                copy = copy.take().or(other_part(ui, &others, &[Level::Required]));
+                                let (c, p) = other_part(ui, &others, &[Level::Required], family);
+                                copy = copy.take().or(c);
+                                page = page.take().or(p);
                                 if !by_setup.is_empty() {
                                     next = next.or(self.setup_part(ui, &by_setup));
                                 }
-                                copy = copy.take().or(other_part(
+                                let (c, p) = other_part(
                                     ui,
                                     &others,
                                     &[Level::Recommended, Level::Optional],
-                                ));
+                                    family,
+                                );
+                                copy = copy.take().or(c);
+                                page = page.take().or(p);
                                 if !met.is_empty() {
                                     met_part(ui, &met);
                                 }
@@ -319,6 +399,9 @@ impl FirstRun {
         self.open = open;
         if copy.is_some() {
             self.to_copy = copy;
+        }
+        if page.is_some() {
+            self.to_open = page;
         }
         let next = next.or(match (shown.output.picked, shown.output.closed) {
             (Some(0), _) => Some(Next::CreateVm),
@@ -370,9 +453,15 @@ impl FirstRun {
 }
 
 /// What the user does themselves: packages, commands and manual steps, for each of
-/// `levels`.
-fn other_part(ui: &mut Ui, checks: &[Check], levels: &[Level]) -> Option<String> {
+/// `levels`. A command to copy and a page to open, when one was asked for.
+fn other_part(
+    ui: &mut Ui,
+    checks: &[Check],
+    levels: &[Level],
+    family: Option<&str>,
+) -> (Option<String>, Option<String>) {
     let mut copy = None;
+    let mut page = None;
     for &level in levels {
         let title = match level {
             Level::Required => "Needed",
@@ -391,32 +480,91 @@ fn other_part(ui: &mut Ui, checks: &[Check], levels: &[Level]) -> Option<String>
             };
             Text::new(title).role(TypeRole::Label).tone(tone).show(ui);
             for check in &rows {
-                let how = match &check.fix {
-                    Fix::Install(package) => format!(
-                        "Install {package} (craft-launcher installs it, or your distribution's packages have it)."
-                    ),
-                    Fix::Command { command, then } => format!("Run {command}. {then}"),
-                    Fix::Manual(what) => what.clone(),
-                    Fix::None | Fix::Setup => String::new(),
-                };
-                let mut notice = Notice::new(
-                    tone_of(check),
-                    format!("{} Needed for: {}\n{how}", check.detail, check.needed_for),
-                )
-                .layout(NoticeLayout::Inline)
-                .title(check.title.clone());
-                if matches!(check.fix, Fix::Command { .. }) {
-                    notice = notice.action(NoticeAction::new("Copy Command"));
-                }
-                if notice.show(ui).action.is_some()
-                    && let Fix::Command { command, .. } = &check.fix
-                {
-                    copy = Some(command.clone());
-                }
+                ui.push_id(&check.id, |ui| {
+                    let (c, p) = other_row(ui, check, family);
+                    copy = copy.take().or(c);
+                    page = page.take().or(p);
+                });
             }
         });
     }
-    copy
+    (copy, page)
+}
+
+/// One thing the user does: what's wrong and how to fix it, with the install commands
+/// and links for a package.
+fn other_row(ui: &mut Ui, check: &Check, family: Option<&str>) -> (Option<String>, Option<String>) {
+    let mut copy = None;
+    let mut page = None;
+    let here = match &check.fix {
+        Fix::Install(install) => install.command_for(family),
+        _ => None,
+    };
+    let how = match &check.fix {
+        Fix::Install(install) => match (here, &install.download) {
+            (Some(command), _) => format!("Install it with: {command}"),
+            (None, Some(_)) => format!(
+                "{DISPLAY_NAME} doesn't download it: get it from its publisher's page, then choose it in Edit \u{203a} Preferences."
+            ),
+            (None, None) => format!(
+                "Install {} from your distribution's packages (craft-launcher installs it too).",
+                install.package
+            ),
+        },
+        Fix::Command { command, then } => format!("Run {command}. {then}"),
+        Fix::Manual(what) => what.clone(),
+        Fix::None | Fix::Setup => String::new(),
+    };
+    let mut notice = Notice::new(
+        tone_of(check),
+        format!("{} Needed for: {}\n{how}", check.detail, check.needed_for),
+    )
+    .layout(NoticeLayout::Inline)
+    .title(check.title.clone());
+    let to_copy = match &check.fix {
+        Fix::Command { command, .. } => Some(command.clone()),
+        Fix::Install(_) => here.map(str::to_owned),
+        _ => None,
+    };
+    if to_copy.is_some() {
+        notice = notice.action(NoticeAction::new("Copy Command"));
+    }
+    if notice.show(ui).action.is_some() {
+        copy = to_copy;
+    }
+    if let Fix::Install(install) = &check.fix {
+        // The other distributions' commands, under this computer's.
+        let others: Vec<&(String, String, String)> = install
+            .commands
+            .iter()
+            .filter(|(id, _, _)| Some(id.as_str()) != family || here.is_none())
+            .collect();
+        for (_, systems, command) in others {
+            Text::new(format!("On {systems}: {command}"))
+                .shade(Shade::Muted)
+                .show(ui);
+        }
+        let link = Variant::look(Emphasis::Ghost, Tone::Accent);
+        Row::new().gap(Gap::Item).wrap(true).show(ui, |ui, _| {
+            if let Some(download) = &install.download
+                && Button::new("Download Page")
+                    .variant(link)
+                    .show(ui)
+                    .clicked()
+            {
+                page = Some(download.clone());
+            }
+            if let Some(guide) = &install.guide
+                && Button::new("How to Get It")
+                    .variant(link)
+                    .show(ui)
+                    .clicked()
+            {
+                page = Some(guide.clone());
+            }
+        });
+    }
+    (copy, page)
 }
 
 /// The items already in place, one line each.

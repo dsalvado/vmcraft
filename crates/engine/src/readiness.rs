@@ -43,12 +43,122 @@ pub enum State {
 pub enum Fix {
     /// `host.setup` fixes it, with one administrator's password.
     Setup,
-    /// A package to install (craft-launcher installs these, or the distribution).
-    Install { package: String },
+    /// A package to install (craft-launcher installs these, or the distribution):
+    /// the command for each family of distributions (none where none packages it),
+    /// the guide's section on the parts, and the publisher's download page where
+    /// there is no package (UI.17).
+    Install {
+        package: String,
+        commands: Vec<InstallCommand>,
+        guide: String,
+        download: Option<String>,
+    },
     /// A command the user runs, then what else to do.
     Command { command: String, then: String },
     /// Something only the user can do, such as freeing space or a firmware setting.
     Manual { what: String },
+}
+
+/// The command that installs a part on one family of distributions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InstallCommand {
+    /// `debian`, `fedora` or `suse`, as [`Family::id`] names them.
+    pub family: &'static str,
+    /// The distributions it is for, as people know them.
+    pub systems: &'static str,
+    pub command: String,
+}
+
+/// A family of Linux distributions that share a package manager and package names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    /// Debian, Ubuntu and those built on them (apt).
+    Debian,
+    /// Fedora, RHEL, CentOS Stream, AlmaLinux and Rocky (dnf).
+    Fedora,
+    /// openSUSE and SLES (zypper).
+    Suse,
+}
+
+impl Family {
+    pub const ALL: [Family; 3] = [Family::Debian, Family::Fedora, Family::Suse];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Family::Debian => "debian",
+            Family::Fedora => "fedora",
+            Family::Suse => "suse",
+        }
+    }
+
+    fn systems(self) -> &'static str {
+        match self {
+            Family::Debian => "Ubuntu and Debian",
+            Family::Fedora => "Fedora",
+            Family::Suse => "openSUSE",
+        }
+    }
+
+    fn install(self) -> &'static str {
+        match self {
+            Family::Debian => "sudo apt install",
+            Family::Fedora => "sudo dnf install",
+            Family::Suse => "sudo zypper install",
+        }
+    }
+
+    /// The family `/etc/os-release` names in its `ID` or `ID_LIKE`, if one of these.
+    pub fn from_os_release(text: &str) -> Option<Family> {
+        let mut words = Vec::new();
+        for line in text.lines().take(200) {
+            for key in ["ID=", "ID_LIKE="] {
+                if let Some(value) = line.strip_prefix(key) {
+                    words.extend(
+                        value
+                            .trim_matches(|c| c == '"' || c == '\'')
+                            .split_whitespace()
+                            .map(str::to_ascii_lowercase),
+                    );
+                }
+            }
+        }
+        words.iter().find_map(|word| match word.as_str() {
+            "debian" | "ubuntu" => Some(Family::Debian),
+            "fedora" | "rhel" | "centos" => Some(Family::Fedora),
+            "suse" | "opensuse" | "sles" => Some(Family::Suse),
+            _ => None,
+        })
+    }
+
+    /// This computer's family, from `/etc/os-release`.
+    pub fn of_this_computer() -> Option<Family> {
+        let text = std::fs::read_to_string("/etc/os-release")
+            .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
+            .ok()?;
+        Family::from_os_release(&text)
+    }
+}
+
+/// The packages each part comes in, for Ubuntu and Debian, Fedora and openSUSE, as
+/// their package lists name them (checked 28 Dec 2026). virtio-win has none there.
+const PACKAGES: &[(&str, [&str; 3])] = &[
+    ("qemu", ["qemu-system-x86", "qemu-kvm", "qemu-x86"]),
+    ("qemu-img", ["qemu-utils", "qemu-img", "qemu-tools"]),
+    ("firmware", ["ovmf", "edk2-ovmf", "qemu-ovmf-x86_64"]),
+    ("swtpm", ["swtpm swtpm-tools", "swtpm swtpm-tools", "swtpm"]),
+    ("virtiofsd", ["virtiofsd", "virtiofsd", "virtiofsd"]),
+];
+
+/// Where virtio-win's publisher offers its ISO.
+pub const VIRTIO_WIN_DOWNLOADS: &str =
+    "https://github.com/virtio-win/virtio-win-pkg-scripts/blob/master/README.md";
+
+/// The guide's section on getting the parts.
+pub fn parts_guide() -> String {
+    format!(
+        "{}#getting-the-parts-vmcraft-uses",
+        vm_core::guide::url("getting-started.md")
+    )
 }
 
 /// One thing checked.
@@ -173,9 +283,30 @@ impl Item {
     }
 }
 
-fn install(package: &str) -> Fix {
+/// How to install the part `id` checks for, named `package` on Ubuntu and Debian.
+fn install(id: &str, package: &str) -> Fix {
+    let names = PACKAGES
+        .iter()
+        .find(|(part, _)| *part == id)
+        .map(|(_, names)| names);
+    let commands = names
+        .map(|names| {
+            Family::ALL
+                .iter()
+                .zip(names.iter())
+                .map(|(family, name)| InstallCommand {
+                    family: family.id(),
+                    systems: family.systems(),
+                    command: format!("{} {name}", family.install()),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Fix::Install {
         package: package.to_owned(),
+        commands,
+        guide: parts_guide(),
+        download: (id == "virtio-win").then(|| VIRTIO_WIN_DOWNLOADS.to_owned()),
     }
 }
 
@@ -225,7 +356,7 @@ fn qemu(host: &Host) -> Item {
         (None, _) => item.not_ok(
             State::Missing,
             "qemu-system-x86_64 wasn't found.",
-            install("qemu-system-x86"),
+            install("qemu", "qemu-system-x86"),
         ),
         (Some(_), Some(version)) if version < OLDEST_QEMU => item.not_ok(
             State::Low,
@@ -233,13 +364,13 @@ fn qemu(host: &Host) -> Item {
                 "QEMU {} is installed; {DISPLAY_NAME} needs {oldest} or newer.",
                 version_text(version)
             ),
-            install("qemu-system-x86"),
+            install("qemu", "qemu-system-x86"),
         ),
         (Some(_), Some(version)) => item.ok(format!("QEMU {}.", version_text(version))),
         (Some(_), None) => item.not_ok(
             State::Low,
             format!("qemu-system-x86_64 is there, but its version couldn't be read; {DISPLAY_NAME} needs {oldest} or newer."),
-            install("qemu-system-x86"),
+            install("qemu", "qemu-system-x86"),
         ),
     }
 }
@@ -257,7 +388,7 @@ fn qemu_img(host: &Host) -> Item {
         item.not_ok(
             State::Missing,
             "qemu-img wasn't found.",
-            install("qemu-utils"),
+            install("qemu-img", "qemu-utils"),
         )
     }
 }
@@ -273,7 +404,7 @@ fn firmware(host: &Host) -> Item {
         return item.not_ok(
             State::Missing,
             "No UEFI firmware (OVMF) was found.",
-            install("ovmf"),
+            install("firmware", "ovmf"),
         );
     }
     let secure = host.firmware.iter().any(|f| f.has("secure-boot"));
@@ -341,7 +472,11 @@ fn swtpm(host: &Host) -> Item {
         "A TPM, which Windows 11 needs.",
     );
     match &host.swtpm {
-        None => item.not_ok(State::Missing, "swtpm wasn't found.", install("swtpm")),
+        None => item.not_ok(
+            State::Missing,
+            "swtpm wasn't found.",
+            install("swtpm", "swtpm"),
+        ),
         Some(_) if host.swtpm_rules_missing => item.not_ok(
             State::Missing,
             "swtpm is installed, but AppArmor doesn't yet let it keep VMs' TPMs in their folders.",
@@ -360,7 +495,11 @@ fn virtio_win(host: &Host) -> Item {
     );
     match &host.virtio_win {
         Ok(iso) => item.ok(format!("{}.", iso.path.display())),
-        Err(why) => item.not_ok(State::Missing, why.clone(), install("virtio-win")),
+        Err(why) => item.not_ok(
+            State::Missing,
+            why.clone(),
+            install("virtio-win", "virtio-win"),
+        ),
     }
 }
 
@@ -377,7 +516,7 @@ fn virtiofsd(host: &Host) -> Item {
         item.not_ok(
             State::Missing,
             "virtiofsd wasn't found.",
-            install("virtiofsd"),
+            install("virtiofsd", "virtiofsd"),
         )
     }
 }

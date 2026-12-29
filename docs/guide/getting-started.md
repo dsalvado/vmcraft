@@ -15,6 +15,26 @@
 craft-launcher installs these as separate packages. The deb and rpm packages recommend
 them, so your package manager offers them too.
 
+## Getting the parts vmcraft uses
+
+Your distribution packages every part except virtio-win. Set Up This Computer shows the
+command for your distribution, with **Copy Command**. The commands are:
+
+| Part | Ubuntu and Debian | Fedora | openSUSE |
+| --- | --- | --- | --- |
+| QEMU | `sudo apt install qemu-system-x86` | `sudo dnf install qemu-kvm` | `sudo zypper install qemu-x86` |
+| qemu-img | `sudo apt install qemu-utils` | `sudo dnf install qemu-img` | `sudo zypper install qemu-tools` |
+| UEFI firmware | `sudo apt install ovmf` | `sudo dnf install edk2-ovmf` | `sudo zypper install qemu-ovmf-x86_64` |
+| swtpm | `sudo apt install swtpm swtpm-tools` | `sudo dnf install swtpm swtpm-tools` | `sudo zypper install swtpm` |
+| virtiofsd | `sudo apt install virtiofsd` | `sudo dnf install virtiofsd` | `sudo zypper install virtiofsd` |
+
+Other distributions use the same names or similar ones. After installing, choose
+**Check Again**.
+
+**virtio-win** is published by the virtio-win project as an ISO. Download the stable
+ISO from [their page](https://github.com/virtio-win/virtio-win-pkg-scripts/blob/master/README.md),
+then choose it in **Edit › Preferences**. vmcraft never downloads it itself.
+
 ## Installing vmcraft
 
 Install vmcraft through craft-launcher, or download a package from the
@@ -41,8 +61,11 @@ Computer**.
 - **Fixed with one password**: these items need an administrator once, for example the
   network helper and the TPM program's security rules on Ubuntu. Choose **Fix with One
   Password…**. vmcraft explains each item before your system asks for the password.
-- **Other items** show what to do: a package to install, or a command to run. Choose
-  **Copy Command** to copy it. If you were just added to the `kvm` group, sign out and
+- **Other items** show what to do: a package to install, or a command to run. For a
+  package, the command for your distribution comes first and the others' below it;
+  **How to Get It** opens [the list](#getting-the-parts-vmcraft-uses), and
+  **Download Page** opens virtio-win's publisher's page. Choose **Copy Command** to
+  copy a command. If you were just added to the `kvm` group, sign out and
   back in.
 - **Check Again** reads everything afresh. **Create a Virtual Machine…** opens the New
   VM wizard once VMs can run here. **Later** closes the screen.
