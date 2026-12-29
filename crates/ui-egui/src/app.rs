@@ -1465,6 +1465,26 @@ impl Vmcraft {
         let target = self.target();
         match (outcome, target) {
             (Outcome::Run { id, arguments }, _) => {
+                // A bridged network the wizard makes first, on the adapter chosen in it.
+                let mut new_vm = new_vm;
+                let bridge = new_vm.as_ref().and_then(|form| form.bridge_to_make());
+                if id == "vm.create"
+                    && let Some(bridge) = bridge
+                {
+                    let made = self.run_with("network.create", &bridge);
+                    let name = bridge.get("name").and_then(Value::as_str);
+                    match (made, new_vm.as_mut(), name) {
+                        (Some(_), Some(form), Some(name)) => form.bridge_made(name),
+                        (_, Some(form), _) => {
+                            // Not made: the wizard comes back as it was.
+                            let mut form = form.clone();
+                            form.reopen();
+                            self.dialog = Some(Open::NewVm(form));
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 let made = self.run_with(&id, &arguments);
                 if id == "vm.delete"
                     && made.is_some()

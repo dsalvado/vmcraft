@@ -41,6 +41,13 @@ Changing networks for the whole computer asks for an administrator's password. T
 first VM to use a host adapter for a bridged network asks once; after that, VMs connect
 to it without a password. VMs on a network see a change the next time they start.
 
+You don't have to leave the New VM wizard to make a bridged network. In a Custom VM,
+choose **Bridged** on the Network page. If no bridged network exists yet, the page
+lists this computer's adapters under **Bridge to**, with the one that has your
+connection chosen. Adapters that can't carry bridged VMs, such as Wi-Fi, are listed
+with the reason. **Finish** makes the network (named `bridged-<adapter>`), then the VM
+on it.
+
 The editor needs the system components. If they're missing, it offers **Install System
 Components**.
 

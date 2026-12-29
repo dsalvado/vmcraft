@@ -392,3 +392,54 @@ fn customize_hardware_makes_the_vm_then_opens_its_settings() {
     let bundle = app.borrow().context().bundle.unwrap();
     assert!(bundle.ends_with("Tuned.vmcraft"), "{bundle}");
 }
+
+/// UI.18: Bridged on a computer with no bridged network asks for the adapter in the
+/// wizard, and Finish makes the network, then the VM on it. The adapters are this
+/// computer's own, read from sysfs (nothing on the host changes: the network is only
+/// recorded in the test's folder).
+#[test]
+fn bridged_makes_its_network_on_the_adapter_chosen_in_the_wizard() {
+    let dir = TempDir::new().unwrap();
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.create");
+    fill(&app, |f| {
+        f.mode = Mode::Custom;
+        f.source = Source::Installer;
+        f.image = "/isos/live.iso".into();
+        f.disk = DiskChoice::None;
+        f.name = "Bridged".into();
+        f.network_kind = "bridged".into();
+        f.page = Page::Network;
+    });
+    // The page reads the networks, then the adapters.
+    shows(&app, &[]);
+    let shown = form(&app);
+    assert!(
+        shown.makes_bridge(),
+        "no bridged network in the test's folder"
+    );
+    assert!(shown.adapters.is_some(), "the adapters were read");
+    let Some(adapter) = shown.bridgeable().first().map(|a| a.name.clone()) else {
+        eprintln!("skipping the rest: this computer has no adapter that can bridge");
+        assert!(shown.check(Page::Network).is_err());
+        return;
+    };
+    shows(&app, &["Bridge to"]);
+    fill(&app, |f| {
+        f.bridge_adapter = adapter.clone();
+        f.page = Page::Ready;
+    });
+    let name = form(&app).new_bridge_name().unwrap();
+    app.borrow_mut().accept_dialog();
+    let notes = app.borrow().notes().to_vec();
+    assert!(app.borrow_mut().dialog().is_none(), "{notes:?}");
+
+    let networks = std::fs::read_to_string(dir.path().join("networks.json")).unwrap();
+    assert!(
+        networks.contains(&name) && networks.contains(&adapter),
+        "{networks}"
+    );
+    let bundle = app.borrow().context().bundle.unwrap();
+    let spec = std::fs::read_to_string(std::path::Path::new(&bundle).join("vm.json")).unwrap();
+    assert!(spec.contains(&name), "the VM is on {name}: {spec}");
+}

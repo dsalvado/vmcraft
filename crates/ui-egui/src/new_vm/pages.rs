@@ -150,6 +150,14 @@ impl NewVmForm {
         if self.page == Page::Network && self.networks.is_none() && self.request.is_none() {
             self.request = Some(("network.list".to_owned(), serde_json::Map::new()));
         }
+        // Bridged with no bridged network yet: this computer's adapters, to make one on.
+        if self.page == Page::Network
+            && self.makes_bridge()
+            && self.adapters.is_none()
+            && self.request.is_none()
+        {
+            self.request = Some(("host.adapters".to_owned(), serde_json::Map::new()));
+        }
         if self.page == Page::DiskType && self.disk_bus.is_empty() {
             self.disk_bus = self.recommended_bus().to_owned();
         }
@@ -618,7 +626,9 @@ impl NewVmForm {
                 .into_iter()
                 .map(|network| Entry::new(network.name.clone(), network.name.clone())),
         );
-        if entries.is_empty() {
+        if self.makes_bridge() {
+            self.bridge_part(ui);
+        } else if entries.is_empty() {
             Text::new(format!(
                 "No {} network is set up yet: make one in Edit › Virtual Network Editor, or choose another kind.",
                 self.kind_name().to_lowercase()
@@ -632,6 +642,57 @@ impl NewVmForm {
         }
         if let Some(why) = &self.networks_error {
             Text::new(format!("This computer's networks couldn't be read: {why}"))
+                .shade(Shade::Faint)
+                .show(ui);
+        }
+    }
+
+    /// Bridged on a computer with no bridged network: the adapter to bridge to, the
+    /// network made at Finish (UI.18).
+    fn bridge_part(&mut self, ui: &mut Ui) {
+        let Some(adapters) = self.adapters.clone() else {
+            Text::new("Reading this computer's network adapters…")
+                .shade(Shade::Muted)
+                .show(ui);
+            return;
+        };
+        let entries: Vec<Entry<String>> = adapters
+            .iter()
+            .filter(|adapter| adapter.problem.is_none())
+            .map(|adapter| {
+                let label = if adapter.default_route {
+                    format!("{} (this computer's connection)", adapter.name)
+                } else {
+                    adapter.name.clone()
+                };
+                Entry::new(adapter.name.clone(), label)
+            })
+            .collect();
+        if entries.is_empty() {
+            Text::new(
+                "None of this computer's adapters can carry bridged VMs. Choose NAT to reach your network through this computer.",
+            )
+            .shade(Shade::Faint)
+            .show(ui);
+        } else {
+            Text::new(
+                "No bridged network is set up yet. Choose the adapter to bridge to: the network is made when you finish.",
+            )
+            .shade(Shade::Muted)
+            .show(ui);
+            Field::new("Bridge to").show(ui, |ui, _| {
+                Select::new("Bridge to", Bind::bound(&mut self.bridge_adapter), &entries).show(ui)
+            });
+        }
+        for adapter in adapters.iter().filter(|adapter| adapter.problem.is_some()) {
+            if let Some(problem) = &adapter.problem {
+                Text::new(format!("{} can't be bridged: {problem}", adapter.name))
+                    .shade(Shade::Faint)
+                    .show(ui);
+            }
+        }
+        if let Some(why) = &self.adapters_error {
+            Text::new(format!("This computer's adapters couldn't be read: {why}"))
                 .shade(Shade::Faint)
                 .show(ui);
         }

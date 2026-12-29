@@ -131,6 +131,11 @@ pub enum DiskChoice {
 }
 
 /// The network kinds of the Network page, with their words: what the adapter joins.
+/// The longest network name `network.create` takes.
+const NETWORK_NAME_MAX: usize = 32;
+/// The longest adapter name Linux gives (and `network.create` takes).
+const ADAPTER_NAME_MAX: usize = 15;
+
 pub const NETWORK_KINDS: [(&str, &str, &str); 5] = [
     (
         "bridged",
@@ -189,6 +194,16 @@ pub struct NetworkView {
     pub name: String,
     /// `nat`, `host-only`, `private` or `bridged`.
     pub mode: String,
+}
+
+/// One of this computer's network adapters, as `host.adapters` lists it (UI.18).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterView {
+    pub name: String,
+    /// Why it can't carry bridged VMs (Wi-Fi, not Ethernet), if it can't.
+    pub problem: Option<String>,
+    /// It has the default route: the one people mean by "my network".
+    pub default_route: bool,
 }
 
 /// A catalog entry, as `catalog.list` gives it.
@@ -363,6 +378,11 @@ pub struct NewVmForm {
     /// This host's networks, once `network.list` answered.
     pub networks: Option<Vec<NetworkView>>,
     pub networks_error: Option<String>,
+    /// Bridged with no bridged network yet: this computer's adapters, once
+    /// `host.adapters` answered, and the one the new network goes on (UI.18).
+    pub adapters: Option<Vec<AdapterView>>,
+    pub adapters_error: Option<String>,
+    pub bridge_adapter: String,
     /// This computer's logical processors (0 when unknown) and memory.
     pub threads: u64,
     pub host_memory_mib: Option<u64>,
@@ -641,6 +661,9 @@ impl NewVmForm {
             network: String::new(),
             networks: None,
             networks_error: None,
+            adapters: None,
+            adapters_error: None,
+            bridge_adapter: String::new(),
             threads: info
                 .get("threads")
                 .and_then(Value::as_u64)
@@ -966,6 +989,19 @@ impl NewVmForm {
                 Ok(())
             }
             Page::Network => {
+                if self.makes_bridge() {
+                    if self.adapters.is_none() {
+                        return Err("Reading this computer's network adapters…".into());
+                    }
+                    if self.new_bridge_name().is_none() {
+                        return Err(if self.bridgeable().is_empty() {
+                            "None of this computer's adapters can carry bridged VMs: choose another kind.".into()
+                        } else {
+                            "Choose the adapter to bridge to.".into()
+                        });
+                    }
+                    return Ok(());
+                }
                 let named = !matches!(self.network_kind.as_str(), "nat" | "none");
                 if named && self.network.trim().is_empty() {
                     return Err(format!(
@@ -1016,9 +1052,81 @@ impl NewVmForm {
     pub fn network_argument(&self) -> Option<String> {
         match self.network_kind.as_str() {
             "none" => Some("disconnected".into()),
-            _ if self.network.trim().is_empty() => None,
+            _ if self.network.trim().is_empty() => self.new_bridge_name(),
             _ => Some(self.network.trim().to_owned()),
         }
+    }
+
+    /// Bridged chosen on a computer with no bridged network yet: the wizard makes one
+    /// at Finish, on an adapter chosen here (UI.18).
+    pub fn makes_bridge(&self) -> bool {
+        self.mode == Mode::Custom
+            && self.network_kind == "bridged"
+            && self.networks.is_some()
+            && self.networks_of_kind().is_empty()
+    }
+
+    /// The adapters that can carry bridged VMs.
+    pub fn bridgeable(&self) -> Vec<&AdapterView> {
+        self.adapters
+            .iter()
+            .flatten()
+            .filter(|adapter| adapter.problem.is_none())
+            .collect()
+    }
+
+    /// The new bridged network's name, when one is made: `bridged-<adapter>`, with a
+    /// number when that name is taken.
+    pub fn new_bridge_name(&self) -> Option<String> {
+        if !self.makes_bridge() {
+            return None;
+        }
+        let adapter = self
+            .bridgeable()
+            .into_iter()
+            .find(|adapter| adapter.name == self.bridge_adapter)?;
+        let cleaned: String = adapter
+            .name
+            .chars()
+            .map(|c| {
+                let c = c.to_ascii_lowercase();
+                if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let base: String = format!("bridged-{}", cleaned.trim_matches('-'))
+            .chars()
+            .take(NETWORK_NAME_MAX - 3)
+            .collect();
+        let taken = |name: &str| self.networks.iter().flatten().any(|n| n.name == name);
+        std::iter::once(base.clone())
+            .chain((2..100).map(|n| format!("{base}-{n}")))
+            .find(|name| !taken(name))
+    }
+
+    /// The bridged network to make before the VM, as `network.create` takes it.
+    pub fn bridge_to_make(&self) -> Option<Map<String, Value>> {
+        let name = self.new_bridge_name()?;
+        Some(Map::from_iter([
+            ("name".to_owned(), json!(name)),
+            ("mode".to_owned(), json!("bridged")),
+            ("adapter".to_owned(), json!(self.bridge_adapter)),
+        ]))
+    }
+
+    /// The bridged network was made: the form now uses it like any other, so a VM the
+    /// backend then refuses doesn't make it twice.
+    pub fn bridge_made(&mut self, name: &str) {
+        self.networks
+            .get_or_insert_with(Vec::new)
+            .push(NetworkView {
+                name: name.to_owned(),
+                mode: "bridged".into(),
+            });
+        self.network = name.to_owned();
     }
 
     /// The networks of the Network page's kind.
@@ -1330,6 +1438,11 @@ impl NewVmForm {
         if self.mode != Mode::Custom {
             return "NAT".into();
         }
+        if self.network.trim().is_empty()
+            && let Some(name) = self.new_bridge_name()
+        {
+            return format!("Bridged ({name}, new, on {})", self.bridge_adapter);
+        }
         match (self.network_kind.as_str(), self.network.trim()) {
             ("none", _) => "Not connected".into(),
             ("nat", "") => "NAT".into(),
@@ -1340,6 +1453,14 @@ impl NewVmForm {
     /// What else will happen, under the Ready page's table.
     pub fn notes(&self) -> Vec<String> {
         let mut lines = Vec::new();
+        if self.network.trim().is_empty()
+            && let Some(name) = self.new_bridge_name()
+        {
+            lines.push(format!(
+                "Makes the bridged network {name} on {}. The VM's first start on it asks for an administrator's password once, unless that adapter is allowed already.",
+                self.bridge_adapter
+            ));
+        }
         if self.source == Source::Installer && !self.has_disk() {
             lines.push(format!("Boots {} with no disk.", clean_path(&self.image)));
         }
@@ -1431,6 +1552,51 @@ impl NewVmForm {
                 Err(why) => {
                     self.networks = Some(Vec::new());
                     self.networks_error = Some(why.chars().take(MAX_TEXT).collect());
+                }
+            }
+            return;
+        }
+        if id == "host.adapters" {
+            match answer {
+                Ok(listed) => {
+                    let text = |adapter: &Value, key: &str| -> Option<String> {
+                        adapter
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .map(|t| t.chars().take(MAX_TEXT).collect())
+                    };
+                    let adapters: Vec<AdapterView> = listed
+                        .get("adapters")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .take(64)
+                        .filter_map(|adapter| {
+                            Some(AdapterView {
+                                name: text(adapter, "name")?
+                                    .chars()
+                                    .take(ADAPTER_NAME_MAX)
+                                    .collect(),
+                                problem: text(adapter, "problem"),
+                                default_route: adapter
+                                    .get("default_route")
+                                    .and_then(Value::as_bool)
+                                    == Some(true),
+                            })
+                        })
+                        .collect();
+                    // The adapter with the default route, when it can bridge.
+                    let usable = || adapters.iter().filter(|a| a.problem.is_none());
+                    self.bridge_adapter = usable()
+                        .find(|a| a.default_route)
+                        .or_else(|| usable().next())
+                        .map(|a| a.name.clone())
+                        .unwrap_or_default();
+                    self.adapters = Some(adapters);
+                }
+                Err(why) => {
+                    self.adapters = Some(Vec::new());
+                    self.adapters_error = Some(why.chars().take(MAX_TEXT).collect());
                 }
             }
             return;

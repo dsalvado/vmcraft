@@ -515,3 +515,111 @@ fn windows_without_virtio_win_is_offered_sata() {
     bare.disk = DiskChoice::None;
     assert!(bare.check(Page::Disk).unwrap_err().contains("disk"));
 }
+
+/// A Custom form on the Network page with Bridged chosen, on a computer whose only
+/// networks are `taken`.
+fn bridging(taken: &[(&str, &str)]) -> NewVmForm {
+    let mut form = form();
+    form.mode = Mode::Custom;
+    form.name = "Mine".into();
+    form.source = Source::Installer;
+    form.image = "/isos/debian.iso".into();
+    form.choose("debian-13");
+    form.network_kind = "bridged".into();
+    let networks: Vec<Value> = taken
+        .iter()
+        .map(|(name, mode)| json!({"name": name, "mode": mode}))
+        .collect();
+    form.answer("network.list", Ok(json!({ "networks": networks })));
+    form
+}
+
+#[test]
+fn bridged_with_no_bridged_network_picks_an_adapter_and_makes_one() {
+    let mut form = bridging(&[("lab", "host-only")]);
+    assert!(form.makes_bridge());
+    assert!(form.check(Page::Network).unwrap_err().contains("adapters"));
+
+    // The default route's adapter is chosen when it can bridge; Wi-Fi can't.
+    form.answer(
+        "host.adapters",
+        Ok(json!({"adapters": [
+            {"name": "wlp2s0", "usable": false, "problem": "It's a Wi-Fi adapter.",
+             "default_route": false},
+            {"name": "enp3s0", "usable": true, "problem": null, "default_route": true},
+            {"name": "enp4s0", "usable": true, "problem": null, "default_route": false},
+        ]})),
+    );
+    assert_eq!(form.bridge_adapter, "enp3s0");
+    let names: Vec<&str> = form.bridgeable().iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["enp3s0", "enp4s0"]);
+    form.check(Page::Network).unwrap();
+
+    form.bridge_adapter = "enp4s0".into();
+    let bridge = form.bridge_to_make().unwrap();
+    assert_eq!(bridge["name"], "bridged-enp4s0");
+    assert_eq!(bridge["mode"], "bridged");
+    assert_eq!(bridge["adapter"], "enp4s0");
+    assert_eq!(arguments(&form)["network"], "bridged-enp4s0");
+    assert!(
+        form.notes()
+            .iter()
+            .any(|n| n.contains("bridged network bridged-enp4s0"))
+    );
+
+    // Wi-Fi isn't taken, even when typed in.
+    form.bridge_adapter = "wlp2s0".into();
+    assert!(form.bridge_to_make().is_none());
+    assert!(
+        form.check(Page::Network)
+            .unwrap_err()
+            .contains("Choose the adapter")
+    );
+
+    // Once made, the form uses it as any other network: a refused VM doesn't make it
+    // twice.
+    form.bridge_adapter = "enp3s0".into();
+    form.bridge_made("bridged-enp3s0");
+    assert!(!form.makes_bridge());
+    assert!(form.bridge_to_make().is_none());
+    assert_eq!(arguments(&form)["network"], "bridged-enp3s0");
+}
+
+#[test]
+fn the_new_bridge_s_name_is_free_and_clean() {
+    let mut form = bridging(&[("bridged-enp3s0", "nat"), ("bridged-enp3s0-2", "private")]);
+    form.answer(
+        "host.adapters",
+        Ok(json!({"adapters": [
+            {"name": "enp3s0", "problem": null, "default_route": true},
+            {"name": "Eth.0_X", "problem": null, "default_route": false},
+        ]})),
+    );
+    assert_eq!(form.new_bridge_name().as_deref(), Some("bridged-enp3s0-3"));
+    form.bridge_adapter = "Eth.0_X".into();
+    assert_eq!(form.new_bridge_name().as_deref(), Some("bridged-eth-0-x"));
+}
+
+#[test]
+fn no_adapter_that_can_bridge_says_so() {
+    let mut form = bridging(&[]);
+    form.answer(
+        "host.adapters",
+        Ok(json!({"adapters": [{"name": "wlp2s0", "problem": "Wi-Fi.", "default_route": true}]})),
+    );
+    assert_eq!(form.bridge_adapter, "");
+    assert!(
+        form.check(Page::Network)
+            .unwrap_err()
+            .contains("None of this computer's adapters")
+    );
+    let mut broken = bridging(&[]);
+    broken.answer("host.adapters", Err("no sysfs".into()));
+    assert_eq!(broken.adapters_error.as_deref(), Some("no sysfs"));
+    assert!(broken.check(Page::Network).is_err());
+    // An existing bridged network is chosen as before: nothing is made.
+    let mut lan = bridging(&[("lan", "bridged")]);
+    assert!(!lan.makes_bridge());
+    lan.network = "lan".into();
+    assert!(lan.bridge_to_make().is_none());
+}
