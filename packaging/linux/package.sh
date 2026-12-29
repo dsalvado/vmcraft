@@ -29,6 +29,8 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
 HERE="$ROOT/packaging/linux"
 APP_ID=io.github.dsalvado.vmcraft
+# The icon's sizes, as assets/app-icon holds them (icon-<size>.png).
+ICON_SIZES="32 48 64 128 256 512"
 NAME=vmcraft
 INSTALL_DIR=/opt/vmcraft
 PROGRAMS=(vmcraft vmcraft-cli vmcraft-agent vmcraft-netd)
@@ -111,8 +113,10 @@ install -Dm644 "$HERE/$APP_ID.desktop" "$STAGE/usr/share/applications/$APP_ID.de
 mkdir -p "$STAGE/usr/share/metainfo"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$BUILD_DATE/g" \
   "$HERE/$APP_ID.metainfo.xml.in" >"$STAGE/usr/share/metainfo/$APP_ID.metainfo.xml"
-install -Dm644 "$ROOT/assets/app-icon/icon.svg" \
-  "$STAGE/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+for size in $ICON_SIZES; do
+  install -Dm644 "$ROOT/assets/app-icon/icon-$size.png" \
+    "$STAGE/usr/share/icons/hicolor/${size}x$size/apps/$APP_ID.png"
+done
 copy_docs "$STAGE/usr/share/doc/$NAME"
 
 if command -v desktop-file-validate >/dev/null; then
@@ -131,7 +135,8 @@ expected="$(
     "./usr/share/polkit-1/actions/$APP_ID.network.policy" \
     "./usr/share/applications/$APP_ID.desktop" \
     "./usr/share/metainfo/$APP_ID.metainfo.xml" \
-    "./usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+
+  for size in $ICON_SIZES; do echo "./usr/share/icons/hicolor/${size}x$size/apps/$APP_ID.png"; done
   for f in README.md LICENSE-MIT LICENSE-APACHE ATTRIBUTION.md SECURITY.md; do
     [[ -f "$ROOT/$f" ]] && echo "./usr/share/doc/$NAME/$f"
   done
@@ -197,8 +202,8 @@ if has appimage; then
   done
   install -m755 "$HERE/AppRun" "$APPDIR/AppRun"
   cp "$HERE/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
-  cp "$ROOT/assets/app-icon/icon.svg" "$APPDIR/$APP_ID.svg"
-  ln -s "$APP_ID.svg" "$APPDIR/.DirIcon"
+  cp "$ROOT/assets/app-icon/icon-256.png" "$APPDIR/$APP_ID.png"
+  ln -s "$APP_ID.png" "$APPDIR/.DirIcon"
   find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
   OUT="$DIST/$BASENAME.AppImage"
   rm -f "$OUT" "$WORK/image.squashfs"

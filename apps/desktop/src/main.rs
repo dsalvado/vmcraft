@@ -79,7 +79,8 @@ fn main() -> ExitCode {
         vm_core::branding::APP_ID,
         vm_core::branding::DISPLAY_NAME,
         Defaults::new(WINDOW, WINDOW_MIN),
-    );
+    )
+    .icon(include_bytes!("../../../assets/app-icon/icon-256.png"));
     let preview = preview();
     match run(spec, move |ctx| {
         Desktop(

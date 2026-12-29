@@ -797,8 +797,8 @@ information (craft-launcher updates it).
   helper, `branding::INSTALL_DIR`); the helper writes its own packaged service and
   policy (`vmcraft-netd stage-package --root`, service under `/usr/lib/systemd/system`)
   and the agent its user service for every user (`vmcraft-agent --print-package-unit`,
-  under `/usr/lib/systemd/user`); the desktop entry, AppStream file, an original SVG
-  icon (`assets/app-icon/icon.svg`) and the licences. The script compares the tree with
+  under `/usr/lib/systemd/user`); the desktop entry, AppStream file, the app's
+  icon as PNGs at 32 to 512 px (`assets/app-icon/icon-<size>.png`, UI.22) and the licences. The script compares the tree with
   an exact list of files, so nothing else (no GPL program) gets in, sets modes and
   dates, and the packages own only vmcraft's own folders.
 - **deb and rpm** (nfpm 2.48.0, downloaded once into `target/packaging-tools` and

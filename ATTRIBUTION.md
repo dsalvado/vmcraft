@@ -7,7 +7,7 @@ missing from this list.
 
 | File | Source | Licence |
 | --- | --- | --- |
-| `assets/app-icon/icon.svg` (the app's icon, installed under the app id's name) | Original drawing for vmcraft | MIT OR Apache-2.0 |
+| `assets/app-icon/icon-32.png`, `assets/app-icon/icon-48.png`, `assets/app-icon/icon-64.png`, `assets/app-icon/icon-128.png`, `assets/app-icon/icon-256.png`, `assets/app-icon/icon-512.png` (the app's icon at 32 to 512 px, installed under the app id's name, and the window's icon) | Made for vmcraft by its author, David Salvador, with an AI image tool (29 Dec 2026); corners cut to transparency and sizes made with ImageMagick | MIT OR Apache-2.0 |
 
 ## Drawn in code
 
