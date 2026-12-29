@@ -35,20 +35,14 @@ yanked = "deny"
 # crates come through craft-platform and vmcraft's own zbus use (polkit, the keyring, the
 # console's D-Bus display), which has no maintained replacement yet. Reviewed 25 Dec 2026
 # (M9.6) against an advisory database of 24 Dec 2026: no vulnerability affects vmcraft's
-# crates. Review this list whenever the craft-libs pin or zbus moves.
+# crates. Reviewed again 29 Dec 2026 (M9.6d): zbus 5.19.2 and zvariant 5.15.2 fix
+# RUSTSEC-2026-0724, 0740 and 0741, so no vulnerability is accepted. Review this list
+# whenever the craft-libs pin or zbus moves.
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono, through craft-i18n" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names, through zbus (craft-platform and vmcraft)" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant, through zbus (craft-platform and vmcraft)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, through zbus (craft-platform and vmcraft)" },
-    # A vulnerability, accepted for now (decided 27 Dec 2026, M9.6b): zbus before 6.9 stops
-    # reading a connection at a header field it doesn't know. craft-libs (craft-platform,
-    # craft-dialogs) is still on zbus 5, so the fix can't reach the tree yet. vmcraft's one
-    # system-bus use, netd's polkit checks, opens a connection per check, so a bad message
-    # cuts off one question at most; the others are the user's own session bus (the keyring,
-    # craft's portals) or QEMU peer to peer (the console). Remove when craft-libs and vmcraft
-    # are on zbus 6.9 or later.
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5, through craft-libs and vmcraft until both move to 6.9" },
 ]
 
 [bans]
