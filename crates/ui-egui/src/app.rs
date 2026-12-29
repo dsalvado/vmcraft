@@ -346,7 +346,9 @@ pub struct Vmcraft {
     last_copied: Option<String>,
     /// A VM's console password to put on the clipboard on the next pass, by bundle: never
     /// shown or said, and forgotten by the engine once copied.
-    password_to_copy: Option<(String, zeroize::Zeroizing<String>)>,
+    /// The VM, its password, and whether vmcraft forgets it once copied (a console
+    /// password, offered once; not a Windows account's, which stays kept).
+    password_to_copy: Option<(String, zeroize::Zeroizing<String>, bool)>,
     /// The VMs whose console password was copied in this window, for the check mark.
     passwords_copied: std::collections::HashSet<String>,
     /// The console of the VM in front, while it runs.
@@ -3667,7 +3669,7 @@ impl Vmcraft {
         };
         let mut open_console = false;
         let mut tools_action = None;
-        let mut copy_password = false;
+        let mut copy_password = None;
         let mut open_device = None;
         let mut save_description = false;
         let mut change_isolation = false;
@@ -3874,8 +3876,8 @@ impl Vmcraft {
         if let Some(id) = tools_action {
             self.fire(id);
         }
-        if copy_password {
-            self.ask_password(&tab.bundle);
+        if let Some(forget) = copy_password {
+            self.ask_password(&tab.bundle, forget);
         }
         if save_description && !tab.sample {
             self.save_description();
@@ -3984,13 +3986,13 @@ impl Vmcraft {
         self.last_screens.drain(..excess).for_each(drop);
     }
 
-    /// The Console Sign-in panel of a VM vmcraft made a console password for (a cloud
-    /// image's account): the account, and the password to copy, offered once. Returns
-    /// whether Copy Password was pressed.
-    fn password_panel(&self, ui: &mut Ui, info: &Value, bundle: &str) -> bool {
-        let Some(report) = info.get("password").filter(|report| report.is_object()) else {
-            return false;
-        };
+    /// The sign-in panel of a VM vmcraft made a password for: a cloud image's console
+    /// account (Console Sign-in, the password offered once) or an unattended Windows
+    /// install's account (Windows Sign-in, kept for automatic sign-in and Remote
+    /// Desktop, UI.23). When Copy Password was pressed, whether to forget it after.
+    fn password_panel(&self, ui: &mut Ui, info: &Value, bundle: &str) -> Option<bool> {
+        let report = info.get("password").filter(|report| report.is_object())?;
+        let windows = report.get("kind").and_then(Value::as_str) == Some("windows");
         let user: String = report
             .get("user")
             .and_then(Value::as_str)
@@ -4003,9 +4005,17 @@ impl Vmcraft {
             let e: String = e.chars().take(200).collect();
             format!("The keyring couldn't be read: {e}")
         });
-        let copied = self.passwords_copied.contains(bundle);
+        // A Windows password stays kept, so it can be copied again.
+        let copied = !windows && self.passwords_copied.contains(bundle);
         let mut pressed = false;
-        look::section(ui, "Console Sign-in");
+        look::section(
+            ui,
+            if windows {
+                "Windows Sign-in"
+            } else {
+                "Console Sign-in"
+            },
+        );
         Grid::new(DETAIL_COLUMNS)
             .gap(Gap::Item)
             .fit(GridFit::Fixed)
@@ -4034,7 +4044,13 @@ impl Vmcraft {
                     Text::new("No longer kept").shade(Shade::Muted).show(ui);
                 }
             });
-        let note = if copied {
+        let note = if windows {
+            Some(if available {
+                "Kept in your keyring: Remote Desktop (Connect now) asks for it, and automatic sign-in uses it."
+            } else {
+                "Your keyring no longer has it. Change it in Windows if you've lost it."
+            })
+        } else if copied {
             Some(PASSWORD_COPIED)
         } else if available {
             Some(
@@ -4053,11 +4069,12 @@ impl Vmcraft {
         if let Some(error) = error {
             Text::new(error).shade(Shade::Muted).show(ui);
         }
-        pressed
+        pressed.then_some(!windows)
     }
 
-    /// Reads the VM's console password from the engine, to copy on the next pass.
-    fn ask_password(&mut self, bundle: &str) {
+    /// Reads the VM's password from the engine, to copy on the next pass, and then
+    /// forget when `forget`.
+    fn ask_password(&mut self, bundle: &str, forget: bool) {
         let mut arguments = Map::new();
         arguments.insert("bundle".into(), Value::String(bundle.to_owned()));
         match self.backend.run("vm.password", &arguments) {
@@ -4066,6 +4083,7 @@ impl Vmcraft {
                     self.password_to_copy = Some((
                         bundle.to_owned(),
                         zeroize::Zeroizing::new(password.to_owned()),
+                        forget,
                     ));
                 }
                 None => self.notes.push("The engine gave no password.".into()),
@@ -4079,7 +4097,7 @@ impl Vmcraft {
     /// Puts the console password asked for on the clipboard, then has the engine forget
     /// it: it is offered once. Nothing is forgotten when the copy fails.
     fn copy_password(&mut self, ctx: &egui::Context) {
-        let Some((bundle, password)) = self.password_to_copy.take() else {
+        let Some((bundle, password, forget)) = self.password_to_copy.take() else {
             return;
         };
         let clipboard = ClipboardHandle::of(ctx);
@@ -4090,6 +4108,11 @@ impl Vmcraft {
             return;
         }
         drop(password);
+        if !forget {
+            self.notes
+                .push("Password copied. It stays in your keyring.".into());
+            return;
+        }
         let mut arguments = Map::new();
         arguments.insert("bundle".into(), Value::String(bundle.clone()));
         match self.backend.run("vm.forget-password", &arguments) {

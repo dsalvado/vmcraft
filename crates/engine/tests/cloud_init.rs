@@ -705,7 +705,7 @@ fn a_console_password_is_offered_once_and_only_its_hash_is_in_the_bundle() {
     let info = lab.run("vm.info", json!({"bundle": root})).unwrap();
     assert_eq!(
         info["password"],
-        json!({"user": "tester", "available": true, "error": null})
+        json!({"kind": "console", "user": "tester", "available": true, "error": null})
     );
     let shown = lab.run("vm.password", json!({"bundle": root})).unwrap();
     assert_eq!(shown["user"], "tester");

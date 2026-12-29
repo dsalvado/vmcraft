@@ -72,8 +72,10 @@ vmcraft never downloads Windows: you bring the ISO. With a Windows ISO the insta
 **unattended** by default. vmcraft answers Setup's questions for you:
 
 - your computer's language and time zone;
-- an account with a random password, kept only in your keyring.
-  `vmcraft-cli vm password <bundle>` shows it;
+- an account with a random password, kept only in your keyring. The VM page's
+  **Windows Sign-in** shows the account, and **Copy Password** copies the password
+  whenever you need it, for example for Remote Desktop. It stays kept.
+  `vmcraft-cli vm password <bundle>` shows it too;
 - the virtio drivers, loaded during Setup when virtio-win is installed;
 - the guest tools and Remote Desktop, at the first logon.
 

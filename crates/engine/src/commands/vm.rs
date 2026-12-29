@@ -1380,6 +1380,20 @@ fn describe(_engine: &mut Engine, params: &Params) -> Output {
 /// The console password of a VM made with one (cloud-init): its account, and whether
 /// the keyring still has it to copy. `null` for other VMs.
 fn password_report(engine: &Engine, bundle: &Bundle) -> Value {
+    if bundle.spec().guest.family == GuestFamily::Windows {
+        // An unattended install's account: kept, since automatic sign-in and Remote
+        // Desktop need it (UI.23).
+        let Ok(Some(state)) = crate::windows_install::state(bundle) else {
+            return Value::Null;
+        };
+        let kept = crate::windows_install::password(&engine.host, bundle.spec());
+        return json!({
+            "kind": "windows",
+            "user": state.user,
+            "available": kept.as_ref().is_ok_and(Option::is_some),
+            "error": kept.err().map(|e| e.to_string()),
+        });
+    }
     let Ok(Some(config)) = cloud_init::config_of(bundle) else {
         return Value::Null;
     };
@@ -1388,6 +1402,7 @@ fn password_report(engine: &Engine, bundle: &Bundle) -> Value {
     }
     let kept = cloud_init::console_password(&engine.host, &bundle.spec().id);
     json!({
+        "kind": "console",
         "user": config.user,
         "available": kept.as_ref().is_ok_and(Option::is_some),
         "error": kept.err().map(|e| e.to_string()),

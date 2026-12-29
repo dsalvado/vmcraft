@@ -153,3 +153,60 @@ fn a_vm_without_a_console_password_shows_no_panel() {
     assert!(!shows(&fixture, "Console Sign-in"));
     assert!(fixture.by_label("Copy Password").is_none());
 }
+
+/// UI.23: an unattended Windows install's account on the VM's page. Its password is
+/// kept (automatic sign-in and Remote Desktop need it), so Copy Password copies it
+/// each time and the engine still has it after.
+#[test]
+fn a_windows_account_s_password_is_copied_and_kept() {
+    let dir = TempDir::new().unwrap();
+    let mut local = backend(&dir);
+    let made = local
+        .run(
+            "vm.create",
+            json!({"folder": dir.path(), "name": "Win", "disk-gib": 0, "os": "windows-11",
+                   "iso": "/isos/win11.iso", "guest-user": "tester"})
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap();
+    let bundle = PathBuf::from(made["bundle"].as_str().unwrap());
+    let ask = |local: &mut Local| {
+        local
+            .run(
+                "vm.password",
+                json!({"bundle": bundle}).as_object().unwrap(),
+            )
+            .unwrap()["password"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let password = ask(&mut local);
+    let mut app = Vmcraft::new(Box::new(local), BuildInfo::UNKNOWN, false);
+    app.show_vm(0);
+    let app = Rc::new(RefCell::new(app));
+    let mut fixture = draw(&app);
+    assert!(shows(&fixture, "Windows Sign-in"));
+    assert!(!shows(&fixture, "Console Sign-in"));
+    assert!(shows(&fixture, "tester"));
+    assert!(shows(&fixture, "Remote Desktop"));
+    assert!(!shows(&fixture, &password), "the password is never drawn");
+
+    for _ in 0..2 {
+        let copy = fixture.by_label("Copy Password").unwrap();
+        fixture.click(&copy);
+        let mut copied = fixture.copied().contains(&password);
+        for _ in 0..4 {
+            fixture.frame(Vec::new());
+            copied |= fixture.copied().contains(&password);
+        }
+        assert!(copied, "the password went to the clipboard");
+        fixture.idle(2);
+        assert!(shows(&fixture, "It stays in your keyring"));
+        assert!(!shows(&fixture, &password));
+    }
+    // Still kept.
+    let mut again = backend(&dir);
+    assert_eq!(ask(&mut again), password);
+}
