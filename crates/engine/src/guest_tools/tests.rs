@@ -513,3 +513,34 @@ fn the_unix_tools_disk_holds_the_script_and_is_written_once() {
         before
     );
 }
+
+#[test]
+fn a_virtio_win_iso_in_a_vm_s_drives_is_found() {
+    let dir = TempDir::new().unwrap();
+    let windows = write(
+        dir.path(),
+        "Win11.iso",
+        &iso_image("CCCOMA_X64FRE", &["sources/"]),
+    );
+    let old = write(
+        dir.path(),
+        "old.iso",
+        &iso_image("virtio-win-0.1.240", FULL),
+    );
+    let new = write(
+        dir.path(),
+        "new.iso",
+        &iso_image("virtio-win-0.1.285", FULL),
+    );
+    let missing = dir.path().join("gone.iso");
+    let found = newest_of([
+        windows.as_path(),
+        old.as_path(),
+        missing.as_path(),
+        new.as_path(),
+    ])
+    .unwrap();
+    assert_eq!((found.path, found.version), (new, [0, 1, 285]));
+    assert_eq!(newest_of([windows.as_path(), missing.as_path()]), None);
+    assert_eq!(newest_of([]), None);
+}

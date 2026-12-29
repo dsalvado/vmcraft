@@ -99,6 +99,16 @@ pub fn inspect(path: &Path) -> Result<VirtioWin, String> {
     })
 }
 
+/// The newest of `paths` that is a virtio-win ISO, read as [`inspect`] reads one: for a
+/// VM that already has one in a CD/DVD drive when none is chosen or found here.
+pub fn newest_of<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<VirtioWin> {
+    paths
+        .into_iter()
+        .take(MAX_LISTED)
+        .filter_map(|path| inspect(path).ok())
+        .max_by_key(|iso| iso.version)
+}
+
 /// The virtio-win ISO to use: the one `chosen` (which must work), else the newest
 /// `virtio-win*.iso` in `dirs`; or why there is none.
 pub fn find(chosen: Option<&Path>, dirs: &[PathBuf]) -> Result<VirtioWin, String> {

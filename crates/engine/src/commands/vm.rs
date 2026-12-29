@@ -2209,7 +2209,11 @@ fn tools(engine: &mut Engine, params: &Params) -> Output {
         return Ok(with_install(
             Report::new(
                 ToolsState::Missing,
-                "No guest agent is running in the guest (it may still be starting).",
+                if windows {
+                    "The QEMU Guest Agent isn't running in Windows (it may still be starting). Install it with virtio-win-guest-tools.exe from the virtio-win disc, which also installs the VirtIO Serial driver it talks through; the virtio-win-gt-x64 driver package alone doesn't include it."
+                } else {
+                    "No guest agent is running in the guest (it may still be starting)."
+                },
             )
             .to_json(),
         ));
@@ -2504,6 +2508,16 @@ fn use_virtio_devices(engine: &mut Engine, params: &Params) -> Output {
 }
 
 /// Puts the right tools disk in and, with a guest agent answering, runs its installer.
+/// The newest virtio-win ISO in the VM's CD/DVD drives.
+fn virtio_win_in_drives(spec: &spec::VmSpec) -> Option<crate::guest_tools::VirtioWin> {
+    crate::guest_tools::newest_of(
+        spec.cdroms
+            .iter()
+            .filter_map(|cdrom| cdrom.image.as_deref())
+            .map(std::path::Path::new),
+    )
+}
+
 fn install_tools(engine: &mut Engine, params: &Params) -> Output {
     use crate::tools_install::{Pace, unix_plan, windows_plan};
     let bundle = open(params)?;
@@ -2519,11 +2533,14 @@ fn install_tools(engine: &mut Engine, params: &Params) -> Output {
     }
     let windows = spec.guest.family == spec::GuestFamily::Windows;
     let (disk, label, instructions) = if windows {
-        let iso = engine
-            .host
-            .virtio_win
-            .as_ref()
-            .map_err(|why| CommandError::Failed(why.clone()))?;
+        let iso = match &engine.host.virtio_win {
+            Ok(iso) => iso.clone(),
+            // None chosen or found: one already in the VM's drives will do.
+            Err(why) => {
+                virtio_win_in_drives(spec).ok_or_else(|| CommandError::Failed(why.clone()))?
+            }
+        };
+        let iso = &iso;
         if !iso.installer {
             return Err(CommandError::Failed(format!(
                 "The virtio-win ISO ({}) is older than 0.1.173 and has no {}: choose a newer one.",

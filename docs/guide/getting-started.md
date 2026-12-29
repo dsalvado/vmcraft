@@ -137,6 +137,15 @@ shows the guest's addresses, shuts the guest down cleanly, shares the clipboard 
 only) and mounts shared folders. Windows guests get their drivers from virtio-win.
 Linux and BSD guests from the catalog get the tools at their first boot.
 
+In Windows, the tools are QEMU's guest agent, which vmcraft talks to. Install them by
+running `virtio-win-guest-tools.exe` from the virtio-win disc as an administrator: it
+installs the drivers, the VirtIO Serial driver the agent talks through, and the agent.
+The driver package on its own (`virtio-win-gt-x64.msi`) doesn't include the agent, so
+the VM page keeps saying the tools are missing. To check in Windows, the **QEMU Guest
+Agent** service should be running in Services, and Device Manager should show **VirtIO
+Serial Driver** under System devices. If you put the virtio-win ISO in a CD/DVD drive
+yourself, Install Guest Tools uses it.
+
 ### Snapshots
 
 **VM › Snapshot › Take Snapshot** saves the disks, and a running VM's memory. Open

@@ -97,6 +97,169 @@ fn vm_pages_draw_without_id_clashes() {
     assert!(seen.is_empty(), "{seen:#?}");
 }
 
+/// A Windows 11 VM as people make them: a TPM, the installer and virtio-win in two
+/// CD/DVD drives. Its tabs clicked back and forth, and the window resized and moved,
+/// draw no ID clash warnings either.
+/// The engine, with the VM whose bundle ends in `Win.vmcraft` running: no guest agent
+/// yet, its console not served here.
+struct Running(Local);
+
+impl Backend for Running {
+    fn describe(&mut self) -> Result<Value, String> {
+        self.0.describe()
+    }
+    fn run(&mut self, id: &str, arguments: &Map<String, Value>) -> Result<Value, String> {
+        let win = arguments
+            .get("bundle")
+            .and_then(Value::as_str)
+            .is_some_and(|b| b.ends_with("Win.vmcraft"));
+        let answer = match id {
+            "vm.status" if win => json!({"running": true, "state": "running",
+                                         "agent": false, "clipboard_agent": false}),
+            "vm.tools" if win => json!({"state": "missing",
+                "why": "No guest agent is running in the guest (it may still be starting)."}),
+            "vm.addresses" if win => json!({"running": true, "adapters": [
+                {"id": "net0", "mac": "52:54:00:89:82:2a", "addresses": ["192.168.1.40"]}]}),
+            "vm.device-status" if win => json!({
+                "running": true, "accelerator": "kvm", "cpus": 4, "cpu_model": "host",
+                "memory_mib": 8192, "displays": 1, "disks": [],
+                "cdroms": [{"id": "cd0", "image": "/isos/win.iso", "inserted": "/isos/win.iso"},
+                           {"id": "cd1", "image": "/isos/virtio-win.iso",
+                            "inserted": "/isos/virtio-win.iso"}],
+                "nics": [{"id": "net0", "model": "e1000e", "mac": "52:54:00:89:82:2a",
+                          "mode": "bridged", "network": "bridged-eth0", "connected": true}],
+                "usb": [], "usb_rules": 0, "shares": []}),
+            "vm.console" if win => return Err("The console isn't served in this test.".into()),
+            _ => return self.0.run(id, arguments),
+        };
+        Ok(answer)
+    }
+    fn place(&self) -> String {
+        "this test".into()
+    }
+}
+
+#[test]
+fn switching_tabs_and_moving_the_window_draw_without_id_clashes() {
+    tabs_and_moves_draw_without_id_clashes(false);
+}
+
+#[test]
+fn a_running_vm_s_page_draws_without_id_clashes() {
+    tabs_and_moves_draw_without_id_clashes(true);
+}
+
+fn tabs_and_moves_draw_without_id_clashes(running: bool) {
+    let dir = TempDir::new().unwrap();
+    let mut local = local(&dir);
+    let iso = dir.path().join("win.iso");
+    std::fs::write(&iso, b"not really").unwrap();
+    let virtio = dir.path().join("virtio-win.iso");
+    std::fs::write(&virtio, b"not really").unwrap();
+    let made = local
+        .run(
+            "vm.create",
+            &args(json!({"folder": dir.path(), "name": "Win", "disk-gib": 0,
+                         "guest": "windows", "iso": iso, "tpm": true})),
+        )
+        .unwrap();
+    let bundle = made["bundle"].as_str().unwrap().to_owned();
+    local
+        .run(
+            "vm.cdrom-add",
+            &args(json!({"bundle": bundle, "image": virtio})),
+        )
+        .unwrap();
+    let backend: Box<dyn Backend> = if running {
+        Box::new(Running(local))
+    } else {
+        Box::new(local)
+    };
+    let app = Rc::new(RefCell::new(Vmcraft::new(
+        backend,
+        BuildInfo::UNKNOWN,
+        false,
+    )));
+    let drawn = Rc::clone(&app);
+    let mut fixture = Fixture::new(move |ui| drawn.borrow_mut().ui(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(2);
+    let mut seen = clashes(&fixture);
+    for at in 0..3 {
+        app.borrow_mut().show_vm(at);
+    }
+    fixture.idle(3);
+    seen.extend(clashes(&fixture));
+    // Clicking each tab, as people switch.
+    for name in ["Desk", "Win", "Lab", "Win", "Home"] {
+        let tab = fixture
+            .texts()
+            .iter()
+            .find(|t| t.text == name && t.rect.top() < 90.0)
+            .map(|t| t.rect.center());
+        assert!(tab.is_some(), "the {name} tab is drawn");
+        if let Some(at) = tab {
+            fixture.frame(vec![egui::Event::PointerMoved(at)]);
+            seen.extend(clashes(&fixture));
+            fixture.frame(vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            seen.extend(clashes(&fixture));
+            fixture.frame(vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            seen.extend(clashes(&fixture));
+            for _ in 0..3 {
+                fixture.idle(1);
+                seen.extend(clashes(&fixture));
+            }
+        }
+    }
+    // The title bar dragged, as moving the window does.
+    let from = egui::pos2(700.0, 8.0);
+    let mut drag = vec![
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    for step in 1..8 {
+        drag.push(egui::Event::PointerMoved(
+            from + Vec2::new(step as f32 * 20.0, 4.0),
+        ));
+        fixture.frame(std::mem::take(&mut drag));
+        seen.extend(clashes(&fixture));
+    }
+    fixture.frame(vec![egui::Event::PointerButton {
+        pos: from + Vec2::new(140.0, 4.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    seen.extend(clashes(&fixture));
+    // The window resized, as moving it between screens or maximizing does.
+    app.borrow_mut().show_vm(2);
+    for size in [(1000.0, 700.0), (1920.0, 1080.0), (1400.0, 1000.0)] {
+        fixture.room(Vec2::new(size.0, size.1));
+        for _ in 0..3 {
+            fixture.idle(1);
+            seen.extend(clashes(&fixture));
+        }
+    }
+    seen.sort();
+    seen.dedup();
+    assert!(seen.is_empty(), "{seen:#?}");
+}
+
 fn shows(fixture: &Fixture, words: &str) -> bool {
     fixture.texts().iter().any(|t| t.text.contains(words))
 }
