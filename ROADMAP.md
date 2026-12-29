@@ -15,7 +15,7 @@ Estimates are for one experienced developer; details are in
 | M6 | Host integration | Done (12 Dec 2026) |
 | M7 | Moves and interchange | Done (20 Dec 2026; `.vmx` import is a proposal, saved for later) |
 | M8 | Isolation presets | Done (23 Dec 2026; SR-IOV tested on fakes until a rig has a card) |
-| M9 | Polish and hardening, packaging, first release | Next |
+| M9 | Polish and hardening, packaging, first release | Done (29 Dec 2026: the `0.9.0` beta, a GitHub pre-release) |
 | **v1.0** | **Linux hosts, about 29 developer-months** | |
 | v1.1 | Windows hosts | |
 | v1.2 | macOS hosts | |
