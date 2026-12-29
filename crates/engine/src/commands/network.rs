@@ -70,6 +70,15 @@ const ATTACH_PARAMS: &[ParamSpec] = &[
 pub fn commands() -> Vec<Command> {
     vec![
         Command {
+            id: "network.make-defaults",
+            label: "Make Default Networks",
+            description: "Adds the default networks a new computer gets: a host-only network (VMs and this computer) and a shared NAT network (VMs reach the internet and see each other), each with its own subnet and DHCP. Skips a kind this host already has a network of. Needs no password: the networks are only recorded, and made when a VM first uses one.",
+            shortcut: None,
+            params: &[],
+            enabled: always,
+            implementation: Implementation::Ready(make_defaults_command),
+        },
+        Command {
             id: "network.list",
             label: "Networks",
             description: "Lists this host's networks, with the VMs in the library that use each.",
@@ -209,6 +218,63 @@ pub(super) fn when_changeable(
 
 /// A refusal the user can act on (a bad name or subnet, a clash) is shown as one; a file
 /// that can't be read or written is a failure.
+/// The default networks (UI.19): the name each kind gets when free, and the kind.
+pub const DEFAULTS: [(&str, Mode); 2] = [("host-only", Mode::HostOnly), ("shared-nat", Mode::Nat)];
+
+/// The default network kinds the registry at `path` has no network of.
+pub fn missing_defaults(path: &std::path::Path) -> Vec<Mode> {
+    let Ok(networks) = Networks::load(path) else {
+        return Vec::new();
+    };
+    DEFAULTS
+        .iter()
+        .map(|(_, mode)| *mode)
+        .filter(|mode| networks.list().iter().all(|n| n.mode != *mode))
+        .collect()
+}
+
+/// Adds a network of each default kind the registry at `path` has none of, named
+/// after its kind (numbered when the name is taken); the networks added.
+pub fn make_defaults(path: &std::path::Path) -> Result<Vec<Network>, NetworkError> {
+    Networks::update(path, |networks| {
+        let mut made = Vec::new();
+        for (name, mode) in DEFAULTS {
+            if networks.list().iter().any(|n| n.mode == mode) {
+                continue;
+            }
+            let Some(name) = std::iter::once(name.to_owned())
+                .chain((2..100).map(|n| format!("{name}-{n}")))
+                .find(|candidate| networks.get(candidate).is_none())
+            else {
+                continue;
+            };
+            let network = Network {
+                name,
+                mode,
+                subnet: Some(networks.free_subnet()?),
+                dhcp: true,
+                host_adapter: None,
+            };
+            networks.add(network.clone())?;
+            made.push(network);
+        }
+        Ok(made)
+    })
+}
+
+fn make_defaults_command(engine: &mut Engine, _params: &Params) -> Output {
+    let made = make_defaults(&engine.host.networks).map_err(refusal)?;
+    let names: Vec<&str> = made.iter().map(|n| n.name.as_str()).collect();
+    Ok(json!({
+        "made": made.iter().map(|n| describe(n, &[])).collect::<Vec<_>>(),
+        "note": if names.is_empty() {
+            "This computer already has a host-only and a NAT network.".to_owned()
+        } else {
+            format!("Made {}.", names.join(" and "))
+        },
+    }))
+}
+
 fn refusal(error: NetworkError) -> CommandError {
     match error {
         NetworkError::Io { .. }

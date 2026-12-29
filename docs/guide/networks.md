@@ -41,6 +41,9 @@ Changing networks for the whole computer asks for an administrator's password. T
 first VM to use a host adapter for a bridged network asks once; after that, VMs connect
 to it without a password. VMs on a network see a change the next time they start.
 
+Set Up This Computer makes two networks to start with: `host-only` and `shared-nat`.
+You can change or delete them here like any other.
+
 You don't have to leave the New VM wizard to make a bridged network. In a Custom VM,
 choose **Bridged** on the Network page. If no bridged network exists yet, the page
 lists this computer's adapters under **Bridge to**, with the one that has your

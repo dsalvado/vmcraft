@@ -124,7 +124,12 @@ fn setup_runs_a_copy_of_the_helper_through_pkexec() {
     let result = run(&mut engine, "host.setup").unwrap();
     assert_eq!(
         result,
-        json!({"installed": true, "steps": ["installed /opt/vmcraft/bin/vmcraft-netd"]})
+        json!({"installed": true, "steps": [
+            "installed /opt/vmcraft/bin/vmcraft-netd",
+            // The default networks come with it, with no password (UI.19).
+            "network host-only",
+            "network shared-nat",
+        ]})
     );
     let copy = engine.host.runtime_root.join("setup").join("vmcraft-netd");
     assert_eq!(

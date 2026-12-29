@@ -69,6 +69,8 @@ pub enum Fix {
     },
     /// Something only the user can do.
     Manual(String),
+    /// The default networks, made with no password (UI.19).
+    Networks,
 }
 
 /// How to install a missing part.
@@ -115,6 +117,8 @@ pub enum Next {
     Setup,
     /// Read everything again.
     CheckAgain,
+    /// Make the default networks, then show the screen again.
+    MakeNetworks,
     /// Mark the screen seen and open the New Virtual Machine wizard.
     CreateVm,
     /// Mark the screen seen and close it.
@@ -200,6 +204,7 @@ fn check(item: &Value) -> Option<Check> {
             then: fix.and_then(|f| text(f, "then")).unwrap_or_default(),
         },
         Some("manual") => Fix::Manual(fix.and_then(|f| text(f, "what"))?),
+        Some("networks") => Fix::Networks,
         Some(_) => return None,
     };
     Some(Check {
@@ -347,8 +352,7 @@ impl FirstRun {
             .filter(|check| check.state == State::Ok)
             .cloned()
             .collect();
-        let mut copy = None;
-        let mut page = None;
+        let mut asked = Asked::default();
         let family = self.family.clone();
         let family = family.as_deref();
         let shown = Dialog::new("Set Up This Computer")
@@ -375,20 +379,21 @@ impl FirstRun {
                             Stack::new().gap(Gap::Stack).fill_width().show(ui, |ui, _| {
                                 // What blocks VMs first, then what one password fixes,
                                 // then the rest.
-                                let (c, p) = other_part(ui, &others, &[Level::Required], family);
-                                copy = copy.take().or(c);
-                                page = page.take().or(p);
+                                asked = std::mem::take(&mut asked).or(other_part(
+                                    ui,
+                                    &others,
+                                    &[Level::Required],
+                                    family,
+                                ));
                                 if !by_setup.is_empty() {
                                     next = next.or(self.setup_part(ui, &by_setup));
                                 }
-                                let (c, p) = other_part(
+                                asked = std::mem::take(&mut asked).or(other_part(
                                     ui,
                                     &others,
                                     &[Level::Recommended, Level::Optional],
                                     family,
-                                );
-                                copy = copy.take().or(c);
-                                page = page.take().or(p);
+                                ));
                                 if !met.is_empty() {
                                     met_part(ui, &met);
                                 }
@@ -397,11 +402,14 @@ impl FirstRun {
                 });
             });
         self.open = open;
-        if copy.is_some() {
-            self.to_copy = copy;
+        if asked.copy.is_some() {
+            self.to_copy = asked.copy;
         }
-        if page.is_some() {
-            self.to_open = page;
+        if asked.page.is_some() {
+            self.to_open = asked.page;
+        }
+        if asked.networks {
+            next = next.or(Some(Next::MakeNetworks));
         }
         let next = next.or(match (shown.output.picked, shown.output.closed) {
             (Some(0), _) => Some(Next::CreateVm),
@@ -454,14 +462,8 @@ impl FirstRun {
 
 /// What the user does themselves: packages, commands and manual steps, for each of
 /// `levels`. A command to copy and a page to open, when one was asked for.
-fn other_part(
-    ui: &mut Ui,
-    checks: &[Check],
-    levels: &[Level],
-    family: Option<&str>,
-) -> (Option<String>, Option<String>) {
-    let mut copy = None;
-    let mut page = None;
+fn other_part(ui: &mut Ui, checks: &[Check], levels: &[Level], family: Option<&str>) -> Asked {
+    let mut asked = Asked::default();
     for &level in levels {
         let title = match level {
             Level::Required => "Needed",
@@ -481,21 +483,18 @@ fn other_part(
             Text::new(title).role(TypeRole::Label).tone(tone).show(ui);
             for check in &rows {
                 ui.push_id(&check.id, |ui| {
-                    let (c, p) = other_row(ui, check, family);
-                    copy = copy.take().or(c);
-                    page = page.take().or(p);
+                    asked = std::mem::take(&mut asked).or(other_row(ui, check, family));
                 });
             }
         });
     }
-    (copy, page)
+    asked
 }
 
 /// One thing the user does: what's wrong and how to fix it, with the install commands
 /// and links for a package.
-fn other_row(ui: &mut Ui, check: &Check, family: Option<&str>) -> (Option<String>, Option<String>) {
-    let mut copy = None;
-    let mut page = None;
+fn other_row(ui: &mut Ui, check: &Check, family: Option<&str>) -> Asked {
+    let mut asked = Asked::default();
     let here = match &check.fix {
         Fix::Install(install) => install.command_for(family),
         _ => None,
@@ -513,6 +512,9 @@ fn other_row(ui: &mut Ui, check: &Check, family: Option<&str>) -> (Option<String
         },
         Fix::Command { command, then } => format!("Run {command}. {then}"),
         Fix::Manual(what) => what.clone(),
+        Fix::Networks => format!(
+            "{DISPLAY_NAME} makes them now, with no password: they are only recorded, and made when a VM first uses one."
+        ),
         Fix::None | Fix::Setup => String::new(),
     };
     let mut notice = Notice::new(
@@ -528,9 +530,12 @@ fn other_row(ui: &mut Ui, check: &Check, family: Option<&str>) -> (Option<String
     };
     if to_copy.is_some() {
         notice = notice.action(NoticeAction::new("Copy Command"));
+    } else if check.fix == Fix::Networks {
+        notice = notice.action(NoticeAction::new("Make Networks"));
     }
     if notice.show(ui).action.is_some() {
-        copy = to_copy;
+        asked.networks = check.fix == Fix::Networks;
+        asked.copy = to_copy;
     }
     if let Fix::Install(install) = &check.fix {
         // The other distributions' commands, under this computer's.
@@ -552,7 +557,7 @@ fn other_row(ui: &mut Ui, check: &Check, family: Option<&str>) -> (Option<String
                     .show(ui)
                     .clicked()
             {
-                page = Some(download.clone());
+                asked.page = Some(download.clone());
             }
             if let Some(guide) = &install.guide
                 && Button::new("How to Get It")
@@ -560,11 +565,33 @@ fn other_row(ui: &mut Ui, check: &Check, family: Option<&str>) -> (Option<String
                     .show(ui)
                     .clicked()
             {
-                page = Some(guide.clone());
+                asked.page = Some(guide.clone());
             }
         });
     }
-    (copy, page)
+    asked
+}
+
+/// What a row of [`other_part`] was asked for.
+#[derive(Debug, Default)]
+struct Asked {
+    /// A command to copy.
+    copy: Option<String>,
+    /// A web page to open.
+    page: Option<String>,
+    /// Make the default networks.
+    networks: bool,
+}
+
+impl Asked {
+    /// The first of each that was asked for.
+    fn or(self, other: Asked) -> Asked {
+        Asked {
+            copy: self.copy.or(other.copy),
+            page: self.page.or(other.page),
+            networks: self.networks || other.networks,
+        }
+    }
 }
 
 /// The items already in place, one line each.

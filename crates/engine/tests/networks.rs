@@ -437,3 +437,65 @@ fn port_forwards_are_added_and_removed_on_nat_adapters() {
     );
     assert!(why.contains("isn't on the VM's own NAT"), "{why}");
 }
+
+/// UI.19: the default networks, a host-only and a shared NAT one, made once, beside
+/// what the host already has, and reported by host.readiness.
+#[test]
+fn the_default_networks_are_made_once() {
+    let dir = TempDir::new().unwrap();
+    let registry = Registry::default();
+    let mut engine = engine(&dir);
+    let state = |registry: &Registry, engine: &mut Engine| {
+        let said = run(registry, engine, "host.readiness", json!({}));
+        said["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "networks")
+            .unwrap()["state"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(state(&registry, &mut engine), "missing");
+
+    // A host-only network of the user's own, and one named as a default would be.
+    run(
+        &registry,
+        &mut engine,
+        "network.create",
+        json!({"name": "lab", "mode": "host-only"}),
+    );
+    run(
+        &registry,
+        &mut engine,
+        "network.create",
+        json!({"name": "shared-nat", "mode": "private"}),
+    );
+    let made = run(&registry, &mut engine, "network.make-defaults", json!({}));
+    let made = made["made"].as_array().unwrap();
+    assert_eq!(made.len(), 1, "only the NAT kind was missing: {made:?}");
+    assert_eq!(made[0]["name"], "shared-nat-2");
+    assert_eq!(made[0]["mode"], "nat");
+    assert!(
+        made[0]["subnet"].is_string() && made[0]["dhcp"] == true,
+        "{made:?}"
+    );
+    assert_eq!(state(&registry, &mut engine), "ok");
+
+    // Again: nothing more.
+    let again = run(&registry, &mut engine, "network.make-defaults", json!({}));
+    assert!(again["made"].as_array().unwrap().is_empty());
+    assert!(again["note"].as_str().unwrap().contains("already"));
+    let listed = run(&registry, &mut engine, "network.list", json!({}));
+    assert_eq!(listed["networks"].as_array().unwrap().len(), 3);
+
+    // On a computer with none, both, each with a subnet of its own.
+    let fresh = TempDir::new().unwrap();
+    let mut other = self::engine(&fresh);
+    let made = run(&registry, &mut other, "network.make-defaults", json!({}));
+    let made = made["made"].as_array().unwrap();
+    let names: Vec<&str> = made.iter().map(|n| n["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["host-only", "shared-nat"]);
+    assert_ne!(made[0]["subnet"], made[1]["subnet"]);
+}

@@ -44,6 +44,7 @@ fn complete() -> (Host, Probe) {
         service: true,
         appimage: None,
         iommu: true,
+        missing_networks: Vec::new(),
     };
     (host, probe)
 }
@@ -56,7 +57,7 @@ fn find<'a>(items: &'a [Item], id: &str) -> &'a Item {
 fn a_complete_computer_is_ready_with_every_item_ok() {
     let (host, probe) = complete();
     let items = check(&host, &probe);
-    assert_eq!(items.len(), 11);
+    assert_eq!(items.len(), 12);
     for item in &items {
         assert_eq!(item.state, State::Ok, "{item:?}");
         assert_eq!(item.fix, None, "{item:?}");
@@ -272,4 +273,24 @@ fn free_space_is_read_from_the_nearest_folder_that_exists() {
     let dir = tempfile::tempdir().unwrap();
     let free = free_bytes(&dir.path().join("not/made/yet")).unwrap();
     assert!(free > 0);
+}
+
+#[test]
+fn missing_default_networks_are_offered_without_a_password() {
+    let (host, mut probe) = complete();
+    assert_eq!(find(&check(&host, &probe), "networks").state, State::Ok);
+    probe.missing_networks = vec![net::Mode::HostOnly, net::Mode::Nat];
+    let items = check(&host, &probe);
+    let networks = find(&items, "networks");
+    assert_eq!(networks.state, State::Missing);
+    assert_eq!(networks.level, Level::Optional);
+    assert_eq!(networks.fix, Some(Fix::Networks));
+    assert!(
+        networks.detail.contains("host-only or shared NAT"),
+        "{}",
+        networks.detail
+    );
+    assert!(ready(&items), "optional: VMs run without them");
+    let value = serde_json::to_value(networks).unwrap();
+    assert_eq!(value["fix"]["kind"], "networks");
 }

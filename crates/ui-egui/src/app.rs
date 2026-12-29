@@ -1339,6 +1339,10 @@ impl Vmcraft {
                 self.open_first_run();
             }
             Next::CheckAgain => self.open_first_run(),
+            Next::MakeNetworks => {
+                self.run_with("network.make-defaults", &Map::new());
+                self.open_first_run();
+            }
             Next::CreateVm | Next::Later => {
                 // Quietly: a note saying "done" would only be noise.
                 if self.commands.get("host.first-run-done").is_some()

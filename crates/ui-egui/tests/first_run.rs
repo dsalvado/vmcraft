@@ -272,3 +272,52 @@ fn a_missing_part_says_how_to_install_it_here_and_elsewhere() {
     );
     assert!(screen_open(&app), "links leave the screen open");
 }
+
+/// Scrolls the screen's list to its end, where the optional items are.
+fn scroll_to_end(fixture: &mut Fixture) {
+    let over = fixture
+        .texts()
+        .iter()
+        .find(|t| t.text == "Needed")
+        .map(|t| t.rect.center())
+        .unwrap();
+    fixture.frame(vec![egui::Event::PointerMoved(over)]);
+    for _ in 0..20 {
+        fixture.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    fixture.idle(4);
+}
+
+/// UI.19: a computer with no default networks is offered them; Make Networks makes a
+/// host-only and a shared NAT network, with no password, and the screen comes back
+/// with them in place.
+#[test]
+fn make_networks_makes_the_default_networks() {
+    let dir = TempDir::new().unwrap();
+    let (app, ran) = launch(&dir, json!({}));
+    let mut fixture = fixture(&app);
+    scroll_to_end(&mut fixture);
+    assert!(shows(&fixture, "Default networks"));
+    assert!(shows(
+        &fixture,
+        "No host-only or shared NAT network is set up yet."
+    ));
+    press(&mut fixture, "Make Networks");
+    fixture.idle(4);
+    scroll_to_end(&mut fixture);
+    assert!(ran.borrow().iter().any(|id| id == "network.make-defaults"));
+    assert!(screen_open(&app), "the screen comes back, read afresh");
+    assert!(shows(&fixture, "A host-only and a NAT network are set up."));
+    let networks = std::fs::read_to_string(dir.path().join("networks.json")).unwrap();
+    assert!(
+        networks.contains("\"host-only\"") && networks.contains("\"shared-nat\""),
+        "{networks}"
+    );
+    assert!(fixture.by_label("Make Networks").is_none());
+}

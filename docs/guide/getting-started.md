@@ -67,6 +67,11 @@ Computer**.
   **Download Page** opens virtio-win's publisher's page. Choose **Copy Command** to
   copy a command. If you were just added to the `kvm` group, sign out and
   back in.
+- **Default networks**: a host-only network (`host-only`: VMs and this computer) and a
+  shared NAT network (`shared-nat`: VMs reach the internet and see each other), to
+  choose in the New VM wizard. **Fix with One Password…** makes them too; on a computer
+  already set up, choose **Make Networks**, which needs no password. Each VM's own NAT
+  works without them.
 - **Check Again** reads everything afresh. **Create a Virtual Machine…** opens the New
   VM wizard once VMs can run here. **Later** closes the screen.
 

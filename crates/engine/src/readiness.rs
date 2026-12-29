@@ -57,6 +57,8 @@ pub enum Fix {
     Command { command: String, then: String },
     /// Something only the user can do, such as freeing space or a firmware setting.
     Manual { what: String },
+    /// `network.make-defaults` makes them, with no password (UI.19).
+    Networks,
 }
 
 /// The command that installs a part on one family of distributions.
@@ -196,6 +198,8 @@ pub struct Probe {
     pub appimage: Option<PathBuf>,
     /// Whether an IOMMU is on (devices for VMs, SR-IOV).
     pub iommu: bool,
+    /// The default network kinds this host has no network of (UI.19).
+    pub missing_networks: Vec<net::Mode>,
 }
 
 impl Probe {
@@ -222,6 +226,7 @@ impl Probe {
             iommu: std::fs::read_dir(host.sysfs.join("class/iommu"))
                 .map(|mut entries| entries.next().is_some())
                 .unwrap_or(false),
+            missing_networks: crate::commands::network::missing_defaults(&host.networks),
         }
     }
 }
@@ -240,6 +245,7 @@ pub fn check(host: &Host, probe: &Probe) -> Vec<Item> {
         virtiofsd(host),
         service(probe),
         iommu(probe),
+        networks(probe),
     ];
     items.sort_by_key(|item| match item.level {
         Level::Required => 0,
@@ -543,6 +549,34 @@ fn service(probe: &Probe) -> Item {
                 },
                 then: "Nothing else: it starts at once and with the computer.".into(),
             },
+        )
+    }
+}
+
+fn networks(probe: &Probe) -> Item {
+    let item = item(
+        "networks",
+        "Default networks",
+        Level::Optional,
+        "A host-only network (VMs and this computer) and a shared NAT network (VMs that see each other) to choose in the New VM wizard; each VM's own NAT works without them.",
+    );
+    let missing: Vec<&str> = probe
+        .missing_networks
+        .iter()
+        .map(|mode| match mode {
+            net::Mode::HostOnly => "host-only",
+            net::Mode::Nat => "shared NAT",
+            net::Mode::Private => "private",
+            net::Mode::Bridged => "bridged",
+        })
+        .collect();
+    if missing.is_empty() {
+        item.ok("A host-only and a NAT network are set up.")
+    } else {
+        item.not_ok(
+            State::Missing,
+            format!("No {} network is set up yet.", missing.join(" or ")),
+            Fix::Networks,
         )
     }
 }

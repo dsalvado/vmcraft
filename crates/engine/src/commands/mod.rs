@@ -29,7 +29,7 @@ mod library;
 mod logs;
 mod machine;
 mod moves;
-mod network;
+pub(crate) mod network;
 mod nics;
 pub(crate) mod options;
 mod organize;

@@ -612,10 +612,15 @@ fn setup(engine: &mut Engine, _params: &Params) -> Output {
     let _ = std::fs::remove_file(&copy);
     let output = output.map_err(|e| CommandError::failed(format!("can't run pkexec: {e}")))?;
     if output.status.success() {
-        let installed: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        let mut installed: Vec<String> = String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(str::to_owned)
             .collect();
+        // The default networks, which need no password, come with it (UI.19).
+        match crate::commands::network::make_defaults(&engine.host.networks) {
+            Ok(made) => installed.extend(made.iter().map(|n| format!("network {}", n.name))),
+            Err(e) => log::warn!("the default networks weren't made: {e}"),
+        }
         return Ok(json!({"installed": true, "steps": installed}));
     }
     if output.status.code() == Some(PKEXEC_REFUSED) {

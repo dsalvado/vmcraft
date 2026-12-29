@@ -889,7 +889,9 @@ default-route adapter at start). The host takes the subnet's first address.
 
 Commands: `network.list` (with the library VMs using each), `network.create` (a free
 192.168.N.0/24 from N = 100 when NAT or host-only has none), `network.edit` (subnet,
-DHCP, adapter; not the mode), `network.delete` (refused while a library VM uses it), and
+DHCP, adapter; not the mode), `network.delete` (refused while a library VM uses it),
+`network.make-defaults` (UI.19: `host-only` and `shared-nat` where the host has no
+network of that kind; `host.setup` runs it too), and
 `vm.network`, which connects a shut-down, unsuspended, non-template VM's adapter to
 `nat`, `disconnected` or a network by name, its mode taken from the registry.
 
