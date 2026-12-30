@@ -491,7 +491,7 @@ M7.5b (`.vmx` import) joins M9.
 
 | ID | Task | Depends on |
 | --- | --- | --- |
-| REL.1 | The 1.0 release: version `1.0.0`, the guide's Known issues page (Move In as Regular only from the command line, X11 desktops not locking the console's pointer; no advisory is accepted since M9.6d) linked from the release notes, README and RELEASING no longer about the beta; tagged `v1.0.0` once CI passes, published as a full GitHub release, a download checked with `vmcraft-cli verify`. M9.6c (zbus 6) doesn't block it. | M9.12, UI.23, M9.6d |
+| REL.1 | The 1.0 release: version `1.0.0`, the guide's Known issues page (Move In as Regular only from the command line, X11 desktops not locking the console's pointer; no advisory is accepted since M9.6d) linked from the release notes, README and RELEASING no longer about the beta; tagged `v1.0.0` once CI passes, published as a full GitHub release, a download checked with `vmcraft-cli verify`. M9.6c (zbus 6) doesn't block it. **Done 29 Dec 2026**: tagged `v1.0.0` after UI.23 and M9.6d with CI passing; the Release workflow passed (two builds matched, the deb and rpm test-installed on Ubuntu 24.04 and Fedora 43, signed), published as a full release at https://github.com/dsalvado/vmcraft/releases/tag/v1.0.0, the downloaded deb checked by `vmcraft-cli verify`. | M9.12, UI.23, M9.6d |
 
 ## Done
 
