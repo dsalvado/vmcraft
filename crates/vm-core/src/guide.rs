@@ -21,6 +21,7 @@ pub const PAGES: &[(&str, &str)] = &[
     ("moves-and-ova.md", "Moving VMs, OVA and other VM software"),
     ("isolation.md", "Resource isolation"),
     ("troubleshooting.md", "Troubleshooting"),
+    ("known-issues.md", "Known issues"),
 ];
 
 /// The troubleshooting page, which has a section for each problem code.

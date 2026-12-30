@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Installs a vmcraft deb or rpm in a throwaway VM and checks it, then removes it:
 #
-#   packaging/linux/test-install.sh dist/vmcraft-0.9.0-linux-x86_64.deb ubuntu-24.04.img
-#   packaging/linux/test-install.sh dist/vmcraft-0.9.0-linux-x86_64.rpm fedora-43.qcow2
+#   packaging/linux/test-install.sh dist/vmcraft-1.0.0-linux-x86_64.deb ubuntu-24.04.img
+#   packaging/linux/test-install.sh dist/vmcraft-1.0.0-linux-x86_64.rpm fedora-43.qcow2
 #
 # The VM boots the cloud image through a copy-on-write overlay (the image is only read)
 # with QEMU's user networking, and cloud-init fetches its settings, the package and the

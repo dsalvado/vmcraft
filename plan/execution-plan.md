@@ -487,6 +487,12 @@ M7.5b (`.vmx` import) joins M9.
 | M9.11 | Docs: a user guide (getting started, OS catalog, networks, shared folders and USB, moves and OVA, isolation, troubleshooting linked from the error messages); README, SECURITY, ATTRIBUTION and contributors checked. **Done 27 Dec 2026** (`docs/guide/`, eight pages, checked against the app's own labels; `vm_core::guide`; Help › vmcraft Help and the error dialog's Help open it on the web, `Problem::help` in the CLI and the API; `tests/guide.rs` keeps a section per problem code and every link whole; the packages install it under `/usr/share/doc/vmcraft/guide`). | M9.4 |
 | M9.12 | Beta: a pre-release `0.9.0`, a full real-test pass on both QEMUs, first run timed on a fresh distribution, polish-bar numbers recorded; then v1.0. Prepared 27 Dec 2026 (0.9.0; 136 of 136 real tests on QEMU 8.2.2 and 11.2.0; first run ready in 116.5 s on a fresh Ubuntu 24.04 with `CHECKS=first-run`; numbers in `docs/polish-bar.md`). **Done 29 Dec 2026**: tagged `v0.9.0` after UI.17, UI.18, UI.21 and UI.22, the Release workflow passed (two builds matched, the deb and rpm test-installed on Ubuntu 24.04 and Fedora 43, signed), published as a GitHub pre-release at https://github.com/dsalvado/vmcraft/releases/tag/v0.9.0, and the downloaded deb checked by `vmcraft-cli verify`. | M9.1 to M9.11 |
 
+## v1.0 (decided 29 Dec 2026)
+
+| ID | Task | Depends on |
+| --- | --- | --- |
+| REL.1 | The 1.0 release: version `1.0.0`, the guide's Known issues page (Move In as Regular only from the command line, X11 desktops not locking the console's pointer; no advisory is accepted since M9.6d) linked from the release notes, README and RELEASING no longer about the beta; tagged `v1.0.0` once CI passes, published as a full GitHub release, a download checked with `vmcraft-cli verify`. M9.6c (zbus 6) doesn't block it. | M9.12, UI.23, M9.6d |
+
 ## Done
 
 Step 0 (skeleton): see status.md. M0 (foundation, M0.1 to M0.11): done 8 Dec 2026, see

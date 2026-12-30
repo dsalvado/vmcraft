@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "agent"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "engine",
  "httparse",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "agentd"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "agent",
  "ctrlc",
@@ -426,7 +426,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bench"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "bundle",
  "console",
@@ -561,7 +561,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "bundle"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "proptest",
@@ -829,7 +829,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "agent",
  "ctrlc",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "console"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "async-io",
  "async-trait",
@@ -2305,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "agent",
  "craft",
@@ -2321,7 +2321,7 @@ dependencies = [
 
 [[package]]
 name = "dhcp"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "proptest",
  "serde",
@@ -2721,7 +2721,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "bundle",
@@ -3998,7 +3998,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "iso"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "proptest",
  "seed",
@@ -4007,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "isolation"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4360,7 +4360,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "logging"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "craft-platform",
  "log",
@@ -4570,7 +4570,7 @@ dependencies = [
 
 [[package]]
 name = "net"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4583,7 +4583,7 @@ dependencies = [
 
 [[package]]
 name = "netd"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "nix",
  "proptest",
@@ -4598,7 +4598,7 @@ dependencies = [
 
 [[package]]
 name = "netd-app"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "ctrlc",
  "netd",
@@ -5261,7 +5261,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openpgp-verify"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "proptest",
@@ -5322,7 +5322,7 @@ dependencies = [
 
 [[package]]
 name = "ovf"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "package",
  "proptest",
@@ -5334,7 +5334,7 @@ dependencies = [
 
 [[package]]
 name = "package"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "net",
  "proptest",
@@ -5797,7 +5797,7 @@ dependencies = [
 
 [[package]]
 name = "qmp"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "proptest",
  "qapi",
@@ -6033,7 +6033,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "release-verify"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek 3.0.0",
@@ -6065,7 +6065,7 @@ dependencies = [
 
 [[package]]
 name = "rfb"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "proptest",
@@ -6317,7 +6317,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "secrets"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "tempfile",
  "thiserror 2.0.21",
@@ -6350,7 +6350,7 @@ dependencies = [
 
 [[package]]
 name = "seed"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek 3.0.0",
@@ -6670,7 +6670,7 @@ dependencies = [
 
 [[package]]
 name = "spec"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "proptest",
  "serde",
@@ -6785,7 +6785,7 @@ dependencies = [
 
 [[package]]
 name = "switch"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "dhcp",
  "proptest",
@@ -7209,7 +7209,7 @@ dependencies = [
 
 [[package]]
 name = "ui-egui"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "console",
  "craft",
@@ -7232,7 +7232,7 @@ checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
 
 [[package]]
 name = "unattend"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "getrandom 0.3.4",
  "roxmltree",
@@ -7353,7 +7353,7 @@ dependencies = [
 
 [[package]]
 name = "usb"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "proptest",
  "rustix 1.1.6",
@@ -7480,7 +7480,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vm-core"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
 ]
@@ -8699,7 +8699,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
 ]

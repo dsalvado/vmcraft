@@ -23,6 +23,8 @@ This guide is for people who use vmcraft. If you build vmcraft or work on it, re
    VM gets.
 7. [Troubleshooting](troubleshooting.md): what an error message means and what to do,
    where the logs are, and how to report a problem.
+8. [Known issues](known-issues.md): what doesn't work yet in this release, and what
+   to do meanwhile.
 
 ## Opening this guide
 

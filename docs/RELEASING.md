@@ -6,14 +6,16 @@ How a vmcraft release is checked, built, signed and published. The release workf
 ## Making a release
 
 1. Set the version in `[workspace.package]` in the top-level `Cargo.toml` (numbers
-   only, e.g. `0.9.0`), update `ROADMAP.md`, and commit on `main` with the gate passing.
+   only, e.g. `1.0.0`), update `ROADMAP.md` and the guide's
+   `docs/guide/known-issues.md` (the release notes link to it), and commit on `main`
+   with the gate passing.
 2. Optionally, try the release first: **Actions › Release › Run workflow** on `main`
    runs everything except signing and publishing (a dry run), so a failing package
    test shows up before there is a tag.
 3. Tag the commit and push the tag:
    ```sh
-   git tag -s v0.9.0 -m "vmcraft 0.9.0"
-   git push origin v0.9.0
+   git tag -s v1.0.0 -m "vmcraft 1.0.0"
+   git push origin v1.0.0
    ```
    The tag must be `v` and the version in `Cargo.toml`, or the workflow stops.
 

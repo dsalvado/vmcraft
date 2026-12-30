@@ -152,6 +152,7 @@ jobs:
           $beta
 
           The user guide: https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/guide/README.md
+          Known issues in this release: https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/guide/known-issues.md
 
           QEMU, OVMF and swtpm come from your distribution: the deb and rpm recommend them.
           After installing, vmcraft's Set Up This Computer shows anything still missing.

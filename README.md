@@ -7,7 +7,8 @@ planned as an app in the ArtCraft Craft suite, alongside
 [gridcraft](https://github.com/storytold/gridcraft), installed through
 [craft-launcher](https://github.com/storytold/craft-launcher).
 
-**Status: nearing its first beta (0.9.0), Linux hosts only.** Windows hosts are planned
+**Status: 1.0, Linux hosts only.** Known issues are in
+[the guide](docs/guide/known-issues.md). Windows hosts are planned
 for v1.1 and macOS hosts for v1.2. See [ROADMAP.md](ROADMAP.md).
 
 ## What it does
