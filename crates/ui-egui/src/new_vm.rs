@@ -133,6 +133,8 @@ pub enum DiskChoice {
 /// The network kinds of the Network page, with their words: what the adapter joins.
 /// The longest network name `network.create` takes.
 const NETWORK_NAME_MAX: usize = 32;
+/// The shared NAT network Set Up This Computer makes (UI.19).
+const SHARED_NAT: &str = "shared-nat";
 /// The longest adapter name Linux gives (and `network.create` takes).
 const ADAPTER_NAME_MAX: usize = 15;
 
@@ -383,6 +385,12 @@ pub struct NewVmForm {
     pub adapters: Option<Vec<AdapterView>>,
     pub adapters_error: Option<String>,
     pub bridge_adapter: String,
+    /// Whether VMs on a shared NAT network reach outside this computer, once
+    /// `host.setup-status` answered: the helper runs and says no other firewall drops
+    /// what they send out. A shared NAT network is the default only then (PERF.7).
+    pub nat_open: Option<bool>,
+    /// The shared NAT default was applied (once, so a choice of the VM's own NAT stays).
+    pub nat_defaulted: bool,
     /// This computer's logical processors (0 when unknown) and memory.
     pub threads: u64,
     pub host_memory_mib: Option<u64>,
@@ -664,6 +672,8 @@ impl NewVmForm {
             adapters: None,
             adapters_error: None,
             bridge_adapter: String::new(),
+            nat_open: None,
+            nat_defaulted: false,
             threads: info
                 .get("threads")
                 .and_then(Value::as_u64)
@@ -1048,6 +1058,41 @@ impl NewVmForm {
             })
     }
 
+    /// The shared NAT network new VMs get by default (PERF.7): faster than a VM's own
+    /// NAT (a tap with vhost-net), and this computer reaches the VM on it directly.
+    /// Only where VMs on it reach out (no other firewall drops it), and the default
+    /// network (`shared-nat`) first, else the first NAT network.
+    pub fn shared_nat(&self) -> Option<String> {
+        if self.nat_open != Some(true) {
+            return None;
+        }
+        let nat: Vec<&NetworkView> = self
+            .networks
+            .iter()
+            .flatten()
+            .filter(|network| network.mode == "nat")
+            .collect();
+        nat.iter()
+            .find(|network| network.name == SHARED_NAT)
+            .or_else(|| nat.first())
+            .map(|network| network.name.clone())
+    }
+
+    /// Once the networks and the helper's state are known, a VM still on its own NAT
+    /// moves to the shared NAT network, once.
+    fn default_nat(&mut self) {
+        if self.nat_defaulted || self.networks.is_none() || self.nat_open.is_none() {
+            return;
+        }
+        self.nat_defaulted = true;
+        if self.network_kind == "nat"
+            && self.network.trim().is_empty()
+            && let Some(name) = self.shared_nat()
+        {
+            self.network = name;
+        }
+    }
+
     /// What `vm.create`'s `network` gets, when not its own NAT.
     pub fn network_argument(&self) -> Option<String> {
         match self.network_kind.as_str() {
@@ -1232,6 +1277,10 @@ impl NewVmForm {
             }
         }
         if custom && let Some(network) = self.network_argument() {
+            arguments.insert("network".into(), json!(network));
+        } else if !custom && let Some(network) = self.shared_nat() {
+            // Typical keeps none of Custom's choices: the shared NAT network when there
+            // is one (PERF.7), else the VM's own NAT.
             arguments.insert("network".into(), json!(network));
         }
         if self.tpm {
@@ -1436,7 +1485,9 @@ impl NewVmForm {
     /// The Network adapter row.
     fn network_words(&self) -> String {
         if self.mode != Mode::Custom {
-            return "NAT".into();
+            return self
+                .shared_nat()
+                .map_or_else(|| "NAT".into(), |name| format!("NAT ({name})"));
         }
         if self.network.trim().is_empty()
             && let Some(name) = self.new_bridge_name()
@@ -1459,6 +1510,17 @@ impl NewVmForm {
             lines.push(format!(
                 "Makes the bridged network {name} on {}. The VM's first start on it asks for an administrator's password once, unless that adapter is allowed already.",
                 self.bridge_adapter
+            ));
+        }
+        let shared = if self.mode == Mode::Custom {
+            (self.network_kind == "nat" && !self.network.trim().is_empty())
+                .then(|| self.network.trim().to_owned())
+        } else {
+            self.shared_nat()
+        };
+        if let Some(name) = shared {
+            lines.push(format!(
+                "Connects to the NAT network {name}: faster than the VM's own NAT, and this computer reaches the VM directly. For port forwards, choose This VM's own NAT in Custom. If no VM has run on it yet, the first start asks for an administrator's password once, to make it on this computer."
             ));
         }
         if self.source == Source::Installer && !self.has_disk() {
@@ -1554,6 +1616,23 @@ impl NewVmForm {
                     self.networks_error = Some(why.chars().take(MAX_TEXT).collect());
                 }
             }
+            self.default_nat();
+            return;
+        }
+        if id == "host.setup-status" {
+            // Open only when the helper runs and could say nothing blocks it: an older
+            // helper says nothing, and VMs then keep their own NAT.
+            self.nat_open = Some(answer.ok().is_some_and(|status| {
+                status
+                    .pointer("/network_helper/running")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                    && status
+                        .pointer("/network_helper/forwarding_blocked_by")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+            }));
+            self.default_nat();
             return;
         }
         if id == "host.adapters" {

@@ -443,3 +443,67 @@ fn bridged_makes_its_network_on_the_adapter_chosen_in_the_wizard() {
     let spec = std::fs::read_to_string(std::path::Path::new(&bundle).join("vm.json")).unwrap();
     assert!(spec.contains(&name), "the VM is on {name}: {spec}");
 }
+
+/// A stand-in for the network helper: its hello says protocol 9, and `forward.status`
+/// finds no firewall in the way, so `host.setup-status` says shared NAT reaches out.
+fn fake_helper(socket: &std::path::Path) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
+                let reply: &[u8] = if line.contains("forward.status") {
+                    b"{\"status\":\"ok\",\"result\":{\"blocked_by\":[]}}\n"
+                } else {
+                    b"{\"status\":\"ok\",\"result\":{\"version\":\"0\",\"protocol\":9}}\n"
+                };
+                if stream.write_all(reply).is_err() {
+                    break;
+                }
+                line.clear();
+            }
+        }
+    });
+}
+
+#[test]
+fn typical_puts_a_new_vm_on_the_shared_nat_network() {
+    let dir = TempDir::new().unwrap();
+    // What Set Up This Computer makes (UI.19), and a helper that answers.
+    let mut host = Host::empty(dir.path().join("run"));
+    host.networks = dir.path().join("networks.json");
+    Registry::default()
+        .run(&mut Engine::new(host), "network.make-defaults", &Map::new())
+        .unwrap();
+    fake_helper(&dir.path().join("netd.sock"));
+    let app = window(&dir);
+    app.borrow_mut().fire("vm.create");
+    fill(&app, |f| {
+        f.source = Source::Installer;
+        f.image = "/isos/live.iso".into();
+        f.disk = DiskChoice::None;
+        f.name = "Shared".into();
+        f.page = Page::Ready;
+    });
+    // The wizard reads the networks and the helper's state on its own.
+    shows(&app, &[]);
+    let shown = form(&app);
+    assert_eq!(shown.shared_nat().as_deref(), Some("shared-nat"));
+    assert!(
+        shown
+            .ready_rows()
+            .contains(&("Network adapter", "NAT (shared-nat)".to_owned()))
+    );
+    app.borrow_mut().accept_dialog();
+    let notes = app.borrow().notes().to_vec();
+    assert!(app.borrow_mut().dialog().is_none(), "{notes:?}");
+    let bundle = app.borrow().context().bundle.unwrap();
+    let spec = std::fs::read_to_string(std::path::Path::new(&bundle).join("vm.json")).unwrap();
+    assert!(
+        spec.contains("\"shared-nat\""),
+        "the VM is on shared-nat: {spec}"
+    );
+}

@@ -43,6 +43,9 @@ pub struct Options {
     pub out: PathBuf,
     /// Also measure a host-only network (a second boot; needs vmcraft's network helper).
     pub host_only: bool,
+    /// Also measure a shared NAT network, as new VMs get when Set Up This Computer made
+    /// one (PERF.7; a further boot; needs vmcraft's network helper).
+    pub shared_nat: bool,
     /// How many times to measure, each on a fresh VM: the results are the medians, and
     /// each measurement's lowest and highest are kept beside them.
     pub repeat: usize,
@@ -101,73 +104,91 @@ pub fn run(options: &Options) -> Result<PathBuf, String> {
     let server = crate::serve::start("127.0.0.1:0".parse().map_err(|_| "address")?)
         .map_err(|e| e.to_string())?;
 
-    let host_only = if options.host_only {
-        let network = lab.run(
-            "network.create",
-            json!({"name": "bench", "mode": "host-only"}),
-        )?;
-        Some(
-            network
-                .get("host_address")
-                .and_then(Value::as_str)
-                .ok_or("the network has no host address")?
-                .to_owned(),
-        )
-    } else {
-        None
-    };
+    // The extra networks to measure: (network, its results' name, the host's address).
+    let mut networks = Vec::new();
+    for (wanted, name, mode, label) in [
+        (options.host_only, "bench", "host-only", "host_only"),
+        (options.shared_nat, "bench-nat", "nat", "shared_nat"),
+    ] {
+        if !wanted {
+            continue;
+        }
+        let network = lab.run("network.create", json!({"name": name, "mode": mode}))?;
+        let address = network
+            .get("host_address")
+            .and_then(Value::as_str)
+            .ok_or("the network has no host address")?
+            .to_owned();
+        networks.push((name, label, address));
+    }
 
     // Each repeat on a VM of its own, made afresh, so every one starts alike.
     let mut runs = Vec::new();
-    for repeat in 1..=options.repeat.max(1) {
-        eprintln!("bench: run {repeat} of {}", options.repeat.max(1));
-        let created = lab.run(
-            "vm.create",
-            json!({"folder": dir.path().join("vms"), "name": format!("Bench {repeat}"),
+    // The VM being measured, so a failed run still deletes it and then the networks.
+    let mut current: Option<PathBuf> = None;
+    let measured_all = (|| -> Result<(), String> {
+        for repeat in 1..=options.repeat.max(1) {
+            eprintln!("bench: run {repeat} of {}", options.repeat.max(1));
+            let created = lab.run(
+                "vm.create",
+                json!({"folder": dir.path().join("vms"), "name": format!("Bench {repeat}"),
                    "disk-image": image, "disk-gib": 8, "memory-mib": 2048, "cpus": 4,
                    "cpu-model": "host", "cloud-init": true, "guest-user": USER}),
-        )?;
-        let vm = PathBuf::from(
-            created
-                .get("bundle")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        );
-        // The disc goes in as a virtio disk, as vmcraft's cloud-init seed does: cloud
-        // kernels (Debian's genericcloud) have no driver for the SATA CD/DVD drive.
-        lab.run(
-            "vm.disk-add",
-            json!({"bundle": vm, "image": disc, "bus": "virtio-blk"}),
-        )?;
-        let mut results = Map::new();
-        let trace = options
-            .trace
-            .then(|| options.out.join(format!("serial-{}-{repeat}.txt", now())));
-        let booted = lab.boot(&vm, &mut results, trace.as_deref());
-        let measured = booted.and_then(|mut serial| {
-            lab.idle(&vm, &mut serial, &mut results)?;
-            lab.typing(&vm, &mut serial, &mut results)?;
-            let command = format!(
-                "sudo mount -o ro LABEL={LABEL} /mnt; python3 /mnt/guest.py all 10.0.2.2 {}",
-                server.port()
+            )?;
+            let vm = PathBuf::from(
+                created
+                    .get("bundle")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
             );
-            guest_numbers(&mut serial, &command, &mut results)
-        });
-        let cold_trace = options.trace.then(|| {
-            options
-                .out
-                .join(format!("serial-{}-{repeat}-cold.txt", now()))
-        });
-        let measured =
-            measured.and_then(|()| lab.cold_boot(&vm, &mut results, cold_trace.as_deref()));
-        let _ = lab.run("vm.power-off", json!({"bundle": vm}));
-        measured?;
-        if let Some(address) = &host_only {
-            lab.host_only(&vm, address, &mut results)?;
+            current = Some(vm.clone());
+            // The disc goes in as a virtio disk, as vmcraft's cloud-init seed does: cloud
+            // kernels (Debian's genericcloud) have no driver for the SATA CD/DVD drive.
+            lab.run(
+                "vm.disk-add",
+                json!({"bundle": vm, "image": disc, "bus": "virtio-blk"}),
+            )?;
+            let mut results = Map::new();
+            let trace = options
+                .trace
+                .then(|| options.out.join(format!("serial-{}-{repeat}.txt", now())));
+            let booted = lab.boot(&vm, &mut results, trace.as_deref());
+            let measured = booted.and_then(|mut serial| {
+                lab.idle(&vm, &mut serial, &mut results)?;
+                lab.typing(&vm, &mut serial, &mut results)?;
+                let command = format!(
+                    "sudo mount -o ro LABEL={LABEL} /mnt; python3 /mnt/guest.py all 10.0.2.2 {}",
+                    server.port()
+                );
+                guest_numbers(&mut serial, &command, &mut results)
+            });
+            let cold_trace = options.trace.then(|| {
+                options
+                    .out
+                    .join(format!("serial-{}-{repeat}-cold.txt", now()))
+            });
+            let measured =
+                measured.and_then(|()| lab.cold_boot(&vm, &mut results, cold_trace.as_deref()));
+            let _ = lab.run("vm.power-off", json!({"bundle": vm}));
+            measured?;
+            for (network, label, address) in &networks {
+                lab.on_network(&vm, network, label, address, &mut results)?;
+            }
+            let _ = lab.run("vm.delete", json!({"bundle": vm}));
+            current = None;
+            runs.push(results);
         }
+        Ok(())
+    })();
+    if let Some(vm) = current {
+        let _ = lab.run("vm.power-off", json!({"bundle": vm}));
         let _ = lab.run("vm.delete", json!({"bundle": vm}));
-        runs.push(results);
     }
+    // The networks made for the run go, with their bridges, so none stays on the host.
+    for (network, _, _) in &networks {
+        let _ = lab.run("network.delete", json!({"name": network}));
+    }
+    measured_all?;
     let (results, ranges) = summarize(&runs);
     // Raw errors met on the way with no plain message yet (the polish bar's "every
     // error has a mapped message"): counted by the engine in this process.
@@ -397,14 +418,17 @@ impl Lab {
         Ok(())
     }
 
-    /// A second boot with the adapter on a host-only network: its throughput.
-    fn host_only(
+    /// A further boot with the adapter on `network` (host-only or shared NAT): its
+    /// throughput to this computer, as `net_<label>_…`.
+    fn on_network(
         &mut self,
         vm: &Path,
+        network: &str,
+        label: &str,
         address: &str,
         results: &mut Map<String, Value>,
     ) -> Result<(), String> {
-        self.run("vm.network", json!({"bundle": vm, "network": "bench"}))?;
+        self.run("vm.network", json!({"bundle": vm, "network": network}))?;
         let mut ignored = Map::new();
         let booted = self.boot(vm, &mut ignored, None);
         // The bridge, and so its address, exists once the VM has started.
@@ -416,7 +440,7 @@ impl Lab {
             )
             .map_err(|e| e.to_string())?;
             let command = format!(
-                "sudo mount -o ro LABEL={LABEL} /mnt; python3 /mnt/guest.py net host_only {address} {}",
+                "sudo mount -o ro LABEL={LABEL} /mnt; python3 /mnt/guest.py net {label} {address} {}",
                 server.port()
             );
             guest_numbers(&mut serial, &command, results)

@@ -14,8 +14,13 @@ Each network adapter of a VM connects to one network. You choose it in **VM › 
 | **Bridged network** | the physical network, as a computer of its own | no | yes |
 | **Private network** | only the other VMs on it | no | no |
 
-- **NAT** is the default for new VMs. It works without any setup: QEMU gives the VM a
-  private address and shares this computer's connection.
+- **NAT** works without any setup: QEMU gives the VM a private address and shares this
+  computer's connection. New VMs get it when there's no NAT network.
+- New VMs go on the **NAT network** `shared-nat` when Set Up This Computer has made it,
+  the network helper runs and no firewall stops it (see below). It's faster than the VM's own NAT, above all for what
+  the VM sends, and this computer reaches the VM directly, with no port forward. Its
+  VMs also reach each other. For port forwards, choose **This VM's own NAT** in the
+  Custom wizard's Network page, or later in Settings.
 - **NAT networks** and **host-only networks** are bridges that vmcraft's network helper
   makes on this computer. vmcraft hands out addresses on them itself (DHCP).
 - **Bridged networks** put the VM on the same network as this computer, so it gets an
@@ -24,6 +29,19 @@ Each network adapter of a VM connects to one network. You choose it in **VM › 
   itself can't reach a bridged VM. Use a host-only network as well when you need both.
 - **Private networks** connect VMs to each other only, for example to test a cluster
   with no way out.
+
+## Firewalls and NAT networks
+
+A firewall that drops forwarded traffic, such as ufw once it's turned on, stops VMs on
+NAT networks from reaching outside this computer. vmcraft checks: Set Up This Computer
+shows **Forwarding for NAT networks**, and new VMs keep their own NAT until it's open.
+With ufw, this lets what comes in on vmcraft's bridges through:
+
+```sh
+sudo ufw route allow in on vmcb+
+```
+
+A VM's own NAT doesn't go through the firewall's forwarding, so it works either way.
 
 ## The Virtual Network Editor
 

@@ -200,6 +200,11 @@ pub struct Probe {
     pub iommu: bool,
     /// The default network kinds this host has no network of (UI.19).
     pub missing_networks: Vec<net::Mode>,
+    /// Other firewalls' forward chains that drop what VMs on NAT networks send out,
+    /// as the helper reads them; `None` when it can't say (PERF.7).
+    pub forwarding_blocked_by: Option<Vec<String>>,
+    /// Whether ufw is turned on, so the fix can be its command.
+    pub ufw: bool,
 }
 
 impl Probe {
@@ -227,6 +232,11 @@ impl Probe {
                 .map(|mut entries| entries.next().is_some())
                 .unwrap_or(false),
             missing_networks: crate::commands::network::missing_defaults(&host.networks),
+            forwarding_blocked_by: forwarding_blocked_by(&host.netd_socket),
+            ufw: std::fs::read_to_string("/etc/ufw/ufw.conf").is_ok_and(|text| {
+                text.lines()
+                    .any(|line| line.trim().eq_ignore_ascii_case("ENABLED=yes"))
+            }),
         }
     }
 }
@@ -247,6 +257,9 @@ pub fn check(host: &Host, probe: &Probe) -> Vec<Item> {
         iommu(probe),
         networks(probe),
     ];
+    if let Some(item) = forwarding(probe) {
+        items.push(item);
+    }
     items.sort_by_key(|item| match item.level {
         Level::Required => 0,
         Level::Recommended => 1,
@@ -581,6 +594,42 @@ fn networks(probe: &Probe) -> Item {
     }
 }
 
+/// What lets VMs on NAT networks reach outside this computer (PERF.7): only said once
+/// the helper could check.
+fn forwarding(probe: &Probe) -> Option<Item> {
+    let blocked = probe.forwarding_blocked_by.as_ref()?;
+    let item = item(
+        "forwarding",
+        "Forwarding for NAT networks",
+        Level::Optional,
+        "VMs on shared NAT networks reaching outside this computer; new VMs go on the shared NAT network, which is faster than their own NAT, only when nothing stops it.",
+    );
+    if blocked.is_empty() {
+        return Some(item.ok("Nothing on this computer stops it."));
+    }
+    let bridges = format!("{}b+", vm_core::branding::INTERFACE_PREFIX);
+    let fix = if probe.ufw {
+        Fix::Command {
+            command: format!("sudo ufw route allow in on {bridges}"),
+            then: "New VMs then go on the shared NAT network.".into(),
+        }
+    } else {
+        Fix::Manual {
+            what: format!(
+                "Allow forwarding of what comes in on vmcraft's bridges ({bridges}) in that firewall."
+            ),
+        }
+    };
+    Some(item.not_ok(
+        State::Missing,
+        format!(
+            "Another firewall drops what VMs on NAT networks send out ({}), so new VMs use their own NAT.",
+            blocked.join(", ")
+        ),
+        fix,
+    ))
+}
+
 fn iommu(probe: &Probe) -> Item {
     let item = item(
         "iommu",
@@ -657,6 +706,35 @@ fn helper(socket: &Path) -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 fn helper(_socket: &Path) -> Result<(), String> {
     Err("the network helper is for Linux hosts".into())
+}
+
+/// The helper protocol with `forward.status`.
+#[cfg(target_os = "linux")]
+const FORWARD_PROTOCOL: u64 = 9;
+
+/// Other firewalls' forward chains that drop what VMs on NAT networks send out, as the
+/// helper reads them (PERF.7); `None` when it isn't running or is too old to say.
+#[cfg(target_os = "linux")]
+pub fn forwarding_blocked_by(socket: &Path) -> Option<Vec<String>> {
+    let mut client = netd::Client::connect(socket).ok()?;
+    let hello = client.call(&netd::Request::Hello).ok()?;
+    if hello.get("protocol").and_then(serde_json::Value::as_u64)? < FORWARD_PROTOCOL {
+        return None;
+    }
+    let status = client.call(&netd::Request::ForwardStatus).ok()?;
+    status.get("blocked_by")?.as_array().map(|chains| {
+        chains
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .take(16)
+            .map(|chain| chain.chars().take(64).collect())
+            .collect()
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn forwarding_blocked_by(_socket: &Path) -> Option<Vec<String>> {
+    None
 }
 
 /// `path` for a shell, in single quotes when it holds anything but plain characters.

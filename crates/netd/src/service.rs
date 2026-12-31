@@ -249,6 +249,7 @@ fn action_of(request: &Request) -> Option<Action> {
     match request {
         Request::Hello
         | Request::List
+        | Request::ForwardStatus
         | Request::HugePagesStatus
         | Request::CacheStatus
         | Request::CoresStatus
@@ -308,6 +309,7 @@ fn check(request: &Request) -> Result<(), Reply> {
     match request {
         Request::Hello
         | Request::List
+        | Request::ForwardStatus
         | Request::HugePagesStatus
         | Request::HugePagesAllow { .. }
         | Request::CacheStatus
@@ -614,7 +616,7 @@ impl Service {
             return Ok(Vec::new());
         }
         Ok(self
-            .run(Program::Nft, &["-j", "list", "chains"])
+            .run(Program::Nft, &["-j", "list", "ruleset"])
             .map(|listing| firewall::blocking_chains(&listing))
             .unwrap_or_default())
     }
@@ -741,6 +743,9 @@ impl Service {
             ),
             Request::CoresRelease { vm } => self.host_cores().release(&*self.runner, peer.uid, vm),
             Request::SrIovStatus => Ok(self.sriov().status(&self.uplinks().clone())),
+            Request::ForwardStatus => self
+                .run(Program::Nft, &["-j", "list", "ruleset"])
+                .map(|listing| json!({"blocked_by": firewall::blocking_chains(&listing)})),
             Request::SrIovEnable { adapter, count } => {
                 let uplinks = self.uplinks().clone();
                 self.sriov().enable(&uplinks, adapter, *count)
@@ -1477,7 +1482,7 @@ pub(crate) mod tests {
             [
                 "sysctl -w net.ipv4.ip_forward=1",
                 "nft -f -",
-                "nft -j list chains",
+                "nft -j list ruleset",
             ]
         );
         let table = recorder.inputs.lock().unwrap().last().cloned().unwrap();
@@ -1577,7 +1582,7 @@ pub(crate) mod tests {
                 "ip link set dev vmcb-n up",
                 "sysctl -w net.ipv4.ip_forward=1",
                 "nft -f -",
-                "nft -j list chains",
+                "nft -j list ruleset",
             ]
         );
     }

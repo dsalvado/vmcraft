@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The protocol version `hello` reports.
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 /// The longest request line.
 pub const MAX_REQUEST: usize = 4096;
 /// The longest reply line a client reads.
@@ -24,6 +24,11 @@ pub enum Request {
     /// vmcraft's bridges and taps; needs no permission.
     #[serde(rename = "list")]
     List,
+    /// Other firewalls whose forward chains drop what VMs on NAT networks send out
+    /// (`blocked_by`), and don't accept it from vmcraft's bridges; needs no
+    /// permission (protocol 9).
+    #[serde(rename = "forward.status")]
+    ForwardStatus,
     /// A bridge, with a host address if given, brought up.
     #[serde(rename = "bridge.create")]
     BridgeCreate {

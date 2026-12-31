@@ -623,3 +623,84 @@ fn no_adapter_that_can_bridge_says_so() {
     lan.network = "lan".into();
     assert!(lan.bridge_to_make().is_none());
 }
+
+/// A form for Debian from an ISO, with these networks and the helper running or not.
+fn with_networks(networks: Value, helper: Result<Value, String>) -> NewVmForm {
+    let mut form = form();
+    form.name = "Mine".into();
+    form.source = Source::Installer;
+    form.image = "/isos/debian.iso".into();
+    form.choose("debian-13");
+    form.answer("network.list", Ok(json!({ "networks": networks })));
+    form.answer("host.setup-status", helper);
+    form
+}
+
+fn running(on: bool) -> Result<Value, String> {
+    Ok(json!({"network_helper": {"running": on, "forwarding_blocked_by": []}}))
+}
+
+#[test]
+fn new_vms_get_the_shared_nat_network_when_there_is_one() {
+    let networks = json!([
+        {"name": "lab", "mode": "host-only"},
+        {"name": "office", "mode": "nat"},
+        {"name": "shared-nat", "mode": "nat"},
+    ]);
+    // Typical: the default network made by Set Up This Computer, said on the Ready page.
+    let form = with_networks(networks.clone(), running(true));
+    assert_eq!(arguments(&form)["network"], "shared-nat");
+    assert!(
+        form.ready_rows()
+            .contains(&("Network adapter", "NAT (shared-nat)".to_owned()))
+    );
+    assert!(
+        form.notes()
+            .iter()
+            .any(|n| n.contains("faster than the VM's own NAT"))
+    );
+
+    // Custom starts on it too, and keeps the VM's own NAT once chosen.
+    let mut form = with_networks(networks.clone(), running(true));
+    form.mode = Mode::Custom;
+    assert_eq!(form.network, "shared-nat");
+    form.network = String::new();
+    form.answer("network.list", Ok(json!({ "networks": networks })));
+    assert!(
+        !arguments(&form).contains_key("network"),
+        "the VM's own NAT"
+    );
+    assert!(!form.notes().iter().any(|n| n.contains("faster")));
+
+    // Another NAT network when the default isn't there.
+    let form = with_networks(json!([{"name": "office", "mode": "nat"}]), running(true));
+    assert_eq!(arguments(&form)["network"], "office");
+}
+
+#[test]
+fn the_vm_s_own_nat_stays_without_a_shared_one_or_the_helper() {
+    let shared = json!([{"name": "shared-nat", "mode": "nat"}]);
+    for (networks, helper) in [
+        (json!([{"name": "lab", "mode": "host-only"}]), running(true)),
+        (shared.clone(), running(false)),
+        (shared.clone(), Ok(json!({}))),
+        // A firewall drops what the VMs would send out, or an older helper can't say.
+        (
+            shared.clone(),
+            Ok(json!({"network_helper": {"running": true,
+                      "forwarding_blocked_by": ["ip filter FORWARD"]}})),
+        ),
+        (
+            shared.clone(),
+            Ok(json!({"network_helper": {"running": true, "forwarding_blocked_by": null}})),
+        ),
+        (shared, Err("no agent".to_owned())),
+    ] {
+        let form = with_networks(networks, helper);
+        assert!(!arguments(&form).contains_key("network"));
+        assert!(
+            form.ready_rows()
+                .contains(&("Network adapter", "NAT".to_owned()))
+        );
+    }
+}

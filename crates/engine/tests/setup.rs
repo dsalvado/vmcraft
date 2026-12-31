@@ -103,7 +103,8 @@ fn a_running_helper_is_reported_with_its_version() {
     let status = run(&mut engine, "host.setup-status").unwrap();
     assert_eq!(
         status["network_helper"],
-        json!({"running": true, "version": env!("CARGO_PKG_VERSION")})
+        json!({"running": true, "version": env!("CARGO_PKG_VERSION"),
+               "forwarding_blocked_by": []})
     );
     stop.store(true, Ordering::SeqCst);
 }

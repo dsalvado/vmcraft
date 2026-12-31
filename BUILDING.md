@@ -100,7 +100,9 @@ it needs no network setup. It measures:
 - disk: 1 GiB sequential write and read and 4 KiB random reads and writes, all with
   direct I/O in the guest, on the VM's own disk;
 - network: 256 MiB each way to the host over the VM's own NAT, and with `--host-only`
-  over a host-only network (a second boot; needs vmcraft's network helper).
+  over a host-only network, and with `--shared-nat` over a shared NAT network, as new
+  VMs get (a further boot each; needs vmcraft's network helper, and its first start
+  on each network may ask for an administrator's password).
 
 Inside a VM, each number is the median of three tries. Runs on the same commit still
 differ by up to about 25% (disk reads and NAT receiving most), so `bench run` repeats

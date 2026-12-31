@@ -77,8 +77,10 @@ pub fn ruleset(bridges: &[Bridge]) -> String {
     text
 }
 
-/// Other tables' forward chains whose policy drops packets, from `nft -j list chains`:
-/// `ip filter FORWARD` and the like. Each would stop NAT networks reaching out.
+/// Other tables' forward chains whose policy drops packets, from `nft -j list ruleset`:
+/// `ip filter FORWARD` and the like. Each would stop NAT networks reaching out, unless
+/// its table accepts what comes in from vmcraft's bridges (`ufw route allow in on
+/// vmcb+`, or a rule in Docker's `DOCKER-USER`): that table is left out.
 pub fn blocking_chains(listing: &str) -> Vec<String> {
     let Ok(listing) = serde_json::from_str::<Value>(listing) else {
         return Vec::new();
@@ -86,6 +88,19 @@ pub fn blocking_chains(listing: &str) -> Vec<String> {
     let Some(entries) = listing.get("nftables").and_then(Value::as_array) else {
         return Vec::new();
     };
+    let text_of = |object: &Value, key: &str| -> String {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let open: Vec<(String, String)> = entries
+        .iter()
+        .filter_map(|entry| entry.get("rule"))
+        .filter(|rule| accepts_our_bridges(rule))
+        .map(|rule| (text_of(rule, "family"), text_of(rule, "table")))
+        .collect();
     entries
         .iter()
         .filter_map(|entry| entry.get("chain"))
@@ -94,6 +109,9 @@ pub fn blocking_chains(listing: &str) -> Vec<String> {
             text("hook") == "forward"
                 && text("policy") == "drop"
                 && !(text("family") == "inet" && text("table") == DIR_NAME)
+                && !open
+                    .iter()
+                    .any(|(family, table)| family == text("family") && table == text("table"))
         })
         .map(|chain| {
             let text = |key: &str| {
@@ -109,6 +127,26 @@ pub fn blocking_chains(listing: &str) -> Vec<String> {
         })
         .take(16)
         .collect()
+}
+
+/// A rule that accepts packets coming in from vmcraft's bridges (`iifname "vmcb*"`, as
+/// iptables writes `-i vmcb+`, or one bridge's name, `vmcb-…`).
+fn accepts_our_bridges(rule: &Value) -> bool {
+    let Some(parts) = rule.get("expr").and_then(Value::as_array) else {
+        return false;
+    };
+    let from_ours = parts
+        .iter()
+        .filter_map(|part| part.get("match"))
+        .any(|matched| {
+            matched.pointer("/left/meta/key").and_then(Value::as_str) == Some("iifname")
+                && matched.get("op").and_then(Value::as_str) == Some("==")
+                && matched
+                    .get("right")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.starts_with(&format!("{INTERFACE_PREFIX}b")))
+        });
+    from_ours && parts.iter().any(|part| part.get("accept").is_some())
 }
 
 #[cfg(test)]
@@ -165,6 +203,53 @@ mod tests {
         let text = ruleset(&[bridge("vmcb-odd", "", true)]);
         assert!(!text.contains("masquerade"));
         assert!(text.contains("iifname \"vmcb-odd\" drop"));
+    }
+
+    #[test]
+    fn a_table_that_accepts_our_bridges_doesn_t_block() {
+        // ufw's FORWARD keeps its drop policy; `ufw route allow in on vmcb+` adds an
+        // accept to a chain of the same table, which opens it for our bridges.
+        let chain = |family: &str| {
+            serde_json::json!({"chain": {"family": family, "table": "filter",
+                "name": "FORWARD", "hook": "forward", "policy": "drop"}})
+        };
+        let rule = |family: &str, name: &str, verdict: &str| {
+            serde_json::json!({"rule": {"family": family, "table": "filter",
+                "chain": "ufw-user-forward", "expr": [
+                {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": name}},
+                {"counter": {"packets": 0, "bytes": 0}},
+                {verdict: null}]}})
+        };
+        let listing = |entries: Vec<serde_json::Value>| {
+            serde_json::json!({ "nftables": entries }).to_string()
+        };
+        assert_eq!(
+            blocking_chains(&listing(vec![chain("ip"), chain("ip6")])),
+            ["ip filter FORWARD", "ip6 filter FORWARD"]
+        );
+        assert_eq!(
+            blocking_chains(&listing(vec![
+                chain("ip"),
+                chain("ip6"),
+                rule("ip", "vmcb*", "accept")
+            ])),
+            ["ip6 filter FORWARD"],
+            "only the table with the rule is open"
+        );
+        for (name, verdict) in [("vmcb*", "drop"), ("eth0", "accept"), ("vmct*", "accept")] {
+            assert_eq!(
+                blocking_chains(&listing(vec![chain("ip"), rule("ip", name, verdict)])),
+                ["ip filter FORWARD"],
+                "{name} {verdict}"
+            );
+        }
+        assert!(
+            blocking_chains(&listing(vec![
+                chain("ip"),
+                rule("ip", "vmcb-0a1b2c3d", "accept")
+            ]))
+            .is_empty()
+        );
     }
 
     #[test]

@@ -508,6 +508,16 @@ helper has one free; anything else (no function free or turned on, an older help
 `vfio-pci` driver not loaded, a resume or a revert, whose saved state has the bridged
 adapter) leaves it on its bridged network as usual, and the start's warnings say why.
 
+- `forward.status` (protocol 9, PERF.7, no permission): other firewalls' forward
+  chains whose policy drops what VMs on NAT networks send out (`blocked_by`), read
+  with one fixed `nft -j list ruleset`; a table with a rule accepting what comes in on
+  vmcraft's bridges (`iifname "vmcb*"`, as `ufw route allow in on vmcb+` writes it) is
+  left out. NAT switching on uses the same reading for its warning.
+  `readiness::forwarding_blocked_by` asks it (`None` from an older helper), for the
+  `forwarding` readiness item and `host.setup-status`'s
+  `network_helper.forwarding_blocked_by`; the New VM wizard puts new VMs on the shared
+  NAT network (`shared-nat` first) only when that is an empty list.
+
 - `netd::sriov` (protocol 8): `sriov.enable` (administrator's password,
   `network.configure`) turns on an adapter's functions, only on an adapter allowed for
   bridging, and again after each reboot (`sriov.json`). `sriov.open`, `sriov.link` and

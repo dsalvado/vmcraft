@@ -570,7 +570,13 @@ fn helper_status(socket: &std::path::Path) -> Value {
     let answer =
         netd::Client::connect(socket).and_then(|mut client| client.call(&netd::Request::Hello));
     match answer {
-        Ok(hello) => json!({"running": true, "version": hello.get("version")}),
+        Ok(hello) => json!({
+            "running": true,
+            "version": hello.get("version"),
+            // What stops VMs on NAT networks reaching out, when the helper can say
+            // (PERF.7): the wizard puts new VMs on shared NAT only when it's empty.
+            "forwarding_blocked_by": crate::readiness::forwarding_blocked_by(socket),
+        }),
         Err(problem) => json!({"running": false, "problem": problem.to_string()}),
     }
 }

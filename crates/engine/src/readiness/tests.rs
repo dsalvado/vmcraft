@@ -45,6 +45,8 @@ fn complete() -> (Host, Probe) {
         appimage: None,
         iommu: true,
         missing_networks: Vec::new(),
+        forwarding_blocked_by: None,
+        ufw: false,
     };
     (host, probe)
 }
@@ -293,4 +295,48 @@ fn missing_default_networks_are_offered_without_a_password() {
     assert!(ready(&items), "optional: VMs run without them");
     let value = serde_json::to_value(networks).unwrap();
     assert_eq!(value["fix"]["kind"], "networks");
+}
+
+#[test]
+fn a_firewall_that_drops_forwarding_is_said_with_its_fix() {
+    let (host, mut probe) = complete();
+    // Said only once the helper could check.
+    assert!(
+        !check(&host, &probe)
+            .iter()
+            .any(|item| item.id == "forwarding")
+    );
+    probe.forwarding_blocked_by = Some(Vec::new());
+    let items = check(&host, &probe);
+    assert_eq!(items.len(), 13);
+    assert_eq!(find(&items, "forwarding").state, State::Ok);
+
+    probe.forwarding_blocked_by = Some(vec!["ip filter FORWARD".into()]);
+    let items = check(&host, &probe);
+    let forwarding = find(&items, "forwarding");
+    assert_eq!(
+        (forwarding.state, forwarding.level),
+        (State::Missing, Level::Optional)
+    );
+    assert!(
+        forwarding.detail.contains("ip filter FORWARD"),
+        "{}",
+        forwarding.detail
+    );
+    assert!(
+        matches!(&forwarding.fix, Some(Fix::Manual { what }) if what.contains("vmcb+")),
+        "{:?}",
+        forwarding.fix
+    );
+    assert!(ready(&items), "optional: VMs still get their own NAT");
+
+    probe.ufw = true;
+    let items = check(&host, &probe);
+    assert_eq!(
+        find(&items, "forwarding").fix,
+        Some(Fix::Command {
+            command: "sudo ufw route allow in on vmcb+".into(),
+            then: "New VMs then go on the shared NAT network.".into(),
+        })
+    );
 }

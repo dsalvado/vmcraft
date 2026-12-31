@@ -202,6 +202,7 @@ fn request() -> impl Strategy<Value = Request> {
             ),
         text().prop_map(|vm| Request::CoresRelease { vm }),
         Just(Request::SrIovStatus),
+        Just(Request::ForwardStatus),
         (text(), 0_u32..300).prop_map(|(adapter, count)| Request::SrIovEnable { adapter, count }),
         (text(), text(), text(), text(), small()).prop_map(
             |(vm, nic, adapter, mac, memlock_mib)| Request::SrIovOpen {
@@ -227,11 +228,21 @@ fn open_to_all(request: &Request) -> bool {
         request,
         Request::Hello
             | Request::List
+            | Request::ForwardStatus
             | Request::HugePagesStatus
             | Request::CacheStatus
             | Request::CoresStatus
             | Request::SrIovStatus
     )
+}
+
+/// The one program a request open to all may run: `forward.status` lists the firewall
+/// with fixed arguments, nothing from the request, and answers only chain names.
+fn reads_only(request: &Request, ran: &[(Program, Vec<String>)]) -> bool {
+    matches!(request, Request::ForwardStatus)
+        && ran
+            .iter()
+            .all(|(program, args)| *program == Program::Nft && *args == ["-j", "list", "ruleset"])
 }
 
 fn clean(ran: &[(Program, Vec<String>)]) -> bool {
@@ -247,7 +258,10 @@ proptest! {
     fn without_permission_nothing_runs(request in request()) {
         let lab = lab(false);
         let reply = lab.service.handle(&PEER, &request);
-        prop_assert!(lab.ran.lock().unwrap().is_empty(), "{request:?} ran {:?}", lab.ran.lock().unwrap());
+        {
+            let ran = lab.ran.lock().unwrap();
+            prop_assert!(ran.is_empty() || reads_only(&request, &ran), "{request:?} ran {:?}", *ran);
+        }
         if !open_to_all(&request) {
             prop_assert!(!matches!(reply, Reply::Ok { .. }), "{request:?} was done without permission");
         }
@@ -262,7 +276,7 @@ proptest! {
         let _ = lab.service.handle_with_device(&PEER, &request);
         let ran = lab.ran.lock().unwrap();
         prop_assert!(clean(&ran), "{request:?} ran {:?}", *ran);
-        if !ran.is_empty() {
+        if !ran.is_empty() && !reads_only(&request, &ran) {
             prop_assert!(!lab.asked.lock().unwrap().is_empty(), "{request:?} ran without asking");
         }
     }

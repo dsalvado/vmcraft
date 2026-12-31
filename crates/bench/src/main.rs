@@ -1,9 +1,10 @@
 //! vmcraft's speed checks (PERF.6).
 //!
 //! - `bench run --image <cloud image> --out <folder> [--repeat <n>] [--host-only]
-//!   [--trace]`: each of n throwaway VMs (5 by default), made and started as vmcraft
+//!   [--shared-nat] [--trace]`: each of n throwaway VMs (5 by default), made and started as vmcraft
 //!   makes them, runs the guest script (`guest.py`): CPU, disk (direct I/O), network to
-//!   the host over the VM's own NAT (and a host-only network with `--host-only`), with
+//!   the host over the VM's own NAT (and a host-only network with `--host-only`, a shared NAT network with
+//!   `--shared-nat`), with
 //!   QEMU's start time, the boot's parts (firmware, boot loader, to a login prompt),
 //!   its CPU use while the guest idles and how long a key typed in the console takes to
 //!   show (M9.7). The medians, with each measurement's range, go to
@@ -42,7 +43,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: bench run --image <cloud image> --out <folder> [--repeat <n>] [--host-only] [--trace]\n       bench windows --iso <Windows ISO> --os <catalog id> --out <folder> [--edition <name>] [--evaluation] [--virtio-win <ISO>]\n       bench compare <before.json> <after.json> [--again <run.json>] [--threshold <percent>]\n       bench serve [<address:port>]\n       bench script";
+const USAGE: &str = "usage: bench run --image <cloud image> --out <folder> [--repeat <n>] [--host-only] [--shared-nat] [--trace]\n       bench windows --iso <Windows ISO> --os <catalog id> --out <folder> [--edition <name>] [--evaluation] [--virtio-win <ISO>]\n       bench compare <before.json> <after.json> [--again <run.json>] [--threshold <percent>]\n       bench serve [<address:port>]\n       bench script";
 
 fn go(args: &[String]) -> Result<(), String> {
     let (command, rest) = args.split_first().ok_or(USAGE)?;
@@ -51,6 +52,7 @@ fn go(args: &[String]) -> Result<(), String> {
             let mut image = None;
             let mut out = None;
             let mut host_only = false;
+            let mut shared_nat = false;
             let mut trace = false;
             let mut repeat = 5;
             let mut words = rest.iter();
@@ -59,6 +61,7 @@ fn go(args: &[String]) -> Result<(), String> {
                     "--image" => image = words.next().map(PathBuf::from),
                     "--out" => out = words.next().map(PathBuf::from),
                     "--host-only" => host_only = true,
+                    "--shared-nat" => shared_nat = true,
                     "--trace" => trace = true,
                     "--repeat" => {
                         repeat = words
@@ -74,6 +77,7 @@ fn go(args: &[String]) -> Result<(), String> {
                 image: image.ok_or(USAGE)?,
                 out: out.ok_or(USAGE)?,
                 host_only,
+                shared_nat,
                 repeat,
                 trace,
             };

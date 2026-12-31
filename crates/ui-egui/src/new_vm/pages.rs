@@ -147,8 +147,13 @@ impl NewVmForm {
         if self.mode == Mode::Custom {
             self.ask_fit();
         }
-        if self.page == Page::Network && self.networks.is_none() && self.request.is_none() {
+        // The networks and the helper's state, read at once on every page: a new VM's
+        // NAT is the shared NAT network when there is one (PERF.7).
+        if self.networks.is_none() && self.request.is_none() {
             self.request = Some(("network.list".to_owned(), serde_json::Map::new()));
+        }
+        if self.nat_open.is_none() && self.request.is_none() {
+            self.request = Some(("host.setup-status".to_owned(), serde_json::Map::new()));
         }
         // Bridged with no bridged network yet: this computer's adapters, to make one on.
         if self.page == Page::Network
@@ -600,7 +605,7 @@ impl NewVmForm {
         });
         if self.network_kind != before {
             self.network = if self.network_kind == "nat" {
-                String::new()
+                self.shared_nat().unwrap_or_default()
             } else {
                 self.networks_of_kind()
                     .first()
