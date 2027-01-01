@@ -98,8 +98,9 @@ it needs no network setup. It measures:
   with the guest's cursor blinking off; each key waits a little longer than the last,
   so the keys land across QEMU's 30 ms display tick (PERF.8);
 - CPU: SHA-256 throughput and a Python integer loop;
-- disk: 1 GiB sequential write and read and 4 KiB random reads and writes, all with
-  direct I/O in the guest, on the VM's own disk;
+- disk: 1 GiB sequential write and read, 4 KiB random reads and writes, and 4 KiB
+  random reads from one worker per processor at once (`disk_rand_read_parallel_iops`,
+  PERF.9), all with direct I/O in the guest, on the VM's own disk;
 - network: 256 MiB each way to the host over the VM's own NAT, and with `--host-only`
   over a host-only network, and with `--shared-nat` over a shared NAT network, as new
   VMs get (a further boot each; needs vmcraft's network helper, and its first start

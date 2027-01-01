@@ -102,10 +102,46 @@ def disk(path):
         out("disk_seq_write_mibs", median(seq_write))
         out("disk_seq_read_mibs", median(seq_read))
         out("disk_rand_read_iops", median(random_io(False)))
+        out("disk_rand_read_parallel_iops", median(lambda: parallel_reads(path)))
         out("disk_rand_write_iops", median(random_io(True)))
     finally:
         os.close(fd)
         os.unlink(path)
+
+
+def parallel_reads(path):
+    # One worker per processor, each reading 4 KiB at random with its own handle, so
+    # the disk's queues (one per processor) are all busy at once (PERF.9).
+    workers = os.cpu_count() or 1
+    reader, writer = os.pipe()
+    start = time.perf_counter()
+    children = []
+    for n in range(workers):
+        child = os.fork()
+        if child == 0:
+            os.close(reader)
+            done = 0
+            try:
+                fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECT", 0))
+                small = mmap.mmap(-1, SMALL)
+                picks = random.Random(n)
+                while time.perf_counter() - start < 3:
+                    for _ in range(256):
+                        os.preadv(fd, [small], picks.randrange(SIZE // SMALL) * SMALL)
+                    done += 256
+                os.close(fd)
+            finally:
+                os.write(writer, done.to_bytes(8, "big"))
+                os._exit(0)
+        children.append(child)
+    os.close(writer)
+    total = 0
+    with os.fdopen(reader, "rb") as results:
+        for _ in children:
+            total += int.from_bytes(results.read(8), "big")
+    for child in children:
+        os.waitpid(child, 0)
+    return total / (time.perf_counter() - start)
 
 
 NET_BYTES = 256 << 20
