@@ -13,7 +13,7 @@ done yet, so no row that needs one is marked met.
 | Window resize changes guest resolution | Under 1 second, both guests | The console asks the display for the window's size, and QEMU takes it (real test at the firmware) | Not timed with a guest desktop |
 | Clipboard text (images later, decided 24 Dec 2026), both directions | Works both guests | QEMU's clipboard channel takes the host's text (real test, no guest agent) | Not checked with spice-vdagent in a Linux or Windows desktop |
 | Drag a file into the VM | Works both guests | Settings › Options › Drag and drop is built (UI.8) | Not checked in a guest desktop |
-| Mouse | No capture needed; no lag visible in a 60 fps cursor test | Console input to frame: 23 ms on the D-Bus display, 4 ms on VNC (20 keys at a text console, M9.7) | The cursor test with a guest desktop not run |
+| Mouse | No capture needed; no lag visible in a 60 fps cursor test | Console input to frame (20 keys at a text console, spread across QEMU's 30 ms display tick, PERF.8): with virtio-gpu (Debian 13) 8.3 ms on the D-Bus display, 15.4 ms on VNC; without it (Debian 12's cloud kernel, the EFI framebuffer) 17.1 ms and 16.6 ms, bound by QEMU's tick. M9.7's 23 ms and 4 ms each caught keys at one point of the tick | The cursor test with a guest desktop not run |
 | Desktop frame rate (2D, Windows 11, window dragging) | At least 90% of VMware | Not measured | Waiting for the VMware run and a Windows 11 ISO |
 | Linux guest 3D (glmark2 or vkmark) | Runs; score recorded | Not measured (the v1.0 viewer is 2D) | Not run |
 | Windows guest 3D | Not a v1.0 target | Not measured | Not a target |

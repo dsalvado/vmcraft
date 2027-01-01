@@ -162,8 +162,35 @@ impl Screen {
         });
     }
 
-    /// A new surface: the whole picture changes.
+    /// A new surface: the whole picture changes. A surface the size of the shown one
+    /// (virtio-gpu sends one with each change) changes only the rows that differ, and
+    /// nothing when it's the same picture again.
     fn replace(&mut self, frame: Frame) {
+        if self.enabled
+            && frame.width == self.frame.width
+            && frame.height == self.frame.height
+            && frame.rgba.len() == self.frame.rgba.len()
+        {
+            let row = usize::try_from(frame.width)
+                .unwrap_or(0)
+                .saturating_mul(4)
+                .max(1);
+            let differs = |(old, new): (&[u8], &[u8])| old != new;
+            let rows = || self.frame.rgba.chunks(row).zip(frame.rgba.chunks(row));
+            let first = rows().position(differs);
+            let last = rows().rposition(differs);
+            if let (Some(first), Some(last)) = (first, last) {
+                let [top, bottom] = [first, last].map(|n| u32::try_from(n).unwrap_or(0));
+                self.mark(Rect {
+                    x: 0,
+                    y: top,
+                    width: frame.width,
+                    height: bottom.saturating_sub(top).saturating_add(1),
+                });
+            }
+            self.frame = frame;
+            return;
+        }
         self.surface = self.surface.wrapping_add(1);
         self.changed = Some(Rect {
             x: 0,
@@ -204,4 +231,68 @@ pub enum ConsoleError {
     Timeout,
     #[error("the console's thread couldn't start: {0}")]
     Thread(String),
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    fn frame(width: u32, height: u32, fill: u8) -> Frame {
+        Frame {
+            width,
+            height,
+            rgba: vec![fill; (width * height * 4) as usize],
+        }
+    }
+
+    #[test]
+    fn a_same_size_surface_marks_only_the_rows_that_differ() {
+        let mut screen = Screen::default();
+        screen.replace(frame(4, 6, 0));
+        assert_eq!(screen.surface, 1);
+        assert!(screen.take_changed().is_some());
+
+        // The same picture again (virtio-gpu sends one with each change): nothing.
+        screen.replace(frame(4, 6, 0));
+        assert_eq!(screen.take_changed(), None);
+        assert_eq!(screen.surface, 1, "the texture is patched, not replaced");
+
+        // Rows 2 and 4 change: the band from 2 to 4, the whole width.
+        let mut next = frame(4, 6, 0);
+        next.rgba[2 * 16 + 5] = 9;
+        next.rgba[4 * 16 + 15] = 9;
+        screen.replace(next.clone());
+        assert_eq!(
+            screen.take_changed(),
+            Some(Rect {
+                x: 0,
+                y: 2,
+                width: 4,
+                height: 3
+            })
+        );
+        assert_eq!(screen.frame, next);
+        assert_eq!(screen.surface, 1);
+
+        // Another size is a new surface.
+        screen.replace(frame(2, 6, 0));
+        assert_eq!(screen.surface, 2);
+        assert_eq!(
+            screen.take_changed(),
+            Some(Rect {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 6
+            })
+        );
+
+        // A display turned off and on again is a new surface even at the same size.
+        screen.enabled = false;
+        screen.replace(frame(2, 6, 0));
+        assert_eq!(screen.surface, 3);
+        assert!(screen.enabled);
+    }
 }

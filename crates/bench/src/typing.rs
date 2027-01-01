@@ -7,6 +7,11 @@
 //! screen has been quiet for a moment; a wake-up counts only when pixels changed. The
 //! cursor's blinking is turned off first in the guest, so only the typing changes the
 //! picture.
+//!
+//! QEMU draws on a 30 ms display tick where the guest has no virtio-gpu driver (and
+//! VNC always), so a key's time depends on where it lands against the tick. The quiet
+//! wait is a whole number of ticks, so each key waits a little longer than the one
+//! before ([`spread`]) and the keys land across the whole tick (PERF.8).
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -21,6 +26,8 @@ const QUIET: Duration = Duration::from_millis(300);
 const SETTLE: Duration = Duration::from_secs(3);
 /// The longest a key may take to show before it counts as missed.
 const MISSED: Duration = Duration::from_secs(5);
+/// QEMU's display refresh tick, which the keys are spread across.
+const TICK: Duration = Duration::from_millis(30);
 /// QEMU's key numbers: `a` and Backspace.
 const KEY_A: u32 = 0x1e;
 const BACKSPACE: u32 = 0x0e;
@@ -47,6 +54,7 @@ pub fn key_to_frame(console: &Console, changes: &Changes) -> Result<f64, String>
     let mut missed = 0;
     for turn in 0..TRIES {
         settle(console, changes);
+        std::thread::sleep(spread(turn));
         let qnum = if turn % 2 == 0 { KEY_A } else { BACKSPACE };
         let typed = Instant::now();
         console.send(Input::Key { qnum, down: true });
@@ -104,6 +112,12 @@ fn settle(console: &Console, changes: &Changes) {
     console.with_screen(|screen| screen.take_changed());
 }
 
+/// How much longer than the quiet wait key `turn` waits: an even share of [`TICK`].
+fn spread(turn: usize) -> Duration {
+    let turns = u32::try_from(TRIES).unwrap_or(1).max(1);
+    TICK * u32::try_from(turn % TRIES).unwrap_or(0) / turns
+}
+
 /// The median of `values`, rounded to a tenth.
 pub fn median(values: &mut [f64]) -> Option<f64> {
     values.sort_by(f64::total_cmp);
@@ -118,7 +132,7 @@ pub fn median(values: &mut [f64]) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
 
@@ -128,6 +142,15 @@ mod tests {
         assert_eq!(median(&mut [10.0, 40.0, 20.0, 30.0]), Some(25.0));
         assert_eq!(median(&mut [12.34]), Some(12.3));
         assert_eq!(median(&mut []), None);
+    }
+
+    #[test]
+    fn keys_are_spread_across_the_tick() {
+        let waits: Vec<Duration> = (0..TRIES).map(spread).collect();
+        assert_eq!(waits.first(), Some(&Duration::ZERO));
+        assert!(waits.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(*waits.last().unwrap() < TICK);
+        assert_eq!(spread(TRIES), Duration::ZERO);
     }
 
     #[test]

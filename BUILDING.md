@@ -95,7 +95,8 @@ it needs no network setup. It measures:
 - console input to frame: a key typed at the text console's login prompt until the
   console's picture changes, the median of 20 keys, on QEMU's D-Bus display as the
   window shows it (`key_to_frame_ms`) and on the VNC fallback (`key_to_frame_vnc_ms`),
-  with the guest's cursor blinking off;
+  with the guest's cursor blinking off; each key waits a little longer than the last,
+  so the keys land across QEMU's 30 ms display tick (PERF.8);
 - CPU: SHA-256 throughput and a Python integer loop;
 - disk: 1 GiB sequential write and read and 4 KiB random reads and writes, all with
   direct I/O in the guest, on the VM's own disk;

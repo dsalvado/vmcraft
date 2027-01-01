@@ -162,6 +162,54 @@ impl PixelFormat {
     }
 }
 
+/// Where 32-bit pixels with 8-bit colours keep each colour in memory, so they're
+/// copied without scaling (the formats QEMU's displays send).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteLayout {
+    /// Red, green, blue, then the unused byte.
+    Rgbx,
+    /// Blue, green, red, then the unused byte (x8r8g8b8 on little-endian hosts).
+    Bgrx,
+    /// The unused byte first, then red, green, blue.
+    Xrgb,
+    /// The unused byte first, then blue, green, red.
+    Xbgr,
+}
+
+impl ByteLayout {
+    fn rgb(self, pixel: [u8; 4]) -> [u8; 4] {
+        let [a, b, c, d] = pixel;
+        match self {
+            Self::Rgbx => [a, b, c, u8::MAX],
+            Self::Bgrx => [c, b, a, u8::MAX],
+            Self::Xrgb => [b, c, d, u8::MAX],
+            Self::Xbgr => [d, c, b, u8::MAX],
+        }
+    }
+}
+
+impl PixelFormat {
+    /// The byte layout, when the pixel is 32 bits with 8-bit colours on byte
+    /// boundaries; each colour's byte is found from its mask in this host's order.
+    fn byte_layout(self) -> Option<ByteLayout> {
+        if self.bytes != 4 {
+            return None;
+        }
+        let at = |channel: Channel| {
+            (channel.bits == 8 && channel.shift.is_multiple_of(8) && channel.shift <= 24)
+                .then(|| (0xff_u32 << channel.shift).to_ne_bytes())
+                .and_then(|mask| mask.iter().position(|byte| *byte == 0xff))
+        };
+        match (at(self.red)?, at(self.green)?, at(self.blue)?) {
+            (0, 1, 2) => Some(ByteLayout::Rgbx),
+            (2, 1, 0) => Some(ByteLayout::Bgrx),
+            (1, 2, 3) => Some(ByteLayout::Xrgb),
+            (3, 2, 1) => Some(ByteLayout::Xbgr),
+            _ => None,
+        }
+    }
+}
+
 /// Pixels as QEMU sends them: rows `stride` bytes apart, in pixman format `format`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pixels<'a> {
@@ -205,14 +253,22 @@ fn convert(
         return Err(FrameError::ShortData);
     }
     let mut rgba = vec![0_u8; width * 4];
+    let bytes = (!keep_alpha).then(|| format.byte_layout()).flatten();
     for row in 0..height {
         let start = row * stride;
         let source = data.get(start..start + row_bytes).unwrap_or_default();
-        for (pixel, out) in source
-            .chunks_exact(format.bytes)
-            .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
-        {
-            *out = format.rgba(pixel, keep_alpha);
+        let out = rgba.as_chunks_mut::<4>().0.iter_mut();
+        match bytes {
+            Some(layout) => {
+                for (pixel, out) in source.as_chunks::<4>().0.iter().zip(out) {
+                    *out = layout.rgb(*pixel);
+                }
+            }
+            None => {
+                for (pixel, out) in source.chunks_exact(format.bytes).zip(out) {
+                    *out = format.rgba(pixel, keep_alpha);
+                }
+            }
         }
         put(row, &rgba);
     }
@@ -421,6 +477,50 @@ mod tests {
         for unknown in [0, 0x1801_0888, 0x2005_0888, 0x2002_0000, 0x0802_0332] {
             assert_eq!(pixel_format(unknown), None, "{unknown:#x}");
         }
+    }
+
+    #[test]
+    fn byte_layouts_copy_the_same_colours_as_the_general_path() {
+        const RGBX: u32 = 0x2009_0888;
+        let pixels: Vec<u32> = (0..64_u32)
+            .map(|n| n.wrapping_mul(0x9e37_79b9) ^ 0x1234_5678)
+            .collect();
+        let data = xrgb(&pixels);
+        for (code, layout) in [
+            (XRGB, ByteLayout::Bgrx),
+            (XBGR, ByteLayout::Rgbx),
+            (BGRX, ByteLayout::Xrgb),
+            (RGBX, ByteLayout::Xbgr),
+        ] {
+            let format = pixel_format(code).unwrap();
+            let expected = if cfg!(target_endian = "little") {
+                layout
+            } else {
+                // The same masks sit at the other end of the word.
+                match layout {
+                    ByteLayout::Bgrx => ByteLayout::Xrgb,
+                    ByteLayout::Rgbx => ByteLayout::Xbgr,
+                    ByteLayout::Xrgb => ByteLayout::Bgrx,
+                    ByteLayout::Xbgr => ByteLayout::Rgbx,
+                }
+            };
+            assert_eq!(format.byte_layout(), Some(expected), "{code:#x}");
+            let frame = Frame::scanout(8, 8, px(32, code, &data)).unwrap();
+            let general: Vec<u8> = data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|pixel| format.rgba(pixel, false))
+                .collect();
+            assert_eq!(frame.rgba, general, "{code:#x}");
+        }
+        // Not 8-bit colours on byte boundaries: the general path reads them.
+        for code in [RGB565, 0x2002_2aaa] {
+            assert_eq!(pixel_format(code).unwrap().byte_layout(), None, "{code:#x}");
+        }
+        let ten_bit = 0x3ff0_0000_u32; // a2r10g10b10: red at full
+        let frame = Frame::scanout(1, 1, px(4, 0x2002_2aaa, &xrgb(&[ten_bit]))).unwrap();
+        assert_eq!(frame.rgba, [255, 0, 0, 255]);
     }
 
     #[test]
