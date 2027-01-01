@@ -94,6 +94,13 @@ Without virtio-win the VM gets a SATA disk and an e1000e network adapter, which 
 has drivers for. Install virtio-win later and use **VM › Install Guest Tools** to get
 the faster virtio devices.
 
+**Installing Windows yourself.** Clear **Install Windows by itself (unattended)** to
+answer Setup's questions yourself. On a VirtIO disk, vmcraft still gives Setup the
+drivers: while the disk is empty, the VM starts with a small disk labelled `DRIVERS`
+that only tells Setup where virtio-win's storage and network drivers are. Setup lists
+the disk without **Load driver** and asks everything else as usual. Once Windows is on
+the disk, later starts go without it. An NVMe or SATA disk needs no drivers at all.
+
 ## Where images are kept
 
 Downloaded images go in vmcraft's image folder. **Edit › Preferences** shows the folder

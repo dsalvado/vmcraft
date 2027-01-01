@@ -36,7 +36,7 @@ use vm_core::branding::BUNDLE_EXTENSION;
 
 pub use import::import;
 pub use journal::{BundleLock, JOURNAL_DIR, JOURNAL_FILE, Journal, LOCK_FILE, is_overlay_name};
-pub use qcow2::{Header, Qcow2Error, parse_header, read_header};
+pub use qcow2::{Header, Qcow2Error, is_unpartitioned, parse_header, read_header};
 pub use snapshots::{
     MEMORY_FILE, SNAPSHOTS_DIR, SNAPSHOTS_FILE, Snapshot, SnapshotTree, TreeError, snapshot_folder,
 };

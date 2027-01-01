@@ -725,9 +725,9 @@ impl NewVmForm {
         });
         if self.guest == "windows" {
             Text::new(if self.virtio_win.is_some() {
-                "Windows has no VirtIO drivers of its own: Setup loads them from virtio-win, which this computer has."
+                "Windows has no VirtIO drivers of its own: Setup is given virtio-win's, which this computer has, so it lists a VirtIO disk without Load driver, also when you install Windows yourself. NVMe and SATA need no drivers."
             } else {
-                "Windows has no VirtIO drivers of its own, and this computer has no virtio-win ISO: SATA works without them."
+                "Windows has no VirtIO drivers of its own, and this computer has no virtio-win ISO: NVMe and SATA work without them."
             })
             .shade(Shade::Faint)
             .show(ui);

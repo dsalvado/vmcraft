@@ -66,7 +66,7 @@ fn answers_come_from_the_vm_the_choices_and_this_host() {
     });
     let given = answers(&host, &spec, &choices, password.clone()).unwrap();
     let drivers = given.drivers.clone().unwrap();
-    assert_eq!(drivers.version, "w11");
+    assert_eq!(drivers.versions, ["w11"]);
     assert!(drivers.folders.contains(&"vioscsi".to_owned()));
 
     let files = answer_files(&given).unwrap();
@@ -136,7 +136,8 @@ fn editions_and_driver_folders_follow_the_catalog() {
         "Windows Server 2025 SERVERSTANDARD"
     );
     assert_eq!(default_edition(None), "Windows 11 Pro");
-    assert_eq!(driver_version(Some("windows-server-2022")), "2k22");
+    assert_eq!(driver_versions(Some("windows-server-2022")), ["2k22"]);
+    assert_eq!(driver_versions(None).len(), EVERY_VERSION.len());
     // Every Windows catalog entry has a published setup code for its default edition.
     for os in crate::catalog::CATALOG {
         if os.family == spec::GuestFamily::Windows {
@@ -471,4 +472,101 @@ fn finishing_removes_the_product_key_from_the_keyring() {
     );
     // The password stays, for Connect Now.
     assert!(password(&host, bundle.spec()).unwrap().is_some());
+}
+
+/// An empty qcow2 image, as `qemu-img create` writes one.
+const BLANK_QCOW2: &[u8] = include_bytes!("../../../bundle/tests/data/plain-v3.qcow2");
+
+// UI.24: a Windows installed by hand onto a blank virtio disk gets the drivers disk;
+// anything else starts as before.
+#[test]
+fn only_a_windows_being_installed_on_a_virtio_disk_gets_the_drivers_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = host(&dir);
+    host.virtio_win = Ok(crate::guest_tools::VirtioWin {
+        path: PathBuf::from("/isos/virtio-win.iso"),
+        version: [0, 1, 285],
+        installer: true,
+    });
+    let mut count = 0;
+    let mut wants = |change: &dyn Fn(&mut VmSpec), written: bool| {
+        let mut spec = spec();
+        spec.id = uuid::Uuid::new_v4();
+        spec.tools_at_start = true;
+        change(&mut spec);
+        count += 1;
+        let bundle = Bundle::create(&dir.path().join(format!("vm{count}")), spec).unwrap();
+        if let Some(first) = bundle.spec().disks.first() {
+            let path = bundle.path_of(&first.file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut bytes = BLANK_QCOW2.to_vec();
+            if written {
+                // Setup's partition table: the image's one L1 entry (at 12288, 4 KiB
+                // clusters) to an L2 table at 16384, its first entry to a cluster at
+                // 20480 whose first sector ends in the boot signature.
+                bytes.resize(24576, 0);
+                bytes[12288..12296].copy_from_slice(&((1_u64 << 63) | 16384).to_be_bytes());
+                bytes[16384..16392].copy_from_slice(&((1_u64 << 63) | 20480).to_be_bytes());
+                bytes[20990..20992].copy_from_slice(&[0x55, 0xaa]);
+            }
+            std::fs::write(path, bytes).unwrap();
+        }
+        wants_drivers_disk(&host, &bundle)
+    };
+    assert!(
+        wants(&|_| {}, false),
+        "virtio-scsi, installer in, disk blank"
+    );
+    assert!(wants(&|s| s.disks[0].bus = DiskBus::VirtioBlk, false));
+    assert!(!wants(&|_| {}, true), "Setup has partitioned the disk");
+    assert!(
+        !wants(&|s| s.disks[0].bus = DiskBus::Nvme, false),
+        "Windows has NVMe's driver"
+    );
+    assert!(!wants(&|s| s.disks[0].bus = DiskBus::Sata, false));
+    assert!(
+        !wants(&|s| s.cdroms[0].image = None, false),
+        "nothing to install from"
+    );
+    assert!(!wants(&|s| s.cdroms[0].boot_order = None, false));
+    assert!(
+        !wants(&|s| s.tools_at_start = false, false),
+        "no virtio-win for the VM"
+    );
+    assert!(!wants(&|s| s.disks.clear(), false));
+    assert!(
+        !wants(&|s| s.guest.family = spec::GuestFamily::Linux, false),
+        "Linux has virtio drivers"
+    );
+    // A second disk doesn't matter: the first one, by boot order, is Windows'.
+    assert!(!wants(
+        &|s| {
+            let mut data = s.disks[0].clone();
+            data.id = "disk1".into();
+            data.file = spec::BundlePath::new("disks/disk1.qcow2").unwrap();
+            data.boot_order = None;
+            s.disks[0].bus = DiskBus::Sata;
+            s.disks.push(data);
+        },
+        false
+    ));
+}
+
+#[test]
+fn the_drivers_disk_holds_only_the_driver_paths() {
+    let image = drivers_disk(&spec()).unwrap();
+    let volume = iso::read(&mut std::io::Cursor::new(&image)).unwrap();
+    assert_eq!(volume.label, DRIVERS_LABEL);
+    assert_eq!(volume.root.len(), 1);
+    assert!(volume.entry(ANSWER_FILE).is_some());
+    let text = String::from_utf8_lossy(&image);
+    assert!(text.contains("E:\\viostor\\w11\\amd64"));
+    assert!(!text.contains("DiskConfiguration"));
+    assert!(!text.contains("Password"));
+    // A Windows the catalog doesn't name gets every version's folders.
+    let mut unnamed = spec();
+    unnamed.guest.variant = None;
+    let text = String::from_utf8_lossy(&drivers_disk(&unnamed).unwrap()).into_owned();
+    assert!(text.contains("D:\\vioscsi\\2k16\\amd64"));
+    assert!(text.contains("D:\\vioscsi\\w10\\amd64"));
 }

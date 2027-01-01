@@ -76,6 +76,9 @@ pub const OUT_OF_BOX_FILE: &str = "UNATTEND.XML";
 /// The answer disk's volume label.
 pub const ANSWER_LABEL: &str = "ANSWERS";
 
+/// The drivers disk's volume label ([`drivers_disk`]).
+pub const DRIVERS_LABEL: &str = "DRIVERS";
+
 /// The first-logon script's name on the answer disk.
 pub fn first_logon_name() -> String {
     format!(
@@ -102,14 +105,29 @@ pub fn default_edition(variant: Option<&str>) -> &'static str {
     }
 }
 
-/// virtio-win's folder for a catalog OS's drivers.
-fn driver_version(variant: Option<&str>) -> &'static str {
-    match variant {
+/// virtio-win's folders for a Windows not named: every one it has for x86, newest first.
+/// Setup skips a path that isn't there.
+const EVERY_VERSION: [&str; 6] = ["w11", "w10", "2k25", "2k22", "2k19", "2k16"];
+
+/// virtio-win's folders for a Windows guest's drivers: its catalog OS's, else every one.
+fn driver_versions(variant: Option<&str>) -> Vec<String> {
+    let version = match variant {
+        Some("windows-11") => "w11",
         Some("windows-10") => "w10",
         Some("windows-server-2025") => "2k25",
         Some("windows-server-2022") => "2k22",
-        _ => "w11",
-    }
+        _ => return EVERY_VERSION.map(str::to_owned).to_vec(),
+    };
+    vec![version.to_owned()]
+}
+
+/// The drive letters the drivers' disk may get in WinPE: Setup's own media takes one
+/// letter and an answer disk another, so it is among the next few.
+const DRIVER_LETTERS: [char; 5] = ['D', 'E', 'F', 'G', 'H'];
+
+/// Whether a disk is one Windows has no driver of its own for.
+fn virtio_bus(bus: DiskBus) -> bool {
+    matches!(bus, DiskBus::VirtioScsi | DiskBus::VirtioBlk)
 }
 
 /// The host user's name when Windows takes it, else the product's.
@@ -229,16 +247,15 @@ pub fn answers(
     if !unattend::valid_user(&user) {
         return Err(WindowsInstallError::User(user));
     }
-    let virtio = spec.disks.iter().any(|d| d.bus == DiskBus::VirtioScsi);
+    // Any virtio disk: virtio-blk needs its driver as much as virtio-scsi (UI.24).
+    let virtio = spec.disks.iter().any(|d| virtio_bus(d.bus));
     let drivers = (virtio && host.virtio_win.is_ok()).then(|| unattend::Drivers {
-        version: driver_version(variant).to_owned(),
+        versions: driver_versions(variant),
         // Storage (virtio-scsi and virtio-blk), network, balloon, serial (the agent).
         folders: ["vioscsi", "viostor", "NetKVM", "Balloon", "vioserial"]
             .map(str::to_owned)
             .to_vec(),
-        // Setup's own media takes one letter and the answer disk another: the
-        // drivers' disk is among the next few.
-        letters: vec!['D', 'E', 'F', 'G', 'H'],
+        letters: DRIVER_LETTERS.to_vec(),
     });
     Ok(unattend::Answers {
         arch: match spec.arch {
@@ -883,6 +900,59 @@ pub fn answer_disk(
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
         .collect();
     Ok(Zeroizing::new(seed::iso::image(ANSWER_LABEL, &listed)?))
+}
+
+/// Whether a fresh start of `spec` gets the drivers disk (UI.24): a Windows on x86
+/// being installed by hand onto a virtio disk (the launcher asks only when no unattended
+/// install runs, whose answer disk lists the drivers): a CD/DVD drive to boot from with an image in
+/// it, virtio-win for the VM (the host's, put in the tools drive at start, or one in its
+/// own drives), and its first disk a virtio one with no partition table yet. Once Setup
+/// has partitioned that disk, later starts go without it.
+pub fn wants_drivers_disk(host: &Host, bundle: &Bundle) -> bool {
+    let spec = bundle.spec();
+    if spec.guest.family != spec::GuestFamily::Windows || spec.arch != spec::Arch::X86_64 {
+        return false;
+    }
+    let installer = spec
+        .cdroms
+        .iter()
+        .any(|cdrom| cdrom.image.is_some() && cdrom.boot_order.is_some());
+    let Some(first) = spec
+        .disks
+        .iter()
+        .min_by_key(|disk| disk.boot_order.unwrap_or(u32::MAX))
+    else {
+        return false;
+    };
+    if !installer || !virtio_bus(first.bus) {
+        return false;
+    }
+    let virtio_win = (spec.tools_at_start && host.virtio_win.is_ok())
+        || crate::guest_tools::newest_of(
+            spec.cdroms
+                .iter()
+                .filter_map(|cdrom| cdrom.image.as_deref())
+                .map(Path::new),
+        )
+        .is_some();
+    virtio_win && bundle::is_unpartitioned(&bundle.path_of(&first.file)).unwrap_or(false)
+}
+
+/// The drivers disk for `spec`: an ISO whose `autounattend.xml` only tells Setup where
+/// virtio-win's storage and network drivers are ([`unattend::drivers_only`]), so the
+/// virtio disk is listed without "Load driver" and Setup asks everything else. It holds
+/// no secret.
+pub fn drivers_disk(spec: &VmSpec) -> Result<Vec<u8>, WindowsInstallError> {
+    let drivers = unattend::Drivers {
+        versions: driver_versions(spec.guest.variant.as_deref()),
+        folders: ["vioscsi", "viostor", "NetKVM"].map(str::to_owned).to_vec(),
+        letters: DRIVER_LETTERS.to_vec(),
+    };
+    let xml = unattend::drivers_only(unattend::Arch::Amd64, &drivers)?;
+    Ok(seed::iso::image(
+        DRIVERS_LABEL,
+        &[(ANSWER_FILE, xml.as_bytes())],
+    )?)
 }
 
 #[cfg(test)]

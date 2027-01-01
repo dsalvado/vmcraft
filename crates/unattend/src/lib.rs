@@ -58,11 +58,12 @@ impl Arch {
 }
 
 /// Where Setup looks for drivers in WinPE: `<letter>:\<folder>\<version>\<arch>` for
-/// each letter and folder (a path that isn't there is skipped).
+/// each letter, version and folder (a path that isn't there is skipped).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drivers {
-    /// virtio-win's folder for this Windows: `w11`, `w10`, `2k25`, `2k22`, ...
-    pub version: String,
+    /// virtio-win's folders for this Windows: `w11`, `w10`, `2k25`, `2k22`, ...; several
+    /// when the Windows isn't known, the best first.
+    pub versions: Vec<String>,
     /// The driver folders: storage, network, balloon, serial.
     pub folders: Vec<String>,
     /// The drive letters the drivers' disk may get in WinPE.
@@ -414,22 +415,29 @@ impl Answers {
             return Err(Error::Invalid("password"));
         }
         if let Some(drivers) = &self.drivers {
-            let ok = valid_plain(&drivers.version)
-                && !drivers.folders.is_empty()
-                && drivers
-                    .folders
-                    .iter()
-                    .all(|f| valid_plain(f) && !f.contains(':'))
-                && !drivers.letters.is_empty()
-                && drivers.letters.iter().all(char::is_ascii_uppercase);
-            if !ok {
-                return Err(Error::Invalid("driver paths"));
-            }
+            drivers.check()?;
         }
         if !valid_plain(&self.first_logon) || self.first_logon.contains(['\\', ':']) {
             return Err(Error::Invalid("first-logon script name"));
         }
         Ok(())
+    }
+}
+
+impl Drivers {
+    fn check(&self) -> Result<(), Error> {
+        let plain = |f: &String| valid_plain(f) && !f.contains([':', '\\']);
+        let ok = !self.versions.is_empty()
+            && self.versions.iter().all(plain)
+            && !self.folders.is_empty()
+            && self.folders.iter().all(plain)
+            && !self.letters.is_empty()
+            && self.letters.iter().all(char::is_ascii_uppercase);
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::Invalid("driver paths"))
+        }
     }
 }
 
@@ -503,6 +511,45 @@ pub fn autounattend(answers: &Answers) -> Result<Zeroizing<String>, Error> {
     Ok(out)
 }
 
+/// An answer file that only tells Setup where the drivers are, for a Windows installed by
+/// hand (UI.24): Setup loads them as it starts, so a virtio disk is listed without "Load
+/// driver", and asks every other question itself. It holds no secret.
+pub fn drivers_only(arch: Arch, drivers: &Drivers) -> Result<String, Error> {
+    drivers.check()?;
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n",
+    );
+    out.push_str("  <settings pass=\"windowsPE\">\n");
+    driver_paths(&mut out, arch, drivers);
+    out.push_str("  </settings>\n</unattend>\n");
+    Ok(out)
+}
+
+/// The component listing `drivers`' folders.
+fn driver_paths(out: &mut String, arch: Arch, drivers: &Drivers) {
+    component(out, "Microsoft-Windows-PnpCustomizationsWinPE", arch);
+    out.push_str("      <DriverPaths>\n");
+    let mut key = 0;
+    for letter in &drivers.letters {
+        for version in &drivers.versions {
+            for folder in &drivers.folders {
+                key += 1;
+                out.push_str(&format!(
+                    "        <PathAndCredentials wcm:action=\"add\" wcm:keyValue=\"{key}\">\n"
+                ));
+                element(
+                    out,
+                    10,
+                    "Path",
+                    &format!("{letter}:\\{folder}\\{version}\\{}", arch.as_str()),
+                );
+                out.push_str("        </PathAndCredentials>\n");
+            }
+        }
+    }
+    out.push_str("      </DriverPaths>\n    </component>\n");
+}
+
 /// The windowsPE pass: languages, drivers, the disk, the image, the licence.
 fn windows_pe(out: &mut String, answers: &Answers) -> Result<(), Error> {
     let arch = answers.arch;
@@ -514,29 +561,7 @@ fn windows_pe(out: &mut String, answers: &Answers) -> Result<(), Error> {
     locales(out, answers);
     out.push_str("    </component>\n");
     if let Some(drivers) = &answers.drivers {
-        component(out, "Microsoft-Windows-PnpCustomizationsWinPE", arch);
-        out.push_str("      <DriverPaths>\n");
-        let mut key = 0;
-        for letter in &drivers.letters {
-            for folder in &drivers.folders {
-                key += 1;
-                out.push_str(&format!(
-                    "        <PathAndCredentials wcm:action=\"add\" wcm:keyValue=\"{key}\">\n"
-                ));
-                element(
-                    out,
-                    10,
-                    "Path",
-                    &format!(
-                        "{letter}:\\{folder}\\{}\\{}",
-                        drivers.version,
-                        arch.as_str()
-                    ),
-                );
-                out.push_str("        </PathAndCredentials>\n");
-            }
-        }
-        out.push_str("      </DriverPaths>\n    </component>\n");
+        driver_paths(out, arch, drivers);
     }
     component(out, "Microsoft-Windows-Setup", arch);
     let (partitions, windows_partition): (&[(&str, Option<u32>)], u32) = match answers.firmware {

@@ -474,6 +474,21 @@ fn launch(
             write_private_file(&path, &image)?;
             Some(path)
         }
+        // A Windows installed by hand onto a virtio disk: a disk that only tells Setup
+        // where virtio-win's drivers are, in the answer disk's place (UI.24). Without a
+        // free SATA port for it, Setup's "Load driver" still finds them.
+        None if crate::windows_install::wants_drivers_disk(host, bundle)
+            && cmdline::answer_drive(spec).is_ok() =>
+        {
+            let image = crate::windows_install::drivers_disk(spec)?;
+            let path = runtime_dir.join(ANSWER_DISK);
+            write_private_file(&path, &image)?;
+            log::info!(
+                "the VM {} starts with the drivers disk for Windows Setup",
+                spec.id
+            );
+            Some(path)
+        }
         None => None,
     };
     let mut answers_guard = RemoveOnDrop(answer_disk.clone());

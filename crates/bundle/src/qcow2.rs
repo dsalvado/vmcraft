@@ -10,7 +10,7 @@
 //! Format reference: QEMU's `docs/interop/qcow2.txt`. All numbers are big-endian.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// `QFI\xfb`
@@ -60,6 +60,113 @@ pub fn read_header(path: &Path) -> Result<Header, Qcow2Error> {
         .read_to_end(&mut bytes)
         .map_err(|e| Qcow2Error::Read(e.to_string()))?;
     parse_header(&bytes)
+}
+
+/// The most L1 entries [`is_unpartitioned`] takes: QEMU's own limit on the L1 table.
+const MAX_L1_ENTRIES: u32 = 4 * 1024 * 1024;
+/// The bits of an L1 or L2 entry that hold an offset in the file.
+const OFFSET_MASK: u64 = 0x00ff_ffff_ffff_fe00;
+/// An L2 entry's compressed-cluster bit.
+const COMPRESSED: u64 = 1 << 62;
+/// A version 3 L2 entry's "reads as zeros" bit.
+const ZERO_CLUSTER: u64 = 1;
+/// Incompatible feature bit 4: L2 entries of 16 bytes with subclusters.
+const EXTENDED_L2_BIT: u64 = 1 << 4;
+
+/// Whether the guest's disk in the image at `path` has no partition table: its first
+/// sector doesn't end in the boot signature (`55 AA`), which every MBR and GPT's
+/// protective MBR has. A Windows being installed by hand is on such a disk until Setup
+/// partitions it (UI.24). An image on a backing file, encrypted, or with its first
+/// cluster compressed isn't read, and counts as partitioned.
+pub fn is_unpartitioned(path: &Path) -> Result<bool, Qcow2Error> {
+    let header = read_header(path)?;
+    if header.backing_file.is_some() {
+        return Ok(false);
+    }
+    let mut file = File::open(path).map_err(|e| Qcow2Error::Read(e.to_string()))?;
+    let mut fixed = [0_u8; 80];
+    let read = read_at(&mut file, 0, &mut fixed)?;
+    let layout = Layout::of(fixed.get(..read).unwrap_or_default(), header.version)?;
+    if layout.encrypted || layout.extended_l2 {
+        return Ok(false);
+    }
+    if layout.l1_entries == 0 {
+        return Ok(true);
+    }
+    let l2 = entry_at(&mut file, layout.l1_offset)? & OFFSET_MASK;
+    if l2 == 0 {
+        return Ok(true);
+    }
+    let cluster = entry_at(&mut file, l2)?;
+    if cluster & COMPRESSED != 0 {
+        return Ok(false);
+    }
+    let data = cluster & OFFSET_MASK;
+    if data == 0 || (header.version == 3 && cluster & ZERO_CLUSTER != 0) {
+        return Ok(true);
+    }
+    let mut sector = [0_u8; 512];
+    let read = read_at(&mut file, data, &mut sector)?;
+    Ok(sector.get(..read).and_then(|s| s.get(510..512)) != Some(&[0x55, 0xaa][..]))
+}
+
+/// What [`is_unpartitioned`] needs from the header.
+struct Layout {
+    l1_entries: u32,
+    l1_offset: u64,
+    encrypted: bool,
+    extended_l2: bool,
+}
+
+impl Layout {
+    fn of(bytes: &[u8], version: u32) -> Result<Self, Qcow2Error> {
+        let short = Qcow2Error::Damaged("too short");
+        let cluster_bits = be_u32(bytes, 20).ok_or(short.clone())?;
+        if !(9..=21).contains(&cluster_bits) {
+            return Err(Qcow2Error::Damaged("cluster size"));
+        }
+        let encrypted = be_u32(bytes, 32).ok_or(short.clone())? != 0;
+        let l1_entries = be_u32(bytes, 36).ok_or(short.clone())?;
+        let l1_offset = be_u64(bytes, 40).ok_or(short.clone())?;
+        if l1_entries > MAX_L1_ENTRIES {
+            return Err(Qcow2Error::Damaged("L1 table size"));
+        }
+        if l1_entries > 0 && (l1_offset == 0 || l1_offset % 512 != 0) {
+            return Err(Qcow2Error::Damaged("L1 table offset"));
+        }
+        let extended_l2 = version == 3 && be_u64(bytes, 72).ok_or(short)? & EXTENDED_L2_BIT != 0;
+        Ok(Layout {
+            l1_entries,
+            l1_offset,
+            encrypted,
+            extended_l2,
+        })
+    }
+}
+
+/// Reads up to `buffer`'s length at `offset`; how many bytes came.
+fn read_at(file: &mut File, offset: u64, buffer: &mut [u8]) -> Result<usize, Qcow2Error> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| Qcow2Error::Read(e.to_string()))?;
+    let mut read = 0;
+    while let Some(rest) = buffer.get_mut(read..).filter(|rest| !rest.is_empty()) {
+        match file.read(rest) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(Qcow2Error::Read(e.to_string())),
+        }
+    }
+    Ok(read)
+}
+
+/// The table entry at `offset`, which must be inside the file.
+fn entry_at(file: &mut File, offset: u64) -> Result<u64, Qcow2Error> {
+    let mut entry = [0_u8; 8];
+    if read_at(file, offset, &mut entry)? != entry.len() {
+        return Err(Qcow2Error::Damaged("table outside the image"));
+    }
+    Ok(u64::from_be_bytes(entry))
 }
 
 /// Reads a header from the first bytes of an image.
@@ -196,6 +303,76 @@ mod tests {
                 .as_deref(),
             Some("/etc/hostname")
         );
+    }
+
+    /// `PLAIN_V3` (4 KiB clusters, one L1 entry at 12288) with an L2 table at 16384
+    /// whose first entry points at a data cluster at 20480, holding `sector`.
+    fn with_first_sector(sector: &[u8; 512], l2_flags: u64) -> Vec<u8> {
+        let mut image = PLAIN_V3.to_vec();
+        image.resize(24576, 0);
+        image[12288..12296].copy_from_slice(&((1_u64 << 63) | 16384).to_be_bytes());
+        image[16384..16392].copy_from_slice(&((1_u64 << 63) | l2_flags | 20480).to_be_bytes());
+        image[20480..20992].copy_from_slice(sector);
+        image
+    }
+
+    // UI.24: a disk with no partition table is told from one Setup has partitioned.
+    #[test]
+    fn unpartitioned_disks_are_told_from_partitioned_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let check = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            is_unpartitioned(&path)
+        };
+        assert_eq!(check("new.qcow2", PLAIN_V3), Ok(true), "no L2 table");
+        let mut mbr = [0_u8; 512];
+        mbr[510] = 0x55;
+        mbr[511] = 0xaa;
+        assert_eq!(check("mbr.qcow2", &with_first_sector(&mbr, 0)), Ok(false));
+        // Tables made in advance (preallocated metadata): the cluster is there, all zeros.
+        assert_eq!(
+            check("zeros.qcow2", &with_first_sector(&[0; 512], 0)),
+            Ok(true)
+        );
+        assert_eq!(
+            check("flag.qcow2", &with_first_sector(&mbr, 1)),
+            Ok(true),
+            "zero flag"
+        );
+        assert_eq!(
+            check("packed.qcow2", &with_first_sector(&mbr, COMPRESSED)),
+            Ok(false)
+        );
+        assert_eq!(check("backed.qcow2", BACKING_RELATIVE), Ok(false));
+        let mut locked = PLAIN_V3.to_vec();
+        locked[35] = 2;
+        assert_eq!(check("luks.qcow2", &locked), Ok(false));
+        assert_eq!(check("raw.img", RAW), Err(Qcow2Error::NotQcow2));
+
+        // Hostile sizes and offsets fail cleanly.
+        let mut huge = PLAIN_V3.to_vec();
+        huge[36..40].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(matches!(check("a", &huge), Err(Qcow2Error::Damaged(_))));
+        let mut far = PLAIN_V3.to_vec();
+        far[40..48].copy_from_slice(&(1_u64 << 40).to_be_bytes());
+        assert!(matches!(check("b", &far), Err(Qcow2Error::Damaged(_))));
+        let mut odd = PLAIN_V3.to_vec();
+        odd[40..48].copy_from_slice(&7_u64.to_be_bytes());
+        assert!(matches!(check("c", &odd), Err(Qcow2Error::Damaged(_))));
+        let mut cut = with_first_sector(&mbr, 0);
+        cut.truncate(20600);
+        assert_eq!(
+            check("d", &cut),
+            Ok(true),
+            "a short first sector has no signature"
+        );
+        let mut lost = with_first_sector(&mbr, 0);
+        lost[12288..12296].copy_from_slice(&((1_u64 << 63) | (1 << 30)).to_be_bytes());
+        assert!(matches!(check("e", &lost), Err(Qcow2Error::Damaged(_))));
+        let mut bits = PLAIN_V3.to_vec();
+        bits[20..24].copy_from_slice(&40_u32.to_be_bytes());
+        assert!(matches!(check("f", &bits), Err(Qcow2Error::Damaged(_))));
     }
 
     #[test]

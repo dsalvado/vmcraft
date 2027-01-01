@@ -530,3 +530,198 @@ fn windows_logs_on_by_itself() {
     assert!(spec.pointer("/options/autologin").is_none(), "{spec}");
     lab.say("autologin off");
 }
+
+/// A VNC connection to a running VM, for pressing Setup's keys as a person would.
+struct Keys {
+    stream: std::os::unix::net::UnixStream,
+    client: rfb::Client,
+}
+
+impl Keys {
+    fn open(lab: &mut Lab, vm: &Path) -> Self {
+        let stream = lab.engine.open_vnc(vm).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut keys = Keys {
+            stream,
+            client: rfb::Client::new(),
+        };
+        let end = Instant::now() + Duration::from_secs(30);
+        while !(keys.client.ready() && keys.client.extended_keys()) {
+            assert!(Instant::now() < end, "no VNC session: {:?}", keys.client);
+            keys.pump(Duration::from_millis(200));
+        }
+        keys
+    }
+
+    /// Sends what is waiting and reads the server for `time`.
+    fn pump(&mut self, time: Duration) {
+        use std::io::{Read as _, Write as _};
+        let end = Instant::now() + time;
+        let mut buffer = vec![0; 1 << 16];
+        loop {
+            self.stream.write_all(&self.client.take_output()).unwrap();
+            match self.stream.read(&mut buffer) {
+                Ok(0) => panic!("QEMU closed the VNC connection"),
+                Ok(n) => self.client.feed(&buffer[..n]).unwrap(),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => panic!("{e}"),
+            }
+            let _ = self.client.take_events();
+            if Instant::now() >= end {
+                return;
+            }
+        }
+    }
+
+    /// Presses and releases the keys `qnums`, held together in order.
+    fn press(&mut self, qnums: &[u32]) {
+        for &key in qnums {
+            assert!(self.client.key(key, true));
+            self.pump(Duration::from_millis(60));
+        }
+        for &key in qnums.iter().rev() {
+            assert!(self.client.key(key, false));
+            self.pump(Duration::from_millis(60));
+        }
+    }
+
+    /// Waits until the screen stays the same for 3 s, at most `limit`.
+    fn settle(&mut self, limit: Duration) {
+        let end = Instant::now() + limit;
+        let mut last = Vec::new();
+        let mut since = Instant::now();
+        while Instant::now() < end {
+            self.pump(Duration::from_millis(500));
+            let now = self.client.framebuffer().to_vec();
+            if now != last {
+                last = now;
+                since = Instant::now();
+            } else if since.elapsed() >= Duration::from_secs(3) {
+                return;
+            }
+        }
+    }
+
+    /// Waits until Setup's window is up: the middle of the screen white, not the blue
+    /// of "Setup is starting".
+    fn setup_window(&mut self, limit: Duration) {
+        let end = Instant::now() + limit;
+        loop {
+            self.pump(Duration::from_secs(1));
+            let (width, height) = self.client.size();
+            let middle = usize::try_from((height / 2 * width + width / 2) * 4).unwrap();
+            let pixel = self.client.framebuffer().get(middle..middle + 3);
+            if pixel.is_some_and(|rgb| rgb.iter().all(|&c| c > 0xe0)) {
+                return self.settle(Duration::from_secs(30));
+            }
+            assert!(Instant::now() < end, "no Setup window");
+        }
+    }
+
+    /// Presses `qnums` and waits for the next page to be drawn, at most `limit`.
+    fn next_page(&mut self, qnums: &[u32], limit: Duration) {
+        let before = self.client.framebuffer().to_vec();
+        self.press(qnums);
+        let end = Instant::now() + limit;
+        while self.client.framebuffer() == before.as_slice() {
+            assert!(
+                Instant::now() < end,
+                "the page didn't change after {qnums:x?}"
+            );
+            self.pump(Duration::from_millis(500));
+        }
+        // Past any "Setup is starting" between pages.
+        self.setup_window(limit);
+    }
+}
+
+/// XT key numbers, as QEMU's extended key events take them.
+const ENTER: u32 = 0x1c;
+const ALT: u32 = 0x38;
+const SPACE: u32 = 0x39;
+const KEY_C: u32 = 0x2e;
+const KEY_I: u32 = 0x17;
+const KEY_N: u32 = 0x31;
+
+/// UI.24: Windows installed by hand onto a VirtIO disk. The VM starts with the drivers
+/// disk, Setup is taken through its pages with the keys a person presses, and it finds
+/// the disk by itself, with no "Load driver": it partitions it and installs. With
+/// `VMCRAFT_TEST_SHOTS` set to a folder, a picture of each page is saved there.
+#[test]
+#[ignore = "needs QEMU, a Windows ISO in VMCRAFT_TEST_WINDOWS_ISO and virtio-win in VMCRAFT_TEST_VIRTIO_WIN; run with --ignored"]
+fn windows_setup_lists_a_virtio_disk_without_load_driver() {
+    let (Some(iso), Some(virtio)) = (
+        std::env::var_os("VMCRAFT_TEST_WINDOWS_ISO").map(PathBuf::from),
+        std::env::var_os("VMCRAFT_TEST_VIRTIO_WIN").map(PathBuf::from),
+    ) else {
+        eprintln!("VMCRAFT_TEST_WINDOWS_ISO or VMCRAFT_TEST_VIRTIO_WIN is not set: skipped");
+        return;
+    };
+    let shots = std::env::var_os("VMCRAFT_TEST_SHOTS").map(PathBuf::from);
+    let mut lab = Lab::new(&virtio);
+    let folder = lab.dir.as_ref().unwrap().path().to_path_buf();
+    let os = std::env::var("VMCRAFT_TEST_WINDOWS_OS").unwrap_or_else(|_| "windows-11".into());
+    let made = lab.ok(
+        "vm.create",
+        json!({"folder": folder, "name": "Win By Hand", "os": os, "iso": iso,
+               "unattended": false, "disk-gib": 40}),
+    );
+    let vm = PathBuf::from(made["bundle"].as_str().unwrap());
+    let spec: Value =
+        serde_json::from_str(&std::fs::read_to_string(vm.join("vm.json")).unwrap()).unwrap();
+    assert_eq!(spec["disks"][0]["bus"], "virtio-scsi", "{spec}");
+    let disk = vm.join("disks/disk0.qcow2");
+    assert_eq!(bundle::is_unpartitioned(&disk), Ok(true));
+    lab.power_on(&vm);
+    let id = spec["id"].as_str().unwrap();
+    let answers = lab.engine.host.runtime_root.join(id).join("answers.iso");
+    assert!(answers.exists(), "no drivers disk at {}", answers.display());
+    lab.say("started with the drivers disk");
+
+    let mut keys = Keys::open(&mut lab, &vm);
+    let shot = |lab: &mut Lab, name: &str| {
+        if let Some(dir) = &shots {
+            let path = dir.join(format!("{name}.png"));
+            let _ = lab.run("vm.screenshot", json!({"bundle": vm, "path": path}));
+        }
+    };
+    // "Press any key to boot from CD or DVD": Enter for a while.
+    for _ in 0..30 {
+        keys.press(&[ENTER]);
+        keys.pump(Duration::from_millis(400));
+    }
+    keys.setup_window(Duration::from_secs(300));
+    shot(&mut lab, "1-language");
+    let page = Duration::from_secs(120);
+    keys.next_page(&[ALT, KEY_N], page); // Next
+    shot(&mut lab, "2-install-now");
+    keys.next_page(&[ALT, KEY_I], page); // Install now
+    shot(&mut lab, "3-edition");
+    keys.next_page(&[ALT, KEY_N], page); // the first edition
+    shot(&mut lab, "4-licence");
+    keys.press(&[SPACE]); // I accept (the box has the focus)
+    keys.next_page(&[ALT, KEY_N], page);
+    shot(&mut lab, "5-type");
+    keys.next_page(&[ALT, KEY_C], page); // Custom: Windows only
+    shot(&mut lab, "6-disk");
+    // The disk page: with the drivers loaded, the disk is listed and chosen, and Next
+    // installs onto it. Without them the list is empty and Next does nothing.
+    keys.press(&[ALT, KEY_N]);
+    let end = Instant::now() + Duration::from_secs(10 * 60);
+    while bundle::is_unpartitioned(&disk) == Ok(true) {
+        keys.pump(Duration::from_secs(5));
+        if Instant::now() >= end {
+            shot(&mut lab, "7-stuck");
+            panic!("Setup didn't partition the VirtIO disk");
+        }
+    }
+    lab.say("Setup partitioned the VirtIO disk");
+    keys.pump(Duration::from_secs(20));
+    shot(&mut lab, "7-installing");
+}

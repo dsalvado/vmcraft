@@ -24,7 +24,7 @@ fn answers() -> Answers {
         user: "dsal".into(),
         password: Zeroizing::new("Pa55-word.x".into()),
         drivers: Some(Drivers {
-            version: "w11".into(),
+            versions: vec!["w11".into()],
             folders: vec![
                 "vioscsi".into(),
                 "NetKVM".into(),
@@ -302,6 +302,50 @@ fn bios_gets_mbr_and_no_drivers_means_no_driver_paths() {
     assert!(xml.contains("<AcceptEula>true</AcceptEula>"));
 }
 
+// UI.24: a Windows installed by hand gets only the driver paths, every version given.
+#[test]
+fn a_drivers_only_file_lists_the_paths_and_nothing_else() {
+    let drivers = Drivers {
+        versions: vec!["w11".into(), "2k16".into()],
+        folders: vec!["vioscsi".into(), "viostor".into(), "NetKVM".into()],
+        letters: vec!['D', 'E'],
+    };
+    let xml = drivers_only(Arch::Amd64, &drivers).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let passes: Vec<&str> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name((NS, "settings")))
+        .filter_map(|n| n.attribute("pass"))
+        .collect();
+    assert_eq!(passes, ["windowsPE"]);
+    let components: Vec<&str> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name((NS, "component")))
+        .filter_map(|n| n.attribute("name"))
+        .collect();
+    assert_eq!(components, ["Microsoft-Windows-PnpCustomizationsWinPE"]);
+    let paths: Vec<&str> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name((NS, "Path")))
+        .map(|n| n.text().unwrap())
+        .collect();
+    assert_eq!(paths.len(), 12);
+    assert_eq!(paths.first(), Some(&"D:\\vioscsi\\w11\\amd64"));
+    assert!(paths.contains(&"E:\\viostor\\2k16\\amd64"));
+    // Setup is left to ask: no disk wiped, no account, no licence accepted.
+    for word in [
+        "DiskConfiguration",
+        "UserAccounts",
+        "AcceptEula",
+        "ProductKey",
+    ] {
+        assert!(!xml.contains(word), "{word}");
+    }
+    let mut bad = drivers.clone();
+    bad.folders.push("a:b".into());
+    assert!(drivers_only(Arch::Amd64, &bad).is_err());
+}
+
 #[test]
 fn values_are_escaped_or_refused() {
     // An edition name is free text: escaped, and read back as given.
@@ -349,6 +393,16 @@ fn values_are_escaped_or_refused() {
     assert!(bad(|a| {
         if let Some(d) = a.drivers.as_mut() {
             d.letters.push('x');
+        }
+    }));
+    assert!(bad(|a| {
+        if let Some(d) = a.drivers.as_mut() {
+            d.versions.push("w11\\..".into());
+        }
+    }));
+    assert!(bad(|a| {
+        if let Some(d) = a.drivers.as_mut() {
+            d.versions.clear();
         }
     }));
     // The user's own key is used when given.
